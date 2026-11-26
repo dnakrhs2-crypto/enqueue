@@ -153,8 +153,11 @@ def find_winsparkle_tool(winsparkle_dir):
 
 
 def find_gh():
+    # "~" is another folder in a second-account session (USERPROFILE = C:\Users\claude\claude-account-b): the gh
+    # installed under C:\Users\claude\tools is named outright too (2026-11-26: 0.17.11 stopped after the tag push)
     return first_existing([os.environ.get("GH"), r"C:\Program Files\GitHub CLI\gh.exe",
-                           os.path.join(os.path.expanduser("~"), "tools", "gh", "bin", "gh.exe")]) or "gh"
+                           os.path.join(os.path.expanduser("~"), "tools", "gh", "bin", "gh.exe"),
+                           r"C:\Users\claude\tools\gh\bin\gh.exe"]) or "gh"
 
 
 def run(cmd, cwd=ROOT, capture=False):
