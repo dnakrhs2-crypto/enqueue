@@ -1,5 +1,6 @@
 #pragma once
 
+#include "GlobalHotkeys.h"
 #include "Localisation.h"
 #include "LiveMixPalette.h"
 #include "MixEngine.h"
@@ -683,6 +684,10 @@ public:
     /** The capture began (true) / ended (false): the owner suspends the live hotkeys meanwhile, or the key being
         chosen would fire the group it is already bound to. */
     std::function<void (bool capturing)> onCaptureChanged;
+    /** Whether a virtual key is held, for telling a number pad digit from the top row's (GlobalHotkeys::withNumberPad).
+        Empty reads the real keyboard state; tests hand the keys in - a hidden desktop's thread cannot set the keyboard
+        state of anything but the modifier keys. */
+    std::function<bool (int virtualKey)> keyIsDown;
 
     bool isCapturing() const noexcept { return capturing; }
 
@@ -716,14 +721,15 @@ public:
             onCaptureChanged (true);
     }
 
-    bool keyPressed (const juce::KeyPress& key) override
+    bool keyPressed (const juce::KeyPress& pressed) override
     {
         if (! capturing)
             return false;
 
-        if (key.getModifiers().isAnyModifierKeyDown() && key.getKeyCode() == 0)
+        if (pressed.getModifiers().isAnyModifierKeyDown() && pressed.getKeyCode() == 0)
             return true;   // a lone modifier: keep waiting for the key
 
+        const auto key = GlobalHotkeys::withNumberPad (pressed, keyIsDown);   // Ctrl / Alt + numpad 9 reaches us as the top row's 9
         finishCapture();
 
         if (key.isKeyCode (juce::KeyPress::escapeKey))

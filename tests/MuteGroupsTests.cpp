@@ -2,6 +2,7 @@
 #include "MixDocument.h"
 #include "MixEngine.h"
 #include "MuteGroups.h"
+#include "ui/Widgets.h"
 
 #include <juce_audio_basics/juce_audio_basics.h>
 
@@ -66,6 +67,45 @@ public:
             expect (GlobalHotkeys::reasonToRefuse (juce::KeyPress::createFromDescription ("7")).isNotEmpty());
             expect (GlobalHotkeys::reasonToRefuse (juce::KeyPress (juce::KeyPress::spaceKey)).isNotEmpty());
             expect (GlobalHotkeys::reasonToRefuse (juce::KeyPress (juce::KeyPress::escapeKey)).isNotEmpty());
+        }
+
+        beginTest ("Ctrl / Alt + a number pad digit is taken as the number pad key, not the top row's digit");
+        {
+            // With Ctrl or Alt held Windows sends no character for a number pad digit, and JUCE then names the key after
+            // the character its virtual key maps to: Alt + numpad 9 reaches keyPressed as alt + '9', the top row's 9 - a
+            // hotkey the number pad never fires (user report, 2026-12-02). Which of the two is held tells them apart. The
+            // held key is handed in: a hidden desktop's thread (where these tests run) cannot set the keyboard state of
+            // anything but the modifier keys - the real keyboard state is checked with real keys on the real screen.
+            constexpr int numpad0 = 0x60;   // VK_NUMPAD0
+
+            const auto capture = [this] (int heldKey, const juce::KeyPress& reported)
+            {
+                HotkeyButton button;
+                juce::String chosen, refused;
+                button.keyIsDown = [heldKey] (int virtualKey) { return virtualKey == heldKey; };
+                button.validate = [] (const juce::KeyPress& key) { return GlobalHotkeys::reasonToRefuse (key); };
+                button.onRejectionChanged = [&refused] (const juce::String& reason) { refused = reason; };
+                button.onHotkeyChanged = [&chosen] (const juce::String& description) { chosen = description; };
+                button.clicked();
+                expect (button.keyPressed (reported));
+                expect (refused.isEmpty(), refused);
+                return chosen;
+            };
+
+            const juce::KeyPress altNine ('9', juce::ModifierKeys::altModifier, 0);   // what JUCE hands over for either 9
+            expectEquals (capture (numpad0 + 9, altNine), juce::String ("alt + numpad 9"));
+            expectEquals (capture ('9', altNine), juce::String ("alt + 9"));   // the top row stays the top row
+            expectEquals (capture (numpad0, juce::KeyPress ('0', juce::ModifierKeys::ctrlModifier, 0)), juce::String ("ctrl + numpad 0"));
+            expectEquals (capture (numpad0 + 8, juce::KeyPress ('8', juce::ModifierKeys::ctrlModifier | juce::ModifierKeys::altModifier, 0)),
+                          juce::String ("ctrl + alt + numpad 8"));
+            expectEquals (capture (numpad0 + 9, juce::KeyPress (juce::KeyPress::numberPad9, juce::ModifierKeys(), '9')),
+                          juce::String ("numpad 9"));   // the number pad alone came named right already
+
+            // and the key kept is registered as the number pad's
+            unsigned int mods = 0, vk = 0;
+            expect (GlobalHotkeys::toWindowsHotkey (juce::KeyPress::createFromDescription ("alt + numpad 9"), mods, vk));
+            expectEquals ((int) vk, 0x69);       // VK_NUMPAD9
+            expectEquals ((int) mods, 0x0001);   // MOD_ALT
         }
 
         beginTest ("the mute-group marks are saved with the session and default to off");

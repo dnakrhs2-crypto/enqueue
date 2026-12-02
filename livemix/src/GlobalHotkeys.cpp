@@ -187,4 +187,31 @@ juce::String GlobalHotkeys::reasonToRefuse (const juce::KeyPress& key)
     return {};
 }
 
+juce::KeyPress GlobalHotkeys::withNumberPad (const juce::KeyPress& key, const std::function<bool (int virtualKey)>& isDown)
+{
+    const int code = key.getKeyCode();
+
+    if (code < '0' || code > '9')
+        return key;
+
+    const auto held = [&isDown] (int virtualKey)
+    {
+        if (isDown)
+            return isDown (virtualKey);
+
+       #if JUCE_WINDOWS
+        return (GetKeyState (virtualKey) & 0x8000) != 0;
+       #else
+        return false;
+       #endif
+    };
+
+    const int digit = code - '0';
+
+    if (held (0x60 + digit) && ! held (code))   // VK_NUMPAD0.. ; VK_0.. are the ASCII codes
+        return juce::KeyPress (juce::KeyPress::numberPad0 + digit, key.getModifiers(), key.getTextCharacter());
+
+    return key;
+}
+
 } // namespace gocue::livemix

@@ -33,6 +33,14 @@ public:
         unmappable key), or an empty string when it is fine. */
     static juce::String reasonToRefuse (const juce::KeyPress& key);
 
+    /** The key pressed, the number pad told apart from the top row. With Ctrl or Alt held Windows sends no character
+        for a number pad digit, and JUCE then names the key after the character its virtual key maps to: Alt + numpad 9
+        arrives as alt + '9', the top row's 9, a hotkey the number pad never fires (user report, 2026-12-02). When the
+        digit is down on the number pad and not on the top row, this gives the number pad key back. 'isDown' says
+        whether a virtual key is held; left empty it reads the keyboard state of the key message being handled
+        (GetKeyState), so call it from keyPressed(). */
+    static juce::KeyPress withNumberPad (const juce::KeyPress& key, const std::function<bool (int virtualKey)>& isDown = {});
+
 private:
     class Window;
     std::unique_ptr<Window> window;
