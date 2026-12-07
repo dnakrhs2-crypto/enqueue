@@ -1,6 +1,7 @@
 #include "ControlServer.h"
 #include "ControlDiscovery.h"
 #include "ControlDispatcher.h"
+#include "ControlPluginParams.h"
 #include "ControlLog.h"
 #include "app/AppVersion.h"
 
@@ -100,6 +101,8 @@ struct ControlServer::Impl : private juce::Timer
         // Only the message thread uses these publication fields, including when replaying a requested state.
         std::optional<ControlState::Snapshot> published;
         double publishedAt = 0;
+        std::optional<ControlPluginParams::Watch> watch;
+        double watchPublishedAt = 0;
     };
     struct Ingress : std::enable_shared_from_this<Ingress>
     {
@@ -129,9 +132,10 @@ struct ControlServer::Impl : private juce::Timer
         int connectedCountLocked() const;
     };
 
-    Impl (MixDocument& doc, MuteGroups& mute, std::function<bool()> running, ControlDispatcher::PluginGroupWindowsHandler windowHandler)
+    Impl (MixDocument& doc, MuteGroups& mute, std::function<bool()> running, ControlDispatcher::PluginGroupWindowsHandler windowHandler,
+          std::function<bool()> applying)
         : document (doc), groups (mute), audioRunning (std::move (running)), pluginGroupWindows (std::move (windowHandler)),
-          gate (std::make_shared<Gate>())
+          sessionApplying (std::move (applying)), gate (std::make_shared<Gate>())
     {
         messageThread();
         jassert (audioRunning);
@@ -158,6 +162,7 @@ struct ControlServer::Impl : private juce::Timer
     MuteGroups& groups;
     std::function<bool()> audioRunning;
     ControlDispatcher::PluginGroupWindowsHandler pluginGroupWindows;
+    std::function<bool()> sessionApplying;
     std::shared_ptr<Gate> gate;
     Options options;
     bool started = false, enabled = false, shuttingDown = false, ready = false, disablePending = false, captureScheduled = false;
@@ -412,7 +417,7 @@ void ControlServer::Impl::openListener()
     state = std::make_unique<ControlState> (ControlState::capture (document, groups, audioRunning()));
     ingress = std::make_shared<Ingress> (gate, gate->generation, discoveryStatus.instanceId, token, options.appVersion, log);
     ingress->context = { ingress->instance, state->getCurrent().sessionId, state->getCurrent().revision };
-    dispatcher = std::make_unique<ControlDispatcher> (document, groups, *state, ingress->instance, audioRunning, pluginGroupWindows);
+    dispatcher = std::make_unique<ControlDispatcher> (document, groups, *state, ingress->instance, audioRunning, pluginGroupWindows, sessionApplying);
     socket = std::make_unique<ControlSocket> (log);
     port = socket->start (options.preferredPort, [queue = ingress] (auto connection) { return queue->connect (std::move (connection)); });
     if (port == 0) { fail ("BIND_FAILED"); return; }
@@ -601,6 +606,13 @@ void ControlServer::Impl::drain()
                     reply.published = state->getCurrent();
                     reply.messages.push_back (P::State { context, P::StateReason::requested, command->id, reply.published->projection });
                 }
+                if (const auto* watch = std::get_if<P::WatchPluginParams> (&command->args); watch && std::holds_alternative<P::Ack> (result))
+                {
+                    auto& subscription = client->watch.emplace (*watch);
+                    reply.messages.push_back (P::PluginParams { std::get<P::Ack> (result).context, subscription.poll (document) });
+                    client->watchPublishedAt = now();
+                    if (watch->params.empty()) client->watch.reset();
+                }
                 if (! capture()) return;
             }
         }
@@ -634,25 +646,36 @@ void ControlServer::Impl::timerCallback()
     if (! enabled || shuttingDown || ! state) return;
     if (socket && socket->isStopped()) { fail ("SOCKET_FAILED"); return; }
     const auto time = now();
-    if (time - lastPoll < 100) return;
+    if (time - lastPoll < P::eventIntervalMs) return;
     lastPoll = time;
     if (! capture()) return; // also covers callback-free dirty/audio changes
     std::vector<std::shared_ptr<Client>> clients;
     { std::lock_guard<std::mutex> lock (ingress->mutex); clients = ingress->clients; }
     for (const auto& client : clients)
     {
-        if (! client->connection->isOpen() || ! client->connection->isAuthenticated()
-            || ! client->published || time - client->publishedAt < 100) continue;
+        if (! client->connection->isOpen() || ! client->connection->isAuthenticated() || ! client->published) continue;
         const auto& current = state->getCurrent();
-        const auto difference = ControlState::diff (*client->published, current);
-        if (difference.kind == ControlState::ChangeKind::none) continue;
         const P::Context context { ingress->instance, current.sessionId, current.revision };
-        P::ServerMessage message;
-        if (difference.needsFullState())
-            message = P::State { context, difference.kind == ControlState::ChangeKind::session ? P::StateReason::sessionChanged
-                                                                                            : P::StateReason::structureChanged, {}, current.projection };
-        else message = P::StateDelta { context, difference.baseRevision, difference.changes };
-        if (client->connection->send (std::move (message))) { client->published = current; client->publishedAt = time; }
+        if (time - client->publishedAt >= P::eventIntervalMs)
+        {
+            const auto difference = ControlState::diff (*client->published, current);
+            if (difference.kind != ControlState::ChangeKind::none)
+            {
+                P::ServerMessage message;
+                if (difference.needsFullState())
+                    message = P::State { context, difference.kind == ControlState::ChangeKind::session ? P::StateReason::sessionChanged
+                                                                                                       : P::StateReason::structureChanged, {}, current.projection };
+                else message = P::StateDelta { context, difference.baseRevision, difference.changes };
+                if (client->connection->send (std::move (message))) { client->published = current; client->publishedAt = time; }
+            }
+        }
+        if (client->watch && client->published->sessionId == current.sessionId && time - client->watchPublishedAt >= P::eventIntervalMs
+            && ! (sessionApplying && sessionApplying()))
+        {
+            auto values = client->watch->poll (document);
+            if (! values.empty() && client->connection->send (P::PluginParams { context, std::move (values) }))
+                client->watchPublishedAt = time;
+        }
     }
 }
 
@@ -670,8 +693,8 @@ ControlServer::Status ControlServer::Impl::getStatus() const
 }
 
 ControlServer::ControlServer (MixDocument& document, MuteGroups& groups, std::function<bool()> running,
-                              ControlDispatcher::PluginGroupWindowsHandler windowHandler)
-    : impl (std::make_unique<Impl> (document, groups, std::move (running), std::move (windowHandler))) {}
+                              ControlDispatcher::PluginGroupWindowsHandler windowHandler, std::function<bool()> sessionApplying)
+    : impl (std::make_unique<Impl> (document, groups, std::move (running), std::move (windowHandler), std::move (sessionApplying))) {}
 ControlServer::~ControlServer() = default;
 void ControlServer::start (Options options) { impl->start (std::move (options)); }
 void ControlServer::setEnabled (bool enabled) { impl->setEnabled (enabled); }

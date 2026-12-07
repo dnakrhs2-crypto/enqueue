@@ -282,7 +282,7 @@ void PluginChain::setBypassed (int index, bool shouldBypass)
 
     slots[(size_t) index]->bypassed.store (shouldBypass);
     slots[(size_t) index]->state.bypassed = shouldBypass;
-    notifyChanged();
+    notifyChanged (false);
 }
 
 void PluginChain::clear()
@@ -373,6 +373,7 @@ void PluginChain::applyStates (const std::vector<PluginSlotState>& states)
         }
     }
 
+    parameterInfoVersion.fetch_add (1, std::memory_order_release);
     notifyChanged();
 }
 
@@ -834,6 +835,7 @@ void PluginChain::process (juce::AudioBuffer<float>& buffer, int numSamples)
     if (! sl.isLocked())
         return;
 
+    (void) deliveryPending.exchange (false, std::memory_order_acq_rel);   // this block hands the plugins what the host set
     const juce::int64 blockStart = timingHook != nullptr ? timingHook->getBlockStart() : 0;
 
     if (resumePending)
@@ -1072,8 +1074,10 @@ void PluginChain::resetProcessing() noexcept
     }
 }
 
-void PluginChain::notifyChanged()
+void PluginChain::notifyChanged (bool parameterLayoutChanged)
 {
+    if (parameterLayoutChanged)
+        ++slotLayoutVersion;
     updateTailCache();   // slots added, removed, moved, bypassed: what the callback reads is current before anyone is told
 
     if (listener != nullptr)
@@ -1104,8 +1108,10 @@ void PluginChain::audioProcessorParameterChanged (juce::AudioProcessor*, int, fl
     stateChanged.store (true, std::memory_order_release);
 }
 
-void PluginChain::audioProcessorChanged (juce::AudioProcessor*, const ChangeDetails&)
+void PluginChain::audioProcessorChanged (juce::AudioProcessor*, const ChangeDetails& details)
 {
+    if (details.parameterInfoChanged || details.programChanged)
+        parameterInfoVersion.fetch_add (1, std::memory_order_release);
     stateChanged.store (true, std::memory_order_release);
 }
 

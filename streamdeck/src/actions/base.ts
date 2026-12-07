@@ -1,7 +1,8 @@
-import streamDeck, { SingletonAction, type KeyAction, type DialAction, type WillAppearEvent, type WillDisappearEvent, type DidReceiveSettingsEvent, type KeyDownEvent, type SendToPluginEvent, type PropertyInspectorDidAppearEvent, type PropertyInspectorDidDisappearEvent } from "@elgato/streamdeck";
-import type { JsonValue } from "@elgato/utils";
+import { performance } from "node:perf_hooks";
+import streamDeck, { SingletonAction, type KeyAction, type DialAction, type DialDownEvent, type DialUpEvent, type WillAppearEvent, type WillDisappearEvent, type DidReceiveSettingsEvent, type KeyDownEvent, type SendToPluginEvent, type PropertyInspectorDidAppearEvent, type PropertyInspectorDidDisappearEvent } from "@elgato/streamdeck";
+import type { JsonObject, JsonValue } from "@elgato/utils";
 import { ConnectionError, type LiveMixConnection } from "../livemix/connection.js";
-import { MicBinding, FxBinding, AuxBinding, actionSettings, type ActionKind, type ActionSettings } from "../livemix/bindings.js";
+import { MicBinding, FxBinding, AuxBinding, actionSettings, storedSettings, type ActionKind, type ActionSettings } from "../livemix/bindings.js";
 import type { CommandQueue } from "../livemix/command-queue.js";
 import { isObject, type Channel, type Fx, type Aux, type Snapshot } from "../livemix/protocol.js";
 import { KeyRenderer, keyImage, statusTitle, type Lamp } from "../ui/key-renderer.js";
@@ -22,7 +23,11 @@ export abstract class LiveMixAction extends SingletonAction<ActionSettings> {
   private readonly bindings = new Map<string, { mic: MicBinding; fx: FxBinding; aux: AuxBinding }>();
   private sessionKey = "";
   private readonly history = new Map<string, { calls: number[]; expiry?: ReturnType<typeof setTimeout> }>();
-  private inspector: { context: string; requestId: string; sequence: number } | undefined;
+  protected inspector: { context: string; requestId: string; sequence: number } | undefined;
+  protected configureContext?(c: ActionContext): void;
+  protected removeContext?(id: string): void;
+  protected inspectorOptions?(ready: boolean): JsonObject | undefined;
+  protected inspectorRequest?(c: ActionContext, payload: JsonObject): void;
   constructor(protected readonly connection: LiveMixConnection, protected readonly queue: CommandQueue, protected readonly language: Language,
     protected readonly kind: ActionKind, private readonly capability?: string) {
     super(); this.t = translator(language);
@@ -31,7 +36,7 @@ export abstract class LiveMixAction extends SingletonAction<ActionSettings> {
     streamDeck.devices.onDeviceDidDisconnect(ev => { for (const [id, c] of this.contexts) if (c.device === ev.device.id) this.remove(id); });
   }
   override onWillAppear(ev: WillAppearEvent<ActionSettings>): void {
-    if ((this.kind === "fx-send") !== ev.action.isDial()) return;
+    if ((this.kind === "fx-send" || this.kind === "plugin-param-dial") !== ev.action.isDial()) return;
     this.remove(ev.action.id);
     const migrated = actionSettings(this.kind, ev.payload.settings), settings = migrated.settings;
     const history = this.history.get(ev.action.id) ?? { calls: [] }; clearTimeout(history.expiry); this.history.set(ev.action.id, history);
@@ -41,12 +46,13 @@ export abstract class LiveMixAction extends SingletonAction<ActionSettings> {
     const c: ActionContext = { id: ev.action.id, device: ev.action.device.id, handle: ev.action, isInMultiAction,
       ...(ev.action.isKey() ? { key: new KeyRenderer(ev.action, history.calls, { silent: isInMultiAction }) } : { feedback: new FeedbackRenderer(ev.action, history.calls) }),
       binding: binding.mic, fxBinding: binding.fx, auxBinding: binding.aux, settings, valid: migrated.valid, generation: 0 };
-    this.contexts.set(c.id, c); this.render(c);
-    if (migrated.changed) void c.handle.setSettings(settings).catch(() => {});
+    this.contexts.set(c.id, c); this.configureContext?.(c); this.render(c);
+    if (migrated.changed && !c.saveQueued) void c.handle.setSettings(storedSettings(this.kind, c.settings)).catch(() => {});
   }
   override onWillDisappear(ev: WillDisappearEvent<ActionSettings>): void { this.remove(ev.action.id); }
   private remove(id: string): void {
     const c = this.contexts.get(id); c?.key?.dispose(); c?.feedback?.dispose(); this.contexts.delete(id); this.queue.cancelOwner(id);
+    if (c) this.removeContext?.(id);
     const history = this.history.get(id);
     if (history) { clearTimeout(history.expiry); history.expiry = setTimeout(() => this.history.delete(id), 1001); history.expiry.unref(); }
     if (this.inspector?.context === id) this.inspector = undefined;
@@ -54,18 +60,35 @@ export abstract class LiveMixAction extends SingletonAction<ActionSettings> {
   override onDidReceiveSettings(ev: DidReceiveSettingsEvent<ActionSettings>): void {
     const c = this.contexts.get(ev.action.id); if (!c) return;
     const migrated = actionSettings(this.kind, ev.payload.settings);
-    if (JSON.stringify(c.settings) !== JSON.stringify(migrated.settings) || c.valid !== migrated.valid) {
+    const changed = JSON.stringify(c.settings) !== JSON.stringify(migrated.settings) || c.valid !== migrated.valid;
+    if (changed) {
       c.generation++; c.press = undefined; this.queue.cancelOwner(c.id); c.error = undefined;
     }
     c.settings = migrated.settings; c.valid = migrated.valid; c.binding.update(c.settings); c.fxBinding.update(c.settings); c.auxBinding.update(c.settings);
+    if (changed) this.configureContext?.(c);
     this.render(c); this.sendOptions();
-    if (migrated.changed) void c.handle.setSettings(c.settings).catch(() => {});
+    if (migrated.changed && !c.saveQueued) void c.handle.setSettings(storedSettings(this.kind, c.settings)).catch(() => {});
   }
   override onKeyDown(ev: KeyDownEvent<ActionSettings>): void {
     const c = this.contexts.get(ev.action.id); if (c?.key) this.run(c, snapshot => this.pressKey(c, snapshot));
   }
   // No keyUp or touch handlers: release, tap and long touch never issue key commands.
   protected pressKey(_c: ActionContext, _snapshot: Snapshot): Promise<void> | void {}
+  protected pressDial?(c: ActionContext, snapshot: Snapshot): Promise<void> | void;
+  override onDialDown(ev: DialDownEvent<ActionSettings>): void {
+    const c = this.contexts.get(ev.action.id), s = this.connection.store.snapshot;
+    if (c?.feedback) c.press = { at: performance.now(), rotated: false, session: s && this.connection.ready ? `${s.instanceId}/${s.sessionId}` : "" };
+  }
+  override onDialUp(ev: DialUpEvent<ActionSettings>): void {
+    const c = this.contexts.get(ev.action.id), press = c?.press;
+    if (!c || !press) return;
+    c.press = undefined;
+    if (press.rotated || performance.now() - press.at > 600 || c.settings.pressMode === "none") return;
+    this.run(c, s => {
+      if (press.session !== `${s.instanceId}/${s.sessionId}`) throw new ConnectionError("STALE_INPUT");
+      return this.pressDial?.(c, s);
+    });
+  }
   protected abstract draw(c: ActionContext, snapshot: Snapshot): void;
   protected run(c: ActionContext, input: (snapshot: Snapshot) => Promise<void> | void): void {
     const generation = c.generation;
@@ -99,17 +122,17 @@ export abstract class LiveMixAction extends SingletonAction<ActionSettings> {
     if (r.renamedOrigin !== undefined) this.rename(c, { auxName: r.renamedOrigin });
     return r.aux;
   }
-  private rename(c: ActionContext, patch: Partial<ActionSettings>): void {
+  protected rename(c: ActionContext, patch: Partial<ActionSettings>): void {
     c.settings = { ...c.settings, ...patch };
     if (c.saveQueued) return;
     c.saveQueued = true;
     // Channel and FX can be renamed in one snapshot; persist their names together.
     queueMicrotask(() => {
       c.saveQueued = false;
-      if (this.contexts.get(c.id) === c) void c.handle.setSettings(c.settings).catch(() => {});
+      if (this.contexts.get(c.id) === c) void c.handle.setSettings(storedSettings(this.kind, c.settings)).catch(() => {});
     });
   }
-  private errorKey(error: unknown): StringKey {
+  protected errorKey(error: unknown): StringKey {
     const code = error instanceof ConnectionError ? error.code : "COMMAND_FAILED";
     if (code === "DISCONNECTED") return this.connection.status === "disabled" ? "disabled" : "disconnected";
     const keys: Record<string, StringKey> = { INVALID_SETTINGS: "invalidSettings", CHANNEL_NOT_FOUND: "missing", FX_NOT_FOUND: "missingFx", AUX_NOT_FOUND: "missingAux",
@@ -118,11 +141,11 @@ export abstract class LiveMixAction extends SingletonAction<ActionSettings> {
       INPUT_BUSY: "delayed", INPUT_EXPIRED: "delayed", REVISION_CONFLICT: "conflict", UNSUPPORTED: "unsupported" };
     return keys[code] ?? "failure";
   }
-  private fail(c: ActionContext, error: unknown): void {
+  protected fail(c: ActionContext, error: unknown): void {
     c.error = this.t(this.errorKey(error)); this.render(c); c.key?.alert(); c.feedback?.alert(); this.sendOptions();
   }
   protected problemImage(lamp: Lamp): string { return keyImage(lamp, this.language); }
-  private problem(c: ActionContext, title: string, lamp: Lamp): void {
+  protected problem(c: ActionContext, title: string, lamp: Lamp): void {
     c.problem = title;
     c.key?.render({ state: 0, image: this.problemImage(lamp), title: statusTitle(title) });
     c.feedback?.render({ name: "LiveMix", amount: "—", mode: "", level: { value: 0, enabled: false }, status: { value: title, font: { size: 16 } } });
@@ -158,18 +181,25 @@ export abstract class LiveMixAction extends SingletonAction<ActionSettings> {
     if (this.inspector?.context === ev.action.id) this.inspector = undefined;
   }
   override onSendToPlugin(ev: SendToPluginEvent<JsonValue, ActionSettings>): void {
-    if (!isObject(ev.payload) || ev.payload.op !== "getOptions" || typeof ev.payload.requestId !== "string" || ev.payload.requestId.length > 64
+    if (!isObject(ev.payload) || typeof ev.payload.requestId !== "string" || ev.payload.requestId.length > 64
       || !this.inspector || ev.action.id !== this.inspector.context || streamDeck.ui.action?.id !== ev.action.id) return;
-    this.inspector.requestId = ev.payload.requestId; this.sendOptions();
+    if (ev.payload.op === "getOptions") {
+      this.inspector.requestId = ev.payload.requestId; this.sendOptions();
+    } else {
+      const c = this.contexts.get(ev.action.id);
+      if (c) this.inspectorRequest?.(c, ev.payload);
+    }
   }
   protected sendOptions(): void {
     const pi = this.inspector;
     if (!pi || !pi.requestId || streamDeck.ui.action?.id !== pi.context) return;
     const c = this.contexts.get(pi.context); if (!c) return;
     const snapshot = this.connection.store.snapshot, ready = this.connection.ready && !!snapshot;
+    const extra = this.inspectorOptions?.(ready);
+    if (this.inspectorOptions && !extra) return;
     const binding = ready ? c.binding.resolve(snapshot) : undefined;
     void streamDeck.ui.sendToPropertyInspector({ op: "options", context: pi.context, requestId: pi.requestId, sequence: ++pi.sequence,
-      connection: ready ? "ready" : this.connection.status === "ready" ? "checking" : this.connection.status, language: this.language, settings: c.settings, isInMultiAction: c.isInMultiAction,
+      connection: ready ? "ready" : this.connection.status === "ready" ? "checking" : this.connection.status, language: this.language, settings: storedSettings(this.kind, c.settings), isInMultiAction: c.isInMultiAction,
       message: ready ? c.error ?? c.problem ?? this.t("connected")
         : (c.error ? c.error + "\n" : "") + this.t(this.connection.status === "disabled" ? "disabledHelp" : "offlineHelp"),
       ...(ready ? { instanceId: snapshot.instanceId, sessionId: snapshot.sessionId, revision: snapshot.revision,
@@ -179,6 +209,6 @@ export abstract class LiveMixAction extends SingletonAction<ActionSettings> {
         groupIndices: this.kind === "plugin-group-master" ? snapshot.state.master.pluginGroups.map(g => g.index)
           : binding?.status === "bound" ? binding.channel.pluginGroups.map(g => g.index) : [],
         muteGroupCounts: { mic: snapshot.state.channels.filter(ch => ch.muteGroup).length, fx: snapshot.state.fx.filter(fx => fx.muteGroup).length }
-      } : {}) }).catch(() => {});
+      } : {}), ...extra }).catch(() => {});
   }
 }

@@ -113,6 +113,7 @@ hello는 앞으로도 고정된 v1 bootstrap envelope로 보낸다. `supportedVe
 | `helloAck` S→C | 인증·버전 성공. 바로 snapshot 1개가 뒤따름. `pluginGroupsEverywhere` 추가: **1.1.0 / LiveMix 0.10.0**. `fxOn` 추가: **1.3.0 / LiveMix 0.16.0**. `muteAll` 추가: **1.4.0 / LiveMix 0.18.0** | `{"v":1,"type":"helloAck","id":"1","instanceId":"I","server":{"name":"LiveMix","version":"0.18.0"},"capabilities":["stateDelta","mic","muteGroups","pluginGroups","sends","pluginGroupsEverywhere","fxOn","muteAll"],"eventIntervalMs":100,"heartbeatIntervalMs":5000}` |
 | `state` S→C | hello, `requestState`, 구조·세션 교체 시 전체 상태. 기존 캐시를 원자적으로 대체. `muteAll` 추가: **1.4.0 / LiveMix 0.18.0** | `{"v":1,"type":"state","instanceId":"I","sessionId":"S","revision":12,"reason":"requested","requestId":"9","state":{"session":{"name":"방송","dirty":false},"audio":{"running":false},"channels":[],"fx":[],"muteGroups":{"mic":false,"fx":false},"muteAll":{"mic":false,"fx":false}}}` |
 | `stateDelta` S→C | 동일 session의 변경분. `baseRevision` 일치 시 적용 | `{"v":1,"type":"stateDelta","instanceId":"I","sessionId":"S","baseRevision":12,"revision":14,"changes":{"session":{"dirty":true},"channels":[{"id":"11111111111141118111111111111111","on":false}]}}` |
+| `pluginParams` S→C | helloAck 기능 목록 끝에 `pluginParams`가 있는 서버가 지켜보기 요청을 받은 뒤 전송. 첫 알림은 모든 키, 이후에는 바뀐 키 | `{"v":1,"type":"pluginParams","instanceId":"I","sessionId":"S","revision":14,"values":[{"key":"gain","found":false,"code":"PLUGIN_NOT_FOUND"}]}` |
 | `command` C→S | 허용된 편집 또는 조회. 아래 표 참조 | `{"v":1,"type":"command","id":"2","instanceId":"I","sessionId":"S","command":"toggleChannel","args":{"channelId":"11111111111141118111111111111111"}}` |
 | `ack` S→C | 메시지 스레드에서 실제 검증·편집 완료. 이후 event의 반영 revision을 알림 | `{"v":1,"type":"ack","id":"2","instanceId":"I","sessionId":"S","revision":15,"changed":true,"result":{"on":true}}` |
 | `error` S→C | 실패. 해석 가능한 요청이면 id를 반환, framing 오류면 null | `{"v":1,"type":"error","id":"2","code":"CHANNEL_NOT_FOUND","message":"Channel does not exist","retryable":false,"instanceId":"I","sessionId":"S","revision":15}` |
@@ -213,7 +214,7 @@ Stream Deck의 `com.gomtwigim.livemix.plugin-group-master`는 capability `master
 
 Stream Deck의 `com.gomtwigim.livemix.aux`는 capability `auxOn`이 있어야 실행한다. 없는 서버(0.24.0 이하)는 기존 업데이트 안내를 표시한다. 토글은 `toggleAux`, ON/OFF는 `setAuxOn`으로 보낸다. 프로토콜 버전은 v1을 유지한다.
 
-모든 명령은 hello 이후만 허용한다. 아래 args를 2.2의 command envelope에 넣는다. **모든 변경 명령에 현재 `instanceId`와 `sessionId`가 필수**다. 서버는 이름을 대신 검색하지 않고, client가 snapshot에서 결정한 Uuid를 message thread에서 다시 확인한다. `requestState`는 sessionId 없이 현재 세션을 조회할 수 있다.
+모든 명령은 hello 이후만 허용한다. 아래 args를 2.2의 command envelope에 넣는다. **모든 변경 명령에 현재 `instanceId`와 `sessionId`가 필수**다. 기존 명령에서는 client가 snapshot에서 결정한 Uuid를 message thread에서 다시 확인한다. `requestState`는 sessionId 없이 현재 세션을 조회할 수 있다. `pluginParams` 명령은 서버에서 id와 선택적 이름으로 대상을 찾는다. [플러그인 파라미터 통신 약속](../../livemix-control-plugin-params.md)
 
 | command | args JSON 예시 | 적용·ack result | 기존 API 또는 추가 처리 |
 |---|---|---|---|
@@ -230,6 +231,12 @@ Stream Deck의 `com.gomtwigim.livemix.aux`는 capability `auxOn`이 있어야 �
 | `setPluginGroupOffEverywhere` (**1.1.0 / LiveMix 0.10.0**) | `{"index":1,"off":true}` — channelId 없음 | 모든 마이크 중 해당 번호의 그룹이 있는 채널만 OFF 설정. 없는 채널은 건너뜀. result `{"index":1,"off":true,"count":3}`의 count는 해당 그룹이 있는 채널 수. 대상 0개이면 `PLUGIN_GROUP_NOT_FOUND`, 동일 값이면 `changed:false` | index는 정수 1–5, off는 boolean. message-thread에서 각 해당 채널의 기존 그룹 setter 적용. 현재 sessionId와 계산 기준 ifRevision 사용; 정상 `channels[].pluginGroups` delta로 상태 반영 |
 | `setSend` | `{"channelId":"11111111111141118111111111111111","fxId":"22222222222242228222222222222222","amount":0.38,"pre":false}` | 한 쌍의 양·프리/포스트 변경. result `{"amount":0.38,"pre":false}` | 두 id 검증 후 `document.setSend(channelId, fxId, amount, pre)` |
 | `requestState` | `{}` | ack result `{"snapshotRevision":17}` 후 `requestId`가 같은 full state | document 편집 없음. 현재 투영을 읽음 |
+| `listPluginChains` | `{}` | 마이크·억스·FX·마스터 순서의 체인과 불러온 슬롯 | 누락된 슬롯도 표시 번호를 차지 |
+| `listPluginParams` | `chain`, `slot`, `offset`, `limit` | 자동화 파라미터 목록 한 페이지와 전체 개수 | 플러그인 순서 |
+| `getPluginParam` | `chain`, `slot`, `param`, 선택적 `textFor` | 현재 값·표시 글자·기본값·단계 정보 | 요청한 값의 표시 글자도 반환 |
+| `setPluginParam` | 대상과 `value` | 가장 가까운 단계로 맞춘 값과 표시 글자 | 플러그인 편집기와 같은 변경 알림 |
+| `stepPluginParam` | 대상과 `count`, 선택적 `size`·`wrap` | 상대 이동 후 값과 표시 글자 | 연속값은 0~1, 단계값은 끝에서 멈추거나 순환 |
+| `watchPluginParams` | `params` | 연결별 목록을 교체하고 ack 직후 전체 `pluginParams` 전송 | 이후 바뀐 항목만 전송 |
 
 `setSend`는 `amount`, `pre` 중 **하나 이상 필수**이며 둘 다 보낼 수도 있다. 빠진 필드는 **dispatch 시점의 값으로 유지**한다. 예를 들어 `{"channelId":"11111111111141118111111111111111","fxId":"22222222222242228222222222222222","pre":true}`는 양을 바꾸지 않는다. dial rotation은 amount만 보내 타 도구의 프리/포스트 변경을 덮어쓰지 않는다. C++ API는 두 값을 모두 요구하므로 dispatcher가 기존 send의 나머지 값을 읽어서 전달한다.
 
@@ -262,6 +269,7 @@ I/O 수신 시 서버의 monotonic clock으로 접수 시각을 붙인다. messa
 | `PLUGIN_GROUP_NOT_FOUND` | 채널에 해당 번호 그룹 없음 | 적용 없음; `그룹 없음` |
 | `INSTANCE_CHANGED` / `SESSION_CHANGED` | envelope가 현재 서비스/세션과 다름 | 적용 없음; 재연결 또는 full state 요청, 이전 입력 폐기 |
 | `REVISION_CONFLICT` | ifRevision 비교 실패 | 적용 없음; 최신 상태 재조회 |
+| `PLUGIN_NOT_FOUND` / `PARAM_NOT_FOUND` | 지정한 체인의 플러그인 또는 그 플러그인의 자동화 파라미터를 찾을 수 없음 | `retryable:false`. 지켜보기에서도 해당 키에 같은 코드를 표시 |
 | `DUPLICATE_ID` | 이미 사용한 id의 내용 변경 또는 보관 범위 밖 재사용 | 적용 없음 |
 | `CONTROL_DISABLED` / `SERVER_STOPPING` | 비활성화·종료 시 이미 도착한 작업 | 적용 없음, 연결 종료 |
 | `COMMAND_EXPIRED` | 수신 후 편집 시작 전 대기 시간이 1초 초과 | 적용 없음; 사용자가 새로 조작하도록 안내 |
@@ -272,7 +280,7 @@ I/O 수신 시 서버의 monotonic clock으로 접수 시각을 붙인다. messa
 
 ### 2.7 v1 제외 항목과 미터 확장
 
-v1은 peak/RMS/LUFS/CPU 미터, 오디오 전송, VST parameter 자동화, 원격 세션 파일, 마스터/돌아오는 양 편집, LAN 제어를 제공하지 않는다. action 램프는 신호 검출기가 아니다.
+v1은 peak/RMS/LUFS/CPU 미터, 오디오 전송, 시간축 기반 VST 자동화, 원격 세션 파일, 마스터/돌아오는 양 편집, LAN 제어를 제공하지 않는다. 플러그인 파라미터의 현재 값 조회·변경·지켜보기는 `pluginParams` 기능을 쓴다. action 램프는 신호 검출기가 아니다.
 
 미터를 추가할 때는 capability `meters`와 별도 `subscribeMeters`/`meterFrame`을 협상하고 기본 미구독·최대 10 Hz로 한다. 기존 `readChannelMeter/readFxMeter/readMasterMeter`는 **읽으면서 peak를 소모**하므로 ControlServer가 추가로 읽으면 UI 미터를 망칠 수 있다. UI의 단일 수집 지점이 message thread에 만든 복사본을 배포하거나 전용 fan-out collector를 설계해야 한다. 오디오 callback에서 JSON·socket·할당을 실행하지 않는다. meterFrame은 drop 가능한 최신값이며 command/state revision과 독립시킨다. 이 확장은 v1 구현량에 포함하지 않는다.
 

@@ -1,9 +1,9 @@
 import { performance } from "node:perf_hooks";
 import type { Language } from "./i18n.js";
 import { strings } from "./strings.js";
-import { micSvg, sendSvg, actionSvg, windowSvg, type Lamp, type ActionLamp, type MuteCause, type WindowMode } from "./artwork.js";
+import { micSvg, sendSvg, paramSvg, actionSvg, windowSvg, type Lamp, type ActionLamp, type MuteCause, type WindowMode, type ParamBadge } from "./artwork.js";
 export { xml } from "./artwork.js";
-export type { Lamp, ActionLamp, MuteCause, WindowMode } from "./artwork.js";
+export type { Lamp, ActionLamp, MuteCause, WindowMode, ParamBadge } from "./artwork.js";
 
 export interface KeyOutput {
   setState(state: 0 | 1): Promise<void>;
@@ -39,6 +39,9 @@ export function keyImage(lamp: Lamp, language: Language, audioStopped = false, u
 /** Amount/badge combinations are not cached; KeyRenderer deduplicates output. */
 export function sendImage(percent: number, badge: string, language: Language, muted = false, audioStopped = false, mutedBy: MuteCause = "group"): string {
   return dataUrl(sendSvg(percent, badge, strings[language], muted, audioStopped, 144, mutedBy));
+}
+export function paramImage(value: string, label: string, badge: ParamBadge, fraction: number | undefined, steps: number, language: Language, stopped = false): string {
+  return dataUrl(paramSvg(value, label, badge, fraction, steps, strings[language], stopped, 144));
 }
 
 /** Cache only bounded state/count/index/group combinations, never user names. */

@@ -141,6 +141,32 @@
       }
     ]
   },
+  "com.gomtwigim.livemix.plugin-param": {
+    "Name": "Plugin Parameter",
+    "Tooltip": "Set, raise or lower a parameter of a plugin in a LiveMix chain (LiveMix 0.26.0+).",
+    "States": [
+      {
+        "Name": "Plugin Parameter"
+      }
+    ]
+  },
+  "com.gomtwigim.livemix.plugin-param-dial": {
+    "Name": "Plugin Parameter Dial",
+    "Tooltip": "Adjust a parameter of a plugin in a LiveMix chain with a dial (LiveMix 0.26.0+).",
+    "States": [
+      {
+        "Name": "Plugin Parameter Dial"
+      }
+    ],
+    "Encoder": {
+      "TriggerDescription": {
+        "Push": "Rotate to adjust the value. With Press set to \"Reset to default\", releasing within 600 ms without rotating resets it.",
+        "Rotate": "Adjust a parameter of a plugin in a LiveMix chain with a dial (LiveMix 0.26.0+).",
+        "Touch": "Display status only.",
+        "LongTouch": "Display status only."
+      }
+    }
+  },
   "com.gomtwigim.livemix.fx-send": {
     "Name": "FX Send Amount",
     "Tooltip": "Rotate to adjust the send amount; short press and release to toggle pre/post.",
@@ -230,6 +256,28 @@
     "pluginGroupAllTooltip": "Switch a numbered plugin group off or on across every microphone at once (LiveMix 0.10.0+).",
     "pluginWindow": "Plugin Group Windows",
     "pluginWindowTooltip": "Open or close the windows of the plugins in a numbered plugin group (LiveMix 0.22.0+).",
+    "pluginParam": "Plugin Parameter",
+    "pluginParamTooltip": "Set, raise or lower a parameter of a plugin in a LiveMix chain (LiveMix 0.26.0+).",
+    "pluginParamDial": "Plugin Parameter Dial",
+    "pluginParamDialTooltip": "Adjust a parameter of a plugin in a LiveMix chain with a dial (LiveMix 0.26.0+).",
+    "chainLabel": "Location",
+    "micGroup": "Microphones",
+    "auxGroup": "Aux",
+    "fxGroup": "FX",
+    "chooseChain": "Select a location",
+    "pluginLabel": "Plugin",
+    "choosePlugin": "Select a plugin",
+    "noPlugins": "No plugins",
+    "searchLabel": "Search",
+    "paramLabel": "Parameter",
+    "chooseParam": "Select a parameter",
+    "nextValue": "Next value",
+    "valueLabel": "Value",
+    "useCurrent": "Use current value",
+    "pressDefault": "Reset to default",
+    "paramDialNote": "Rotate to adjust the value. With Press set to \"Reset to default\", releasing within 600 ms without rotating resets it.",
+    "pluginMissing": "Plugin missing",
+    "paramMissing": "Parameter missing",
     "windowToggle": "Open/Close",
     "windowOpen": "Open",
     "windowClose": "Close",

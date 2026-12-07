@@ -278,7 +278,7 @@ public:
         }, [&main] (const ControlDispatcher::PluginGroupWindowsRequest& request)
         {
             return main.controlPluginGroupWindows (request);
-        });
+        }, [&main] { return main.isApplyingSession(); });
         main.attachControlServer (controlServer.get());
         main.onExternalControlEnabled = [this] (bool on)
         {

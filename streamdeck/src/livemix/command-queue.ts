@@ -1,13 +1,13 @@
 import { performance } from "node:perf_hooks";
 import { ConnectionError, type LiveMixConnection } from "./connection.js";
-import { sendTarget, type Ack, type EditCommand, type Snapshot } from "./protocol.js";
+import { sendTarget, type Ack, type EditCommand, type Snapshot, type PluginTarget } from "./protocol.js";
 
 type Contribution = { owner: string; ticks: number; step: number; resolve: () => void; reject: (error: ConnectionError) => void };
 type Intent = {
   parts: Contribution[]; epoch: number; expires: number; notBefore: number;
-  compute: (snapshot: Snapshot) => EditCommand;
+  compute: (snapshot: Snapshot) => EditCommand | Promise<EditCommand> | undefined;
   computed: boolean; retries: number; retrying: boolean;
-  rotation?: { channelId: string; fxId: string; last: number };
+  rotation?: { paramGroup?: string };
   expiryTimer?: ReturnType<typeof setTimeout>;
   pausedAt?: number;
 };
@@ -63,32 +63,46 @@ export class CommandQueue {
     });
   }
   rotate(target: string, owner: string, channelId: string, fxId: string, ticks: number, step: number): Promise<void> {
+    return this.collectRotation(target, owner, ticks, step, undefined, (snapshot, parts) => {
+      const current = sendTarget(snapshot, channelId, fxId);
+      if (!current) throw new ConnectionError("SEND_NOT_FOUND");
+      const change = parts.reduce((sum, p) => sum + p.ticks * p.step / 100, 0);
+      const amount = Math.min(1, Math.max(0, current.send.amount + change));
+      return { command: "setSend", args: { channelId, fxId, amount } };
+    });
+  }
+  rotateParam(target: string, owner: string, ref: PluginTarget, ticks: number, size?: number): Promise<void> {
+    const group = JSON.stringify([ref, size]);
+    return this.collectRotation(target, owner, ticks, 1, group, (_snapshot, parts) => {
+      const count = Math.max(-20, Math.min(20, parts.reduce((sum, p) => sum + p.ticks, 0)));
+      if (count) return { command: "stepPluginParam", args: { ...ref, count, ...(size === undefined ? {} : { size }) } };
+    });
+  }
+  private collectRotation(target: string, owner: string, ticks: number, step: number, paramGroup: string | undefined,
+    compute: (snapshot: Snapshot, parts: Contribution[]) => EditCommand | undefined): Promise<void> {
     if (!this.connection.ready) return Promise.reject(new ConnectionError("DISCONNECTED"));
     if (!Number.isSafeInteger(ticks) || ![1, 5].includes(step)) return Promise.reject(new ConnectionError("INVALID_SETTINGS"));
     if (!ticks) return Promise.resolve();
+    const computesSendAmount = paramGroup === undefined;
+    if (!computesSendAmount) ticks = Math.max(-20, Math.min(20, ticks));
     const queue = this.target(target), now = performance.now();
     const rotations = queue.waiting.filter(i => i.rotation);
     const unsent = rotations.reduce((sum, i) => sum + i.parts.reduce((n, p) => n + Math.abs(p.ticks), 0), 0);
-    if (unsent + Math.abs(ticks) > 50 || rotations.some(i => i.expires <= (i.pausedAt ?? now))) {
+    if ((computesSendAmount && unsent + Math.abs(ticks) > 50) || rotations.some(i => i.expires <= (i.pausedAt ?? now))) {
       queue.waiting = queue.waiting.filter(i => { if (!i.rotation) return true; this.reject(i, "INPUT_BUSY"); return false; });
       this.advance(target, queue);
       return Promise.reject(new ConnectionError("INPUT_BUSY"));
     }
     return new Promise((resolve, reject) => {
       const part = { owner, ticks, step, resolve, reject }, tail = queue.waiting.at(-1);
-      if (tail?.rotation && now - tail.rotation.last <= 50) {
-        tail.parts.push(part); tail.rotation.last = now; tail.notBefore = now + 50;
+      if (tail?.rotation && tail.rotation.paramGroup === paramGroup && now <= tail.notBefore
+        && (computesSendAmount || Math.abs(tail.parts.reduce((sum, p) => sum + p.ticks, ticks)) <= 20)) {
+        tail.parts.push(part);
         this.advance(target, queue); return;
       }
       const intent: Intent = { parts: [part], epoch: this.epoch, expires: now + 500, notBefore: now + 50,
-        computed: true, retries: 2, retrying: false, rotation: { channelId, fxId, last: now },
-        compute: snapshot => {
-          const current = sendTarget(snapshot, channelId, fxId);
-          if (!current) throw new ConnectionError("SEND_NOT_FOUND");
-          const change = intent.parts.reduce((sum, p) => sum + p.ticks * p.step / 100, 0);
-          const amount = Math.min(1, Math.max(0, current.send.amount + change));
-          return { command: "setSend", args: { channelId, fxId, amount } };
-        } };
+        computed: computesSendAmount, retries: computesSendAmount ? 2 : 0, retrying: false, rotation: { paramGroup },
+        compute: snapshot => compute(snapshot, intent.parts) };
       this.push(target, queue, intent);
     });
   }
@@ -157,22 +171,25 @@ export class CommandQueue {
     queue.active = queue.waiting.shift()!; clearTimeout(intent.expiryTimer);
     this.dispatch(target, queue, snapshot);
   }
-  private dispatch(target: string, queue: TargetQueue, snapshot: Snapshot): void {
+  private async dispatch(target: string, queue: TargetQueue, snapshot: Snapshot): Promise<void> {
     const active = queue.active!; active.retrying = false; clearTimeout(queue.timer);
-    let command: EditCommand;
-    try { command = active.compute(snapshot); }
-    catch (error) { this.failTarget(target, queue, error instanceof ConnectionError ? error.code : "COMMAND_FAILED"); return; }
-    void this.connection.command(command, active.computed ? snapshot.revision : undefined).then(ack => {
+    const complete = () => { for (const p of active.parts) p.resolve(); queue.active = undefined; this.advance(target, queue); };
+    try {
+      const computed = active.compute(snapshot);
+      // Keep the queue position while a newly appeared parameter key reads its step count.
+      const command = computed instanceof Promise ? await computed : computed;
+      if (this.targets.get(target) !== queue) return;
+      if (!command || !active.parts.length) { complete(); return; }
+      const ack = await this.connection.command(command, active.computed ? snapshot.revision : undefined);
       if (active.epoch !== this.epoch || this.targets.get(target) !== queue) return;
-      // Editor visibility has no projection/delta; the ACK completes this input.
-      if (command.command === "togglePluginGroupWindows" || command.command === "setPluginGroupWindows") {
-        for (const p of active.parts) p.resolve();
-        queue.active = undefined; this.advance(target, queue); return;
+      // Window visibility and plugin values have no field in the state projection.
+      if (command.command === "togglePluginGroupWindows" || command.command === "setPluginGroupWindows" || command.command === "setPluginParam" || command.command === "stepPluginParam") {
+        complete(); return;
       }
       queue.ack = ack;
       this.armResponseWait(target, queue);
       this.advance(target, queue);
-    }).catch((error: unknown) => {
+    } catch (error) {
       if (this.targets.get(target) !== queue) return;
       const code = error instanceof ConnectionError ? error.code : "COMMAND_FAILED";
       if (code === "REVISION_CONFLICT" && active.retries > 0 && active.parts.length) {
@@ -181,7 +198,7 @@ export class CommandQueue {
         this.armResponseWait(target, queue);
         this.advance(target, queue);
       } else this.failTarget(target, queue, code);
-    });
+    }
   }
   private failTarget(target: string, queue: TargetQueue, code: string): void {
     clearTimeout(queue.timer); clearTimeout(queue.wake);

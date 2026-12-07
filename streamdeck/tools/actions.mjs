@@ -13,8 +13,11 @@ export const actions = [
   { id: "plugin-group-master", name: "pluginGroupMaster", tooltip: "groupMasterNote", states: ["off", "on"] },
   { id: "plugin-group-all", name: "pluginGroupAll", tooltip: "pluginGroupAllTooltip", states: ["allOff", "allOn"] },
   { id: "plugin-window", name: "pluginWindow", tooltip: "pluginWindowTooltip", states: ["windowToggle"] },
-  { id: "fx-send", name: "fxSend", tooltip: "fxSendTooltip", states: ["fxSend"] },
+  { id: "plugin-param", name: "pluginParam", tooltip: "pluginParamTooltip", states: ["pluginParam"] },
+  { id: "plugin-param-dial", name: "pluginParamDial", tooltip: "pluginParamDialTooltip", states: ["pluginParamDial"], layout: "plugin-param", glyph: "plugin-param" },
+  { id: "fx-send", name: "fxSend", tooltip: "fxSendTooltip", states: ["fxSend"], layout: "fx-send" },
   { id: "fx-send-step", name: "fxSendStep", tooltip: "fxSendStepTooltip", states: ["fxSendStep"] },
   { id: "status", name: "statusAction", tooltip: "statusTooltip", states: ["disconnected", "connected"] }
 ];
-export const triggers = strings => ({ Push: strings.pushTrigger, Rotate: strings.rotateTrigger, Touch: strings.touchTrigger, LongTouch: strings.longTouchTrigger });
+export const triggers = (strings, layout) => ({ Push: layout === "plugin-param" ? strings.paramDialNote : strings.pushTrigger,
+  Rotate: layout === "plugin-param" ? strings.pluginParamDialTooltip : strings.rotateTrigger, Touch: strings.touchTrigger, LongTouch: strings.longTouchTrigger });

@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import { fixture } from "./helpers.mjs";
+import { fixtureSlots, executeParams } from "./fake-plugin-params.mjs";
 
 export class FakeLiveMix extends EventEmitter {
   appdata = "";
@@ -28,12 +29,13 @@ export class FakeLiveMix extends EventEmitter {
   token = randomBytes(32).toString("base64url");
   behavior = { omitState: false, omitDelta: false, omitAck: false, omitPong: false, holdCommands: false, holdHello: false, split: false, version: 1, rejectAuth: false, helloInstance: "", sessionLoading: false,
     windowDelayMs: 0, commandMaxAgeMs: 1000 };
-  constructor({ pluginGroupsEverywhere = true, legacyFx = false, fxOn = !legacyFx, legacyMuteAll = legacyFx, muteAll = !legacyMuteAll, pluginGroupWindows = muteAll, masterPluginGroups = false, auxOn = false } = {}) {
+  constructor({ pluginGroupsEverywhere = true, legacyFx = false, fxOn = !legacyFx, legacyMuteAll = legacyFx, muteAll = !legacyMuteAll, pluginGroupWindows = muteAll, masterPluginGroups = false, auxOn = false, pluginParams = false } = {}) {
     super(); this.pluginGroupsEverywhere = pluginGroupsEverywhere; this.fxOn = fxOn; this.legacyFx = legacyFx;
     this.muteAll = muteAll; this.legacyMuteAll = legacyMuteAll;
     this.pluginGroupWindows = pluginGroupWindows;
     this.masterPluginGroups = masterPluginGroups;
     this.auxOn = auxOn;
+    this.pluginParams = pluginParams;
   }
   async start() {
     this.appdata = await mkdtemp(join(tmpdir(), "livemix-sd-"));
@@ -61,6 +63,10 @@ export class FakeLiveMix extends EventEmitter {
       this.helloFixture.capabilities.push("auxOn");
       this.helloFixture.server.version = "0.24.1";
     }
+    if (this.pluginParams) {
+      this.helloFixture.capabilities.push("pluginParams"); this.helloFixture.server.version = "0.26.0";
+      this.pluginSlots = fixtureSlots(this.snapshot.state);
+    }
     this.ordering = await fixture("ordering"); this.errorsFixture = await fixture("errors"); this.clientHello = await fixture("hello");
     await this.listen(); await this.publishDiscovery();
     this.heartbeatTimer = setInterval(() => { void this.publishDiscovery().catch(error => this.errors.push(error)); }, 5000);
@@ -72,7 +78,7 @@ export class FakeLiveMix extends EventEmitter {
       this.clients.add(client); this.connections++; this.emit("connection");
       socket.setNoDelay(true);
       socket.on("error", () => {});
-      socket.on("close", () => { this.clients.delete(client); this.emit("clientClosed"); });
+      socket.on("close", () => { clearInterval(client.paramTimer); this.clients.delete(client); this.emit("clientClosed"); });
       socket.on("data", bytes => {
         client.pending = Buffer.concat([client.pending, bytes]);
         let newline;
@@ -138,6 +144,9 @@ export class FakeLiveMix extends EventEmitter {
     }
     if (m.sessionId !== this.snapshot.sessionId) { this.error(client, m.id, "SESSION_CHANGED"); return; }
     if (m.ifRevision !== undefined && m.ifRevision !== this.snapshot.revision) { this.error(client, m.id, "REVISION_CONFLICT"); return; }
+    if (["listPluginChains", "listPluginParams", "getPluginParam", "setPluginParam", "stepPluginParam", "watchPluginParams"].includes(m.command)) {
+      executeParams(this, client, m); return;
+    }
     const state = this.snapshot.state, a = m.args, channel = state.channels.find(c => c.id === a?.channelId);
     const before = JSON.stringify(state);
     let result;

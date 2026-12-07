@@ -6,7 +6,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { KeyRenderer, keyImage, actionImage, xml, type KeyOutput, type KeyVisual } from "../src/ui/key-renderer.js";
 import { FeedbackRenderer } from "../src/ui/feedback.js";
 import { strings } from "../src/ui/strings.js";
-import { micSvg, actionSvg, sendSvg, glyph } from "../src/ui/artwork.js";
+import { micSvg, actionSvg, sendSvg, paramSvg, setBadgeLabel, splitUnit, glyph, palette } from "../src/ui/artwork.js";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { until, pluginRoot } from "./helpers.mjs";
@@ -109,9 +109,9 @@ test("aux rendering: runtime and packaged ON/OFF images use the aux glyph with v
   }
 });
 
-test("fifteen manifest actions have required controllers/states, translated triggers and all assets", async () => {
+test("seventeen manifest actions have required controllers/states, translated triggers and all assets", async () => {
   const manifest = JSON.parse(await readFile(resolve(pluginRoot, "manifest.json"), "utf8"));
-  assert.equal(manifest.Version, "1.7.0.0");
+  assert.equal(manifest.Version, "1.8.0.0");
   // The actual static previews and runtime rendering share the same geometry.
   const samples = [
     ["mic/on", micSvg("on", strings.en)],
@@ -148,13 +148,13 @@ test("fifteen manifest actions have required controllers/states, translated trig
     }
   }
   assert.notEqual(glyph("plugin-group-all"), glyph("plugin-group"), "Distinct white menu glyph");
-  assert.deepEqual(manifest.Actions.map((a: any) => a.UUID), ["mic", "fx", "aux", "all-mics", "mic-mute-group", "fx-mute-group", "mic-mute-all", "fx-mute-all", "plugin-group", "plugin-group-master", "plugin-group-all", "plugin-window", "fx-send", "fx-send-step", "status"].map(id => `com.gomtwigim.livemix.${id}`));
+  assert.deepEqual(manifest.Actions.map((a: any) => a.UUID), ["mic", "fx", "aux", "all-mics", "mic-mute-group", "fx-mute-group", "mic-mute-all", "fx-mute-all", "plugin-group", "plugin-group-master", "plugin-group-all", "plugin-window", "plugin-param", "plugin-param-dial", "fx-send", "fx-send-step", "status"].map(id => `com.gomtwigim.livemix.${id}`));
   const ko = JSON.parse(await readFile(resolve(pluginRoot, "ko.json"), "utf8")), en = JSON.parse(await readFile(resolve(pluginRoot, "en.json"), "utf8"));
   assert.deepEqual(Object.keys(ko.Localization).sort(), Object.keys(en.Localization).sort());
   for (const a of manifest.Actions) {
-    const dial = a.UUID.endsWith(".fx-send"), sendStep = a.UUID.endsWith(".fx-send-step");
+    const dial = a.UUID.endsWith(".fx-send") || a.UUID.endsWith(".plugin-param-dial"), sendStep = a.UUID.endsWith(".fx-send-step");
     assert.deepEqual(a.Controllers, [dial ? "Encoder" : "Keypad"]);
-    assert.equal(a.States.length, dial || sendStep || a.UUID.endsWith(".plugin-window") ? 1 : 2);
+    assert.equal(a.States.length, dial || sendStep || a.UUID.endsWith(".plugin-window") || a.UUID.endsWith(".plugin-param") ? 1 : 2);
     if (sendStep) { assert.equal(a.Name, "FX Send ±"); assert.equal(ko[a.UUID].Name, "FX 보내는 양 ±"); }
     if (a.UUID.endsWith(".fx")) {
       assert.equal(a.Name, "FX On/Off"); assert.equal(ko[a.UUID].Name, "FX ON/OFF");
@@ -192,6 +192,42 @@ test("fifteen manifest actions have required controllers/states, translated trig
   assert.equal(layout.items.find((i: any) => i.key === "amount").value, "—");
   assert.equal(layout.items.find((i: any) => i.key === "level").enabled, false);
   assert.equal(layout.items.find((i: any) => i.key === "name")["text-overflow"], "ellipsis");
+  const paramLayout = JSON.parse(await readFile(resolve(pluginRoot, "layouts/plugin-param.json"), "utf8"));
+  assert.deepEqual(paramLayout.items.map((i: any) => i.key), ["name", "value", "level", "status"]);
+  assert.equal(paramLayout.items.find((i: any) => i.key === "value").font.size, 26);
+  assert.deepEqual(paramLayout.items.find((i: any) => i.key === "value").rect, [4, 24, 192, 38]);
+});
+
+test("plugin parameter key: unit split, short set badge, lit target, and a bar that follows the value kind", () => {
+  assert.deepEqual(splitUnit("20 ms", "ms"), ["20", "ms"]);
+  assert.deepEqual(splitUnit("-3.5dB", ""), ["−3.5", "dB"]);
+  assert.deepEqual(splitUnit("Major", ""), ["Major", ""]);
+  assert.deepEqual(splitUnit("1/16 dotted", ""), ["1/16 dotted", ""]);
+  assert.deepEqual(splitUnit("350.0", ":ms"), ["350.0", "ms"]);   // G-Timeless3 (FabFilter) labels
+  // G-ProQ4 sends bare numbers with seven decimals: two at most on the key, other texts untouched
+  assert.deepEqual(splitUnit("0.0000000", "dB"), ["0", "dB"]);
+  assert.deepEqual(splitUnit("27.0062809", "Hz"), ["27.01", "Hz"]);
+  assert.deepEqual(splitUnit("-20.0000000", "dB"), ["−20", "dB"]);
+  assert.deepEqual(splitUnit("-0.0012", "dB"), ["0", "dB"]);
+  assert.deepEqual(splitUnit("1.250", "ms"), ["1.250", "ms"]);
+  assert.equal(setBadgeLabel("0.7071068", 0.45), "=0.71");
+  assert.equal(setBadgeLabel("20 ms", 0.2), "=20ms");
+  assert.equal(setBadgeLabel("-12.5 dB", 0.4), "=−12.5");
+  assert.equal(setBadgeLabel("Chromatic", 1), "=Chro…");
+  assert.equal(setBadgeLabel("", 0.6), "=60%");
+  const en = strings.en;
+  const bar = (svg: string) => [...svg.matchAll(/<rect [^>]*y="91"[^>]*fill="(#[0-9A-F]+)"/g)].map(m => m[1]);
+  assert.deepEqual(bar(paramSvg("Minor", "", { kind: "next" }, 0.5, 3, en)), [palette.lampOff, palette.accent, palette.lampOff]);
+  assert.deepEqual(bar(paramSvg("128", "", { kind: "step", text: "+1" }, 0.5, 256, en)), [palette.lampOff, palette.accent]);
+  assert.deepEqual(bar(paramSvg("0 ms", "ms", { kind: "step", text: "+1%" }, 0, 0, en)), [palette.lampOff]);
+  assert.deepEqual(bar(paramSvg("—", "", { kind: "step", text: "+1%" }, undefined, 0, en)), [palette.lampOff]);
+  const badge = (svg: string) => /<rect [^>]*y="12"[^>]*height="25"[^>]*fill="(#[0-9A-F]+)"/.exec(svg)?.[1];
+  const set = (active: boolean) => paramSvg("20 ms", "ms", { kind: "set", target: "20 ms", value: 0.2, active }, 0.2, 0, en);
+  assert.equal(badge(set(true)), palette.accent);
+  assert.equal(badge(set(false)), palette.card2);
+  assert.match(set(false), /text-anchor="end">20<\/text><text [^>]*text-anchor="start">ms<\/text>/);
+  assert.match(paramSvg("Bypass sidechain filter and keep", "", { kind: "next" }, 0, 2, en), /font-size="15"[^>]*>[^<]*…<\/text>/);
+  assert.ok(!paramSvg("<&>", "", { kind: "next" }, 0, 2, en).includes("<&>"));
 });
 
 test("feedback renderer coalesces updates and alerts, avoids duplicates and cancels deferred output on disposal", async t => {

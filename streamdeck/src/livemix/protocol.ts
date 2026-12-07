@@ -57,13 +57,26 @@ export type Delta = Context & { v: 1; type: "stateDelta"; baseRevision: number; 
 export type Ack = Context & { v: 1; type: "ack"; id: string; changed: boolean; result: ObjectValue };
 export type WireError = Partial<Context> & { v: 1; type: "error"; id: string | null; code: string; message: string; retryable: boolean };
 export type HelloAck = { v: 1; type: "helloAck"; id: string; instanceId: string; server: { name: string; version: string }; capabilities: string[]; eventIntervalMs: number; heartbeatIntervalMs: number };
+export type ChainKind = "channel" | "aux" | "fx" | "master";
+export type ChainRef = { kind: ChainKind; id?: string; name?: string };
+export type PluginRef = { id: string; name?: string };
+export type PluginTarget = { chain: ChainRef; slot: PluginRef; param: PluginRef };
+export type PluginChain = ChainRef & { name: string; plugins: { slotId: string; name: string; index: number }[] };
+export type ParamValue = { value: number; text: string };
+export type PluginParam = ParamValue & { id: string; name: string; steps: number; label: string };
+export type ParamDetail = PluginParam & { defaultValue?: number; choices?: string[]; texts?: string[] };
+export type WatchedParam = { found: false; code: string } | (Omit<ParamDetail, "id" | "choices" | "texts"> & { found: true; plugin: string; chainName: string });
+export type ParamEvent = Context & { v: 1; type: "pluginParams"; values: (WatchedParam & { key: string })[] };
 export type ServerMessage = Snapshot | Delta | Ack | WireError | HelloAck
+  | ParamEvent
   | (Context & { v: 1; type: "pong"; id: string })
   | { v: 1; type: "serverStatus"; instanceId: string; status: "disabled" | "stopping"; reason: string }
   | (Context & { v: 1; type: "unknown"; wireType: string });
 export type MicCommand = { command: "toggleChannel"; args: { channelId: string } }
   | { command: "setChannelOn"; args: { channelId: string; on: boolean } };
 export type EditCommand = MicCommand
+  | { command: "setPluginParam"; args: PluginTarget & { value: number } }
+  | { command: "stepPluginParam"; args: PluginTarget & { count: number; size?: number; wrap?: boolean } }
   | { command: "toggleFx"; args: { fxId: string } }
   | { command: "setFxOn"; args: { fxId: string; on: boolean } }
   | { command: "toggleAux"; args: { auxId: string } }
@@ -79,12 +92,44 @@ export type EditCommand = MicCommand
   | { command: "togglePluginGroupWindows"; args: { index: number; channelId?: string } }
   | { command: "setPluginGroupWindows"; args: { index: number; channelId?: string; open: boolean } }
   | { command: "setSend"; args: { channelId: string; fxId: string } & ({ amount: number; pre?: never } | { pre: boolean; amount?: never }) };
-export type Command = EditCommand | { command: "requestState"; args: Record<string, never> };
+export type Command = EditCommand | { command: "requestState" | "listPluginChains"; args: Record<string, never> }
+  | { command: "listPluginParams"; args: Omit<PluginTarget, "param"> & { offset: number; limit: number } }
+  | { command: "getPluginParam"; args: PluginTarget & { textFor?: number[] } }
+  | { command: "watchPluginParams"; args: { params: (PluginTarget & { key: string })[] } };
+
+export const isChainKind = (v: unknown): v is ChainKind => v === "channel" || v === "aux" || v === "fx" || v === "master";
+export const isFraction = (v: unknown): v is number => typeof v === "number" && v >= 0 && v <= 1;
+const optionalName = (o: ObjectValue): boolean => o.name === undefined || typeof o.name === "string";
+export const isChainRef = (v: unknown): v is ChainRef => isObject(v) && isChainKind(v.kind)
+  && (v.kind === "master" ? v.id === undefined : isUuid(v.id)) && optionalName(v);
+export const isPluginRef = (v: unknown): v is PluginRef => isObject(v) && typeof v.id === "string" && !!v.id && optionalName(v);
+export const isSlotRef = (v: unknown): v is PluginRef => isPluginRef(v) && isUuid(v.id);
+const isParamValue = (v: ObjectValue): boolean => isFraction(v.value) && typeof v.text === "string";
+const hasParamFields = (v: ObjectValue): boolean => isParamValue(v) && typeof v.name === "string" && typeof v.label === "string" && isRevision(v.steps) && v.steps !== 1;
+const isParam = (v: unknown): v is PluginParam => isObject(v) && isPluginRef(v) && hasParamFields(v);
+const namedChainSlot = (v: ObjectValue): boolean => isChainRef(v.chain) && typeof v.chain.name === "string" && isSlotRef(v.slot) && typeof v.slot.name === "string";
+const stringList = (v: unknown, length: number): boolean => Array.isArray(v) && v.length === length && v.every(s => typeof s === "string");
 
 /** Validate the result for the actual request; never use it to patch canonical state. */
 export function validAck(command: Command, ack: Ack): boolean {
   const r = ack.result;
   switch (command.command) {
+    case "listPluginChains": return !ack.changed && Array.isArray(r.chains) && r.chains.every(c => isObject(c)
+      && Array.isArray(c.plugins) && c.plugins.every(p => isObject(p) && isUuid(p.slotId) && typeof p.name === "string" && isRevision(p.index) && p.index > 0)
+      && isChainRef(c) && typeof c.name === "string");
+    case "listPluginParams": return !ack.changed && namedChainSlot(r) && r.offset === command.args.offset && isRevision(r.total)
+      && Array.isArray(r.params) && r.params.length <= Math.min(command.args.limit, Math.max(0, r.total - r.offset))
+      && (r.params.length > 0 || r.offset >= r.total) && r.params.every(isParam);
+    case "getPluginParam": {
+      const p = r.param;
+      if (!isObject(p)) return false;
+      const { defaultValue, choices, texts } = p;
+      return !ack.changed && namedChainSlot(r) && isParam(p) && (defaultValue === undefined || isFraction(defaultValue))
+        && (p.steps >= 2 && p.steps <= 128 ? stringList(choices, p.steps) : choices === undefined)
+        && (command.args.textFor ? stringList(texts, command.args.textFor.length) : texts === undefined);
+    }
+    case "watchPluginParams": return !ack.changed && r.count === command.args.params.length;
+    case "setPluginParam": case "stepPluginParam": return isParamValue(r);
     case "requestState": return isRevision(r.snapshotRevision) && r.snapshotRevision === ack.revision && !ack.changed;
     case "toggleChannel": case "setChannelOn": case "toggleFx": case "setFxOn": case "toggleAux": case "setAuxOn": return typeof r.on === "boolean";
     case "setAllChannelsOn": return typeof r.on === "boolean" && isRevision(r.count) && r.count <= 8;
@@ -201,6 +246,15 @@ export function validateServerMessage(value: unknown): ServerMessage {
       return { v, type, ...context(o), reason, ...(reason === "requested" ? { requestId: id(o.requestId) } : {}), state: validateProjection(o.state) };
     }
     case "stateDelta": return { v, type, ...context(o), baseRevision: rev(o.baseRevision), changes: changes(o.changes) };
+    case "pluginParams": return { v, type, ...context(o), values: list(o.values, 64, item => {
+      const p = object(item), key = str(p.key);
+      requireValue(key.length > 0 && Array.from(key).length <= 64);
+      if (!bool(p.found)) return { key, found: false as const, code: str(p.code) };
+      requireValue(hasParamFields(p));
+      return { key, found: true as const, name: str(p.name), plugin: str(p.plugin), chainName: str(p.chainName),
+        value: fraction(p.value), text: str(p.text), steps: rev(p.steps), label: str(p.label),
+        ...(p.defaultValue === undefined ? {} : { defaultValue: fraction(p.defaultValue) }) };
+    }, p => p.key) };
     case "ack": return { v, type, ...context(o), id: id(o.id), changed: bool(o.changed), result: object(o.result) };
     case "pong": return { v, type, ...context(o), id: id(o.id) };
     case "error": {

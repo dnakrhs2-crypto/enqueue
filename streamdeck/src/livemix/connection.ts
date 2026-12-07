@@ -176,7 +176,7 @@ export class LiveMixConnection extends EventEmitter {
     this.deadline = setTimeout(() => this.close("HANDSHAKE_TIMEOUT"), this.timing.hello);
     socket.on("connect", () => {
       if (this.socket !== socket) return;
-      this.send({ v: 1, type: "hello", id: this.nextId(), supportedVersions: [1], token: d.token, client: { name: "LiveMix Stream Deck", version: "1.7.0" } });
+      this.send({ v: 1, type: "hello", id: this.nextId(), supportedVersions: [1], token: d.token, client: { name: "LiveMix Stream Deck", version: "1.8.0" } });
     });
     socket.on("data", bytes => {
       if (this.socket !== socket) return;
@@ -215,6 +215,10 @@ export class LiveMixConnection extends EventEmitter {
       } else this.requestState();
       return;
     }
+    if (m.type === "pluginParams") {
+      if (m.sessionId === this.store.snapshot?.sessionId) this.emit("pluginParams", m.values);
+      return;
+    }
     if (m.type === "unknown") {
       if (m.sessionId !== this.store.snapshot?.sessionId) { this.cancelPending("SESSION_CHANGED"); this.store.reset(); this.requestState(); }
       else if (m.revision !== this.store.snapshot?.revision) this.requestState();
@@ -244,6 +248,8 @@ export class LiveMixConnection extends EventEmitter {
       || !validAck(request.command, m)) {
       request.reject(new ConnectionError("INVALID_ACK")); throw new ProtocolError("INVALID_ACK");
     }
+    if (request.command.command === "setPluginParam" || request.command.command === "stepPluginParam")
+      this.emit("paramEdit", request.command.args, m.result);
     request.resolve(m); // Deliberately do not patch the state store from this result.
     this.finishWindow(m.id);
   }

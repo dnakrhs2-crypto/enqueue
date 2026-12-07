@@ -1,4 +1,4 @@
-import { isObject, isUuid, type Channel, type Fx, type Aux, type Snapshot } from "./protocol.js";
+import { isObject, isUuid, isChainKind, isFraction, type ChainKind, type PluginTarget, type Channel, type Fx, type Aux, type Snapshot } from "./protocol.js";
 
 export type MicSettings = {
   settingsVersion: 1;
@@ -92,36 +92,56 @@ export class AuxBinding {
   }
 }
 
-export type ActionKind = "fx" | "aux" | "all-mics" | "mic-mute-group" | "fx-mute-group" | "mic-mute-all" | "fx-mute-all" | "plugin-group" | "plugin-group-all" | "plugin-group-master" | "plugin-window" | "fx-send" | "fx-send-step" | "status";
+export type ActionKind = "fx" | "aux" | "all-mics" | "mic-mute-group" | "fx-mute-group" | "mic-mute-all" | "fx-mute-all" | "plugin-group" | "plugin-group-all" | "plugin-group-master" | "plugin-window" | "plugin-param" | "plugin-param-dial" | "fx-send" | "fx-send-step" | "status";
 export type ActionSettings = Omit<MicSettings, "mode"> & {
-  mode: "toggle" | "on" | "off" | "mute" | "unmute" | "up" | "down" | "set" | "open" | "close";
+  mode: "toggle" | "on" | "off" | "mute" | "unmute" | "up" | "down" | "set" | "open" | "close" | "next";
+  chainKind?: ChainKind | ""; chainId?: string; chainName?: string;
+  slotId?: string; slotName?: string; paramId?: string; paramName?: string; value?: number; valueText?: string;
   windowTarget?: "all" | "mic";
   fxId: string; fxName: string; groupIndex: number;
   auxId: string; auxName: string;
-  stepPercent: 1 | 5 | 10; targetPercent: number; pressMode: "pre-post" | "none"; display: "connection" | "session" | "audio";
+  stepPercent: 1 | 5 | 10; targetPercent: number; pressMode: "pre-post" | "none" | "default"; display: "connection" | "session" | "audio";
 };
+export function pluginTarget(s: ActionSettings): PluginTarget | undefined {
+  if (!s.chainKind || (s.chainKind !== "master" && !s.chainId) || !s.slotId || !s.paramId) return;
+  const name = (value?: string) => s.nameFallback && value ? { name: value } : {};
+  return { chain: { kind: s.chainKind, ...(s.chainKind === "master" ? {} : { id: s.chainId }), ...name(s.chainName) },
+    slot: { id: s.slotId, ...name(s.slotName) }, param: { id: s.paramId, ...name(s.paramName) } };
+}
+export function storedSettings(kind: ActionKind, s: ActionSettings): Partial<ActionSettings> {
+  if (kind !== "plugin-param" && kind !== "plugin-param-dial") return s;
+  const { settingsVersion, chainKind, chainId, chainName, slotId, slotName, paramId, paramName, nameFallback, stepPercent } = s;
+  return { settingsVersion, chainKind, chainId, chainName, slotId, slotName, paramId, paramName, nameFallback, stepPercent,
+    ...(kind === "plugin-param" ? { shortTitle: s.shortTitle, mode: s.mode, value: s.value, valueText: s.valueText } : { pressMode: s.pressMode }) };
+}
 export function actionSettings(kind: ActionKind, value: unknown): { settings: ActionSettings; valid: boolean; changed: boolean } {
   const o = isObject(value) ? value : {}, mute = kind.endsWith("mute-group") || kind.endsWith("mute-all"), sendStep = kind === "fx-send-step";
-  const window = kind === "plugin-window";
-  const modes = window ? ["toggle", "open", "close"] : sendStep ? ["up", "down", "set"] : mute ? ["toggle", "mute", "unmute"] : ["toggle", "on", "off"];
-  const steps = sendStep ? [1, 5, 10] : [1, 5];
+  const window = kind === "plugin-window", paramKey = kind === "plugin-param", paramDial = kind === "plugin-param-dial";
+  const modes = paramKey ? ["set", "up", "down", "next"] : window ? ["toggle", "open", "close"] : sendStep ? ["up", "down", "set"] : mute ? ["toggle", "mute", "unmute"] : ["toggle", "on", "off"];
+  const steps = sendStep || paramKey ? [1, 5, 10] : [1, 5];
   const validTarget = typeof o.targetPercent === "number" && Number.isInteger(o.targetPercent) && o.targetPercent >= 0 && o.targetPercent <= 100;
   const base = migrateSettings({ ...o, mode: "toggle" });
-  const valid = base.valid && (o.mode === undefined || modes.includes(String(o.mode)))
+  const valid = base.valid && (paramDial || o.mode === undefined || modes.includes(String(o.mode)))
     && (!(kind === "plugin-group" || kind === "plugin-group-all" || kind === "plugin-group-master" || window) || o.groupIndex === undefined || (Number.isInteger(o.groupIndex) && Number(o.groupIndex) >= 1 && Number(o.groupIndex) <= 5))
     && (!window || o.windowTarget === undefined || o.windowTarget === "all" || o.windowTarget === "mic")
-    && (!(kind === "fx-send" || sendStep) || o.stepPercent === undefined || steps.includes(o.stepPercent as number))
+    && (!(kind === "fx-send" || sendStep || paramKey || paramDial) || o.stepPercent === undefined || steps.includes(o.stepPercent as number))
+    && (!paramKey || o.value === undefined || isFraction(o.value))
+    && (!paramDial || o.pressMode === undefined || o.pressMode === "default" || o.pressMode === "none")
     && (kind !== "fx-send" || o.pressMode === undefined || o.pressMode === "pre-post" || o.pressMode === "none")
     && (!sendStep || o.targetPercent === undefined || validTarget)
     && (kind !== "status" || o.display === undefined || ["connection", "session", "audio"].includes(String(o.display)));
   const settings: ActionSettings = { ...base.settings,
     ...(window ? { windowTarget: o.windowTarget === "mic" ? "mic" as const : "all" as const } : {}),
-    mode: modes.includes(String(o.mode)) ? o.mode as ActionSettings["mode"] : sendStep ? "up" : "toggle",
+    mode: modes.includes(String(o.mode)) ? o.mode as ActionSettings["mode"] : sendStep || paramKey ? "up" : "toggle",
     fxId: isUuid(o.fxId) ? o.fxId : "", fxName: typeof o.fxName === "string" ? o.fxName : "",
     auxId: isUuid(o.auxId) ? o.auxId : "", auxName: typeof o.auxName === "string" ? o.auxName : "",
     groupIndex: Number.isInteger(o.groupIndex) && Number(o.groupIndex) >= 1 && Number(o.groupIndex) <= 5 ? Number(o.groupIndex) : 1,
     stepPercent: steps.includes(o.stepPercent as number) ? o.stepPercent as ActionSettings["stepPercent"] : sendStep ? 5 : 1,
-    targetPercent: validTarget ? o.targetPercent as number : 50, pressMode: o.pressMode === "none" ? "none" : "pre-post",
+    targetPercent: validTarget ? o.targetPercent as number : 50, pressMode: paramDial ? o.pressMode === "default" ? "default" : "none" : o.pressMode === "none" ? "none" : "pre-post",
+    ...(paramKey || paramDial ? { chainKind: isChainKind(o.chainKind) ? o.chainKind : "", chainId: isUuid(o.chainId) ? o.chainId : "",
+      chainName: typeof o.chainName === "string" ? o.chainName : "", slotId: isUuid(o.slotId) ? o.slotId : "", slotName: typeof o.slotName === "string" ? o.slotName : "",
+      paramId: typeof o.paramId === "string" ? o.paramId : "", paramName: typeof o.paramName === "string" ? o.paramName : "" } : {}),
+    ...(paramKey ? { value: isFraction(o.value) ? o.value : 0, valueText: typeof o.valueText === "string" ? o.valueText : "" } : {}),
     display: o.display === "session" || o.display === "audio" ? o.display : "connection" };
-  return { settings, valid, changed: valid && Object.entries(settings).some(([k, v]) => o[k] !== v) };
+  return { settings, valid, changed: valid && Object.entries(storedSettings(kind, settings)).some(([k, v]) => o[k] !== v) };
 }

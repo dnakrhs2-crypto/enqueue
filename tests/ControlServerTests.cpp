@@ -1,5 +1,6 @@
 #include "ControlServer.h"
 #include "ControlDiscovery.h"
+#include "ControlPluginParamsFixture.h"
 #include "ControlLog.h"
 #include "LiveMixSettings.h"
 #include "MixDocument.h"
@@ -285,12 +286,13 @@ public:
         expectEquals (hello["type"].toString(), juce::String ("helloAck"));
         expectEquals (hello["server"]["version"].toString(),
                       f.options.appVersion.isEmpty() ? appVersionString() : f.options.appVersion);
-        expectEquals (hello["capabilities"].size(), 11);
+        expectEquals (hello["capabilities"].size(), 12);
         expectEquals (hello["capabilities"][6].toString(), juce::String ("fxOn"));
         expectEquals (hello["capabilities"][7].toString(), juce::String ("muteAll"));
         expectEquals (hello["capabilities"][8].toString(), juce::String ("pluginGroupWindows"));
         expectEquals (hello["capabilities"][9].toString(), juce::String ("masterPluginGroups"));
         expectEquals (hello["capabilities"][10].toString(), juce::String ("auxOn"));
+        expectEquals (hello["capabilities"][11].toString(), juce::String ("pluginParams"));
         c.initial = c.take ("state");
         expectEquals (c.initial["reason"].toString(), juce::String ("initial"));
         c.instance = hello["instanceId"].toString(); c.session = c.initial["sessionId"].toString();
@@ -312,6 +314,7 @@ public:
         auxOnOff();
         muteAll();
         pluginGroupWindows();
+        pluginParams();
         masterPluginGroups();
         duplicates();
         clientLimits();
@@ -325,6 +328,7 @@ public:
     }
 
     void settingsAndWiring();
+    void pluginParams();
     void logging();
 
     void appVersions()
@@ -678,6 +682,89 @@ public:
     void discoveryAndPorts();
     void lifecycle();
 };
+
+void ControlServerTests::pluginParams()
+{
+    beginTest ("pluginParams publishes the full watch after its ack, then only changed keys per connection");
+    Fixture f;
+    auto* chain = f.engine.getChannelChain (f.channel());
+    auto* instance = addParamFixture (*this, f.engine, *chain);
+    if (! instance) return;
+    expect (f.directory.createDirectory().wasOk());
+    const auto file = f.directory.getChildFile ("watch.livemix");
+    expect (f.document.save (file).wasOk());
+    if (! start (f)) return;
+    Client c, other;
+    if (! authenticate (f, c) || ! authenticate (f, other)) return;
+    auto owner = object(), slot = object();
+    put (owner, "kind", "channel"); put (owner, "id", f.channel().toString());
+    put (slot, "id", chain->getSlot (0).state.slotId.toString());
+    const auto item = [&] (const char* key, const char* id)
+    {
+        auto entry = object(), param = object();
+        put (param, "id", id); put (entry, "param", param); put (entry, "chain", owner);
+        put (entry, "slot", slot); put (entry, "key", key); return entry;
+    };
+    auto args = object();
+    put (args, "params", juce::Array<juce::var> { item ("drive", "17"), item ("mode", "9") });
+    expect (c.send (c.command (2, "watchPluginParams", args)));
+    if (! until ([&] { c.collect(); return c.incoming.size() >= 2; })) { expect (false, "Missing watch reply"); return; }
+    expectEquals (c.incoming[0]["type"].toString(), juce::String ("ack"));
+    expectEquals (c.incoming[1]["type"].toString(), juce::String ("pluginParams"));
+    const auto ack = c.take ("ack", "2");
+    expectEquals ((int) ack["result"]["count"], 2);
+    expect (! (bool) ack["changed"]);
+    const auto initial = c.take ("pluginParams");
+    expectEquals ((juce::int64) initial["revision"], (juce::int64) c.initial["revision"]);
+    expect (! f.document.isDirty());
+    const auto& rows = initial["values"];
+    expectEquals (rows.size(), 2);
+    expect ((bool) rows[0]["found"] && (bool) rows[1]["found"]);
+    expectEquals (rows[0]["plugin"].toString(), instance->getName());
+    expectEquals (rows[0]["chainName"].toString(), f.document.getSession().channels.front().name);
+    expectEquals (rows[0]["name"].toString(), juce::String ("Drive"));
+    expectEquals (rows[0]["label"].toString(), juce::String ("%"));
+    expectEquals ((double) rows[0]["defaultValue"], 0.5);
+
+    put (args, "params", juce::Array<juce::var> { item ("other-mode", "9") });
+    expect (other.send (other.command (2, "watchPluginParams", args)));
+    expectEquals (other.take ("pluginParams")["values"][0]["key"].toString(), juce::String ("other-mode"));
+    instance->getHostedParameter (0)->setValueNotifyingHost (0.75f);
+    const auto change = c.take ("pluginParams")["values"];
+    expectEquals (change.size(), 1);
+    expectEquals (change[0]["key"].toString(), juce::String ("drive"));
+    expectEquals (change[0]["text"].toString(), juce::String ("75%"));
+    expectEquals ((double) change[0]["value"], 0.75);
+    expect (c.take ("pluginParams", {}, 240).isVoid());
+    expect (other.take ("pluginParams", {}, 120).isVoid());
+    expect (! f.document.isDirty());
+    // The watch has not consumed the processor notification that the normal UI/quit path needs.
+    expect (f.document.pollPluginEdits() && f.document.isDirty());
+    f.document.renameChannel (f.channel(), "New name");
+    const auto renamed = c.take ("pluginParams")["values"];
+    expectEquals (renamed.size(), 2);
+    expectEquals (renamed[0]["chainName"].toString(), juce::String ("New name"));
+    chain->removePlugin (0);
+    const auto missing = c.take ("pluginParams")["values"];
+    expectEquals (missing.size(), 2);
+    expect (! (bool) missing[0]["found"] && ! missing[0].hasProperty ("value"));
+    expectEquals (missing[0]["code"].toString(), juce::String ("PLUGIN_NOT_FOUND"));
+    expect (f.document.load (file).wasOk());
+    const auto rebound = c.take ("pluginParams");
+    expectEquals (rebound["sessionId"].toString(), f.document.getSessionGeneration().toString());
+    expect (rebound["sessionId"].toString() != c.session);
+    expectEquals ((double) rebound["values"][0]["value"], 0.5);
+    expect ((bool) rebound["values"][1]["found"]);
+    expect (! f.document.isDirty());
+    c.session = rebound["sessionId"].toString();
+    put (args, "params", juce::Array<juce::var> {});
+    expect (c.send (c.command (3, "watchPluginParams", args)));
+    expectEquals ((int) c.take ("ack", "3")["result"]["count"], 0);
+    const auto cleared = c.take ("pluginParams");
+    expect (cleared["values"].isArray() && cleared["values"].size() == 0);
+    f.engine.getChannelChain (f.channel())->removePlugin (0);
+    expect (c.take ("pluginParams", {}, 240).isVoid());
+}
 
 void ControlServerTests::duplicates()
 {

@@ -1,4 +1,5 @@
 #include "ControlDispatcher.h"
+#include "ControlPluginParams.h"
 #include "MixDocument.h"
 #include "MuteGroups.h"
 
@@ -11,9 +12,10 @@ namespace gocue::livemix
 {
 
 ControlDispatcher::ControlDispatcher (MixDocument& doc, MuteGroups& muteGroups, ControlState& controlState,
-                                      juce::Uuid instance, std::function<bool()> running, PluginGroupWindowsHandler windowHandler)
+                                      juce::Uuid instance, std::function<bool()> running, PluginGroupWindowsHandler windowHandler,
+                                      std::function<bool()> applying)
     : document (doc), groups (muteGroups), state (controlState), instanceId (instance), audioRunning (std::move (running)),
-      pluginGroupWindows (std::move (windowHandler))
+      pluginGroupWindows (std::move (windowHandler)), sessionApplying (std::move (applying))
 {
     jassert (juce::MessageManager::getInstance()->isThisTheMessageThread());
     jassert (! instanceId.isNull() && audioRunning);
@@ -44,6 +46,16 @@ ControlDispatcher::Result ControlDispatcher::dispatch (const ControlProtocol::Co
         const auto& session = document.getSession();
         if constexpr (std::is_same_v<T, P::RequestState>)
             return P::CommandResult { P::RequestStateResult { state.getCurrent().revision } };
+        else if constexpr (std::is_same_v<T, P::ListPluginChains> || std::is_same_v<T, P::ListPluginParams>
+                           || std::is_same_v<T, P::GetPluginParam> || std::is_same_v<T, P::WatchPluginParams>
+                           || std::is_same_v<T, P::SetPluginParam> || std::is_same_v<T, P::StepPluginParam>)
+        {
+            if (sessionApplying && sessionApplying()) return Code::serverBusy;
+            ControlPluginParams params (document);
+            if constexpr (std::is_same_v<T, P::SetPluginParam> || std::is_same_v<T, P::StepPluginParam>)
+                return params.apply (a, state.getCurrent().revision < P::maxSafeInteger, changed);
+            else return params.apply (a);
+        }
         else if constexpr (std::is_same_v<T, P::TogglePluginGroupWindows> || std::is_same_v<T, P::SetPluginGroupWindows>)
         {
             if (! pluginGroupWindows) return Code::internalError;

@@ -7,6 +7,7 @@
   <title>LiveMix</title>
   <link rel="stylesheet" href="inspector.css">
   <script src="strings.js" defer></script>
+  <script src="plugin-params.js" defer></script>
   <script src="inspector.js" defer></script>
 </head>
 <body>
@@ -15,7 +16,19 @@
   <label id="fx-row" hidden><span id="fx-label">FX channel</span><select id="fx" disabled></select></label>
   <label id="aux-row" hidden><span id="aux-label">Aux channel</span><select id="aux" disabled></select></label>
   <label id="group-row" hidden><span id="group-label">Group</span><select id="group" aria-describedby="note" disabled></select></label>
+  <label id="chain-row" hidden><span id="chain-label"></span><select id="chain" disabled></select></label>
+  <label id="plugin-row" hidden><span id="plugin-label"></span><select id="plugin" disabled></select></label>
+  <label id="search-row" hidden><span id="search-label"></span><input id="search" type="search"></label>
+  <label id="param-row" hidden><span id="param-label"></span><select id="param" disabled></select></label>
   <label id="mode-row"><span id="mode-label">Mode</span><select id="mode"></select></label>
+  <div id="value-row" hidden>
+    <span id="value-label"></span>
+    <div id="value-controls">
+      <select id="value-choices" aria-labelledby="value-label"></select>
+      <div id="value-slider"><input id="value-range" aria-labelledby="value-label" type="range" min="0" max="1000"><output id="value-text" for="value-range"></output></div>
+      <button id="use-current" type="button"></button>
+    </div>
+  </div>
   <label id="step-row" hidden><span id="step-label">Step</span><select id="step"></select></label>
   <label id="target-row" hidden><span id="target-label">Target (%)</span><input id="target" type="number" min="0" max="100" step="1" value="50"></label>
   <label id="press-row" hidden><span id="press-label">Press</span><select id="press"></select></label>

@@ -1,15 +1,16 @@
-# LiveMix Stream Deck 1.7.0
+# LiveMix Stream Deck 1.8.0
 
-Windows release `com.gomtwigim.livemix`, manifest version `1.7.0.0`
-(npm package `1.7.0`). Requires LiveMix 0.6.0+ on Windows 10/11 x64;
+Windows release `com.gomtwigim.livemix`, manifest version `1.8.0.0`
+(npm package `1.8.0`). Requires LiveMix 0.6.0+ on Windows 10/11 x64;
 the **Plugin Group (All Mics)** key requires **LiveMix 0.10.0+**, and
 the **FX On/Off** key requires **LiveMix 0.16.0+**.
 **Mute All Mics** and **Mute All FX** require **LiveMix 0.18.0+**.
 **Plugin Group Windows** requires **LiveMix 0.22.0+**.
 **Plugin Group (Master)** requires **LiveMix 0.23.0+**.
 **Aux On/Off** requires **LiveMix 0.24.1+**.
+**Plugin Parameter** and **Plugin Parameter Dial** require **LiveMix 0.26.0+**.
 The other eight actions still work with LiveMix 0.6.0+.
-This package implements fifteen actions, a shared LiveMix connection and a
+This package implements seventeen actions, a shared LiveMix connection and a
 hardware-free test harness. Node 24 and Stream Deck 7.1+ are the runtime baseline.
 It does not install, launch or change LiveMix or Stream Deck profiles.
 
@@ -28,7 +29,7 @@ npm.cmd run pack -- -f
 The build commands require the prepared dependency directory; retain it and the
 existing lockfile. Do not run npm install or rewrite package-lock.json for
 this release. Its preview package metadata is intentionally retained under that
-constraint; package.json, manifest and runtime hello advertise 1.7.0.
+constraint; package.json, manifest and runtime hello advertise 1.8.0.
 All direct dependencies use exact versions.
 The test script builds the actual distributable first, compiles the TypeScript
 tests with `tsconfig.test.json`, then runs `node:test` serially. No physical Stream
@@ -77,6 +78,8 @@ the new artwork and physical Stream Deck + remain separate visual/device checks.
 | Plugin Group (Master) / 플러그인 그룹 (마스터) | LiveMix 0.23.0+. Toggle / ON / OFF master plugin group 1-5. Separate from the microphone groups: Plugin Group (All Mics) and the microphone group hotkeys never change it, and it never changes a microphone group. Same artwork as Plugin Group (ON state 1, OFF state 0) with the title `Master · Group N` / `마스터 · 그룹 N`; a missing group shows Group missing and alerts on press. Multi Actions supported. |
 | Plugin Group (All Mics) / 플러그인 그룹 (전체 마이크) | LiveMix 0.10.0+. Switch slot 1–5 across every microphone that has it. Toggle: any ON → all OFF; all OFF → all ON. ON/OFF modes set every matching group explicitly. Accent All ON (state 1), red All OFF or warning Some ON (state 0), group digit and ON/total count; stopped-audio badge remains visible. No matching group → Group missing and no command. |
 | Plugin Group Windows / 플러그인 그룹 화면 | LiveMix 0.22.0+. Toggle / Open / Close the plugin windows in group 1–5 across all microphones (default) or one microphone. Toggle closes the target windows if any is in use, otherwise opens them. The windows come forward even when LiveMix is minimized or in the tray. Shows the configured action and group number, always state 0, with the stopped-audio badge. |
+| Plugin Parameter / 플러그인 값 | LiveMix 0.26.0+. One parameter of a plugin on a microphone, aux, FX or master chain, whatever the product. Set value (choices or slider, Use current value), Increase / Decrease (continuous values 1% default, 5% or 10% per press; stepped values one step), Next value (stepped values, wrapping to the first). Shows the value text with its unit and a position bar; a Set value key lights its badge while the parameter is at the target. A removed plugin or parameter shows Plugin missing / Parameter missing and alerts on press. Multi Actions supported. |
+| Plugin Parameter Dial / 플러그인 값 다이얼 (Encoder only) | LiveMix 0.26.0+. Rotate moves the parameter 1% (default) or 5% per tick, or one step of a stepped value. With Press set to Reset to default, release within 600 ms without rotation restores the plugin's default; plugins that report no default (VST2 without VSTXML) cannot choose it. Shows the value text and bar. |
 | FX Send Amount (Encoder only) | Rotate adjusts amount by 1% (default) or 5% per tick, clamped to 0–100%. Down only records the press; release within 600 ms without rotation toggles pre/post when enabled. Rotating while pressed changes amount only. Long press, tap and long touch issue no command. |
 | FX Send ± / FX 보내는 양 ± (Keypad, including Mobile) | Key down increases (default), decreases or sets the send amount. Steps: 1%, 5% (default), 10%; set target: 0–100% (default 50%). Amount-only CAS preserves pre/post, clamps to 0–100%, and recomputes once on an explicit conflict. Shows the current percentage, channel → FX title and +5 / −5 / =50 mode badge. |
 | Status | Connection / session and dirty `*` / audio display. Key down only requests a snapshot, at most once per two seconds per key. |
@@ -85,14 +88,14 @@ All keypad releases are inert. The PI saves changes immediately and preserves
 selected channel/FX/slot values while offline. Offline send keys and encoders show
 `—`; encoders also disable the bar. Amount and pre/post commands update only their respective fields.
 
-All twelve Keypad actions are available in Stream Deck Multi Actions. FX Send
-Amount remains excluded because Multi Actions accept keys, not Encoder actions.
+All fifteen Keypad actions are available in Stream Deck Multi Actions. FX Send
+Amount and Plugin Parameter Dial remain excluded because Multi Actions accept keys, not Encoder actions.
 Within a Multi Action, each step executes its existing PI Mode setting and
 sends no key state, image or title; failures still call `showAlert` on the host.
 The host's `userDesiredState` is ignored: toggle, mute and amount modes do not map
 one-to-one to the two key states. The Korean/English PI explains this alongside
 the existing notes. Ordinary keys keep their normal artwork and state display.
-Key Logic support remains disabled for all thirteen actions.
+Key Logic support remains disabled for all seventeen actions.
 
 Mute All Mics and Mute All FX expose only Mode (Toggle / Mute / Unmute) and
 Display name in their PI. The two latches are independent of mute groups and
@@ -124,6 +127,14 @@ update-LiveMix message and never sends this command.
 Aux On/Off exposes aux channel, mode, same-name fallback and display name in its PI,
 like FX On/Off. Without the `auxOn` capability, the key displays the existing
 update-LiveMix message and never sends a command.
+
+Plugin Parameter exposes Location (microphone, aux, FX or master chain), Plugin,
+Parameter (with Search above 20 parameters), Mode, Step or Value, same-name
+fallback and display name in its PI; Plugin Parameter Dial exposes the same
+target fields with Step and Press. The lists come from LiveMix while the PI is
+open. Value previews show the plugin's own text; a plugin that names no value
+(VST2) shows a percentage. Without the `pluginParams` capability, both actions
+display the existing update-LiveMix message and never send a command.
 
 Plugin Group Windows reuses the microphone, group, mode and display-name fields.
 The first microphone choice is All mics; its group list combines existing slots
@@ -219,7 +230,9 @@ fallback rename does not. The display alias is never a fallback name.
 
 Pending key intents are limited to two unsent intents per target and expire at
 500 ms. Dial ticks coalesce across contexts on the same session/channel/FX target
-until a 50 ms gap, with at most 50 absolute unsent ticks and a 500 ms lifetime.
+or plugin parameter for 50 ms from the first unsent tick, then send, with at most
+50 absolute unsent send ticks and a 500 ms lifetime; a parameter batch holds at
+most ±20 net ticks and a further tick starts the next batch.
 Each target has at most one command in flight and waits for canonical
 state to reach its ack revision. Computed values carry `ifRevision`. Disconnect,
 timeout and session changes discard old input; reconnect only negotiates and
@@ -243,6 +256,13 @@ The aux key queues by `aux/<auxId>` and sends `toggleAux { auxId }` (Toggle) or
 `setAuxOn { auxId, on }` (ON/OFF) with the current session. Its ACK contains `{ on }`;
 only the `auxes[]` state update changes the displayed values. Adding, removing or
 reordering aux channels arrives as a full state.
+
+Plugin Parameter keys and dials queue by plugin target (chain, slot and parameter
+IDs) and send `setPluginParam { chain, slot, param, value }` for Set value and the
+dial reset, or `stepPluginParam { chain, slot, param, count, size | wrap }` for
+Increase, Decrease, Next value and dial ticks, so LiveMix steps from the live value.
+Visible keys and dials subscribe with `watchPluginParams`; changes made in LiveMix
+or by other keys arrive as `pluginParams` messages and update the artwork.
 
 Plugin Group Windows queues by `plugin-window/<all|channelId>/<index>` and sends
 `togglePluginGroupWindows { index, channelId? }` or

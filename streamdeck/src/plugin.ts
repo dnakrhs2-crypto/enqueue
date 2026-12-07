@@ -11,6 +11,8 @@ import { PluginGroupAction } from "./actions/plugin-group.js";
 import { MasterPluginGroupAction } from "./actions/plugin-group-master.js";
 import { PluginGroupEverywhereAction } from "./actions/plugin-group-all.js";
 import { PluginWindowAction } from "./actions/plugin-window.js";
+import { PluginParamAction, PluginParamDialAction } from "./actions/plugin-param.js";
+import { PluginParamWatch } from "./livemix/plugin-params.js";
 import { FxSendAction } from "./actions/fx-send.js";
 import { FxSendStepAction } from "./actions/fx-send-step.js";
 import { StatusAction } from "./actions/status.js";
@@ -22,6 +24,8 @@ streamDeck.logger.setLevel("info");
 const connection = new LiveMixConnection();
 const queue = new CommandQueue(connection);
 const language = languageOf(streamDeck.info.application.language);
+const paramWatch = new PluginParamWatch(connection);
+for (const Action of [PluginParamAction, PluginParamDialAction]) streamDeck.actions.registerAction(new Action(connection, queue, language, paramWatch));
 for (const Action of [MicrophoneAction, FxAction, AuxAction, AllMicrophonesAction, MicrophoneMuteGroupAction, FxMuteGroupAction, MicrophoneMuteAllAction, FxMuteAllAction, PluginGroupAction, PluginGroupEverywhereAction, MasterPluginGroupAction, PluginWindowAction, FxSendAction, FxSendStepAction, StatusAction]) {
   streamDeck.actions.registerAction(new Action(connection, queue, language));
 }

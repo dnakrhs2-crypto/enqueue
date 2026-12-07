@@ -27,6 +27,18 @@ test("dial ±ticks and 1%/5% steps update canonical amount with amount-only CAS 
   for (const m of commands(server)) { assert.deepEqual(Object.keys(m.args).sort(), ["amount", "channelId", "fxId"]); assert.ok(Number.isInteger(m.ifRevision)); }
 });
 
+test("continuous FX send rotation applies every tick without an alert", async t => {
+  const { server, host, settings } = await setup(t);
+  const start = send(server).amount, ticks = 33, expected = start + ticks * settings.stepPercent / 100;
+  for (let i = 0; i < ticks; i++) {
+    host.dialRotate("a", 1);
+    await delay(30);
+  }
+  await host.wait(() => host.feedback("a").amount === Math.round(expected * 100) + "%");
+  closeTo(send(server).amount, expected);
+  assert.equal(alerts(host, "a").length, 0);
+});
+
 test("dial saturates at 0/100%, preserves pre, and accepts no-op acknowledgements", async t => {
   const { server, host } = await setup(t);
   server.mutate((s: Snapshot) => { s.state.channels[0]!.sends[0]!.pre = true; });

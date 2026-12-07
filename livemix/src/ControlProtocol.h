@@ -17,6 +17,7 @@ class ControlProtocol
 {
 public:
     static constexpr int version = 1;
+    static constexpr int eventIntervalMs = 100;
     static constexpr size_t maxLineBytes = 64 * 1024;   // LF excluded; a CR in CRLF counts towards the limit
     static constexpr int maxDepth = 16;                // the root object is depth 1
     static constexpr juce::int64 maxSafeInteger = 9007199254740991LL;
@@ -26,7 +27,8 @@ public:
         invalidJson, invalidUtf8, messageTooLarge, stateTooLarge, unsupportedVersion,
         authRequired, authFailed, handshakeTimeout, invalidArgument, unknownCommand, unknownMessage,
         channelNotFound, fxNotFound, pluginGroupNotFound, instanceChanged, sessionChanged, revisionConflict,
-        duplicateId, controlDisabled, serverStopping, commandExpired, rateLimited, serverBusy, pluginGroupEmpty, auxNotFound, internalError
+        duplicateId, controlDisabled, serverStopping, commandExpired, rateLimited, serverBusy, pluginGroupEmpty, auxNotFound,
+        internalError, pluginNotFound, paramNotFound
     };
 
     struct Error
@@ -60,10 +62,23 @@ public:
     struct TogglePluginGroupWindows { int index = 1; std::optional<juce::Uuid> channelId; };
     struct SetPluginGroupWindows { int index = 1; std::optional<juce::Uuid> channelId; bool open = false; };
     struct RequestState {};
+    enum class ChainKind { channel, aux, fx, master };
+    struct NamedRef { juce::String id; std::optional<juce::String> name; };
+    struct ChainRef { ChainKind kind = ChainKind::master; NamedRef ref; };
+    struct PluginAddress { ChainRef chain; NamedRef slot; };
+    struct PluginTarget { PluginAddress plugin; NamedRef param; };
+    struct ListPluginChains {};
+    struct ListPluginParams { PluginAddress plugin; juce::int64 offset = 0; int limit = 100; };
+    struct GetPluginParam { PluginTarget target; std::optional<std::vector<double>> textFor; };
+    struct SetPluginParam { PluginTarget target; double value = 0.0; };
+    struct StepPluginParam { PluginTarget target; int count = 1; double size = 0.01; bool wrap = false; };
+    struct WatchParam { juce::String key; PluginTarget target; };
+    struct WatchPluginParams { std::vector<WatchParam> params; };
     using CommandArgs = std::variant<SetChannelOn, ToggleChannel, SetAllChannelsOn, ToggleMuteGroup,
                                      SetMuteGroup, SetPluginGroupOff, SetPluginGroupOffEverywhere, SetSend, ToggleFx, SetFxOn,
                                      ToggleMuteAll, SetMuteAll, TogglePluginGroupWindows, SetPluginGroupWindows, SetMasterPluginGroupOff, RequestState,
-                                     ToggleAux, SetAuxOn>;
+                                     ToggleAux, SetAuxOn, ListPluginChains, ListPluginParams, GetPluginParam,
+                                     SetPluginParam, StepPluginParam, WatchPluginParams>;
     struct Command
     {
         juce::String id;
@@ -223,8 +238,23 @@ public:
     struct PluginGroupWindowsResult { int index = 1; bool open = false; int count = 0; };
     struct SendResult { double amount = 0.0; bool pre = false; };
     struct RequestStateResult { juce::int64 snapshotRevision = 0; };
+    struct PluginSlot { NamedRef ref; int index; };
+    struct PluginChainInfo { ChainRef chain; std::vector<PluginSlot> plugins; };
+    struct PluginChainsResult { std::vector<PluginChainInfo> chains; };
+    struct ParamReading { float value = 0; juce::String text; };
+    struct ParamInfo
+    {
+        juce::String id, name, label;
+        int steps = 0;
+        std::optional<float> defaultValue;
+        ParamReading reading;
+    };
+    struct PluginParamsResult { PluginAddress plugin; int total; juce::int64 offset; std::vector<ParamInfo> params; };
+    struct PluginParamResult { PluginAddress plugin; ParamInfo param; std::optional<juce::StringArray> choices, texts; };
+    struct WatchCount { int count; };
     using CommandResult = std::variant<OnResult, AllChannelsResult, MuteGroupResult, PluginGroupResult,
-                                       PluginGroupEverywhereResult, PluginGroupWindowsResult, SendResult, RequestStateResult>;
+                                       PluginGroupEverywhereResult, PluginGroupWindowsResult, SendResult, RequestStateResult,
+                                       PluginChainsResult, PluginParamsResult, PluginParamResult, ParamReading, WatchCount>;
     struct Ack { juce::String id; Context context; bool changed = false; CommandResult result; };
     struct ErrorResponse
     {
@@ -238,10 +268,19 @@ public:
     struct State { Context context; StateReason reason = StateReason::initial; juce::String requestId; Projection state; };
     struct StateDelta { Context context; juce::int64 baseRevision = 0; Changes changes; };
     struct Pong { juce::String id; Context context; };
+    struct WatchValue
+    {
+        juce::String key;
+        std::optional<ErrorCode> error;
+        ParamInfo param;
+        juce::String plugin, chainName;
+        bool operator== (const WatchValue&) const;
+    };
+    struct PluginParams { Context context; std::vector<WatchValue> values; };
     enum class Status { disabled, stopping };
     enum class StatusReason { controlDisabled, shutdown, restart };
     struct ServerStatus { juce::Uuid instanceId; Status status = Status::disabled; StatusReason reason = StatusReason::controlDisabled; };
-    using ServerMessage = std::variant<HelloAck, State, StateDelta, Ack, ErrorResponse, Pong, ServerStatus>;
+    using ServerMessage = std::variant<HelloAck, State, StateDelta, Ack, ErrorResponse, Pong, ServerStatus, PluginParams>;
     using EncodeResult = std::variant<std::string, Error>;
     /** Compact UTF-8 plus one LF. Oversize states return STATE_TOO_LARGE without truncating names. */
     static EncodeResult encode (const ServerMessage&);

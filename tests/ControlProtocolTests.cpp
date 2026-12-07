@@ -138,10 +138,12 @@ public:
             expectEquals ((int) decoder.bufferedBytes(), 0);
         }
 
-        beginTest ("all sixteen commands, hello negotiation, ping and session-free requestState have typed values");
+        beginTest ("all commands, hello negotiation, ping and session-free requestState have typed values");
         {
             const std::string channel = "\"channelId\":\"11111111111141118111111111111111\"";
             const std::string fx = "\"fxId\":\"22222222222242228222222222222222\"";
+            const std::string plugin = R"("chain":{"kind":"master"},"slot":{"id":"33333333333343338333333333333333"})";
+            const std::string target = plugin + R"(,"param":{"id":"17","name":"Drive"})";
             const std::pair<std::string, std::string> commands[] {
                 { "setChannelOn", "{" + channel + ",\"on\":false}" }, { "toggleChannel", "{" + channel + "}" },
                 { "setAllChannelsOn", "{\"on\":true}" }, { "toggleMuteGroup", "{\"group\":\"mic\"}" },
@@ -153,7 +155,15 @@ public:
                 { "toggleMuteAll", "{\"group\":\"mic\"}" }, { "setMuteAll", "{\"group\":\"fx\",\"muted\":false}" },
                 { "togglePluginGroupWindows", "{\"index\":1}" }, { "setPluginGroupWindows", "{\"index\":5," + channel + ",\"open\":false}" },
                 { "setMasterPluginGroupOff", "{\"index\":3,\"off\":true}" },
-                { "requestState", "{}" }
+                { "requestState", "{}" },
+                { "toggleAux", R"({"auxId":"11111111111141118111111111111111"})" },
+                { "setAuxOn", R"({"auxId":"11111111111141118111111111111111","on":true})" },
+                { "listPluginChains", "{}" },
+                { "listPluginParams", "{" + plugin + R"(,"offset":0,"limit":100})" },
+                { "getPluginParam", "{" + target + R"(,"textFor":[]})" },
+                { "setPluginParam", "{" + target + R"(,"value":0.5})" },
+                { "stepPluginParam", "{" + target + R"(,"count":-1,"wrap":true})" },
+                { "watchPluginParams", R"({"params":[{"key":"k",)" + target + "}]}" }
             };
             for (size_t i = 0; i < std::size (commands); ++i)
             {
@@ -226,6 +236,67 @@ public:
             const auto ping = P::validate (decode ("{\"v\":1,\"type\":\"ping\",\"id\":\"3\",\"instanceId\":\"aaaaaaaaaaaa4aaa8aaaaaaaaaaaaaaa\"}\n"));
             expect (std::holds_alternative<P::ClientMessage> (ping));
             if (const auto* m = std::get_if<P::ClientMessage> (&ping)) expect (std::holds_alternative<P::Ping> (*m));
+        }
+
+        beginTest ("plugin parameter numeric, target, text and watch bounds are validated before dispatch");
+        {
+            const std::string plugin = R"("chain":{"kind":"master"},"slot":{"id":"11111111111141118111111111111111"})";
+            const auto target = plugin + R"(,"param":{"id":"17"})";
+            const auto request = [&] (const char* commandName, const std::string& fields)
+            { return juce::JSON::parse (command (commandName, "{" + fields + "}")); };
+            for (const char* value : { "-0.1", "1.01", "true", "\"0.5\"" })
+                invalid (request ("setPluginParam", target + ",\"value\":" + value));
+            for (const char* count : { "0", "21", "-21", "1.5" })
+                invalid (request ("stepPluginParam", target + ",\"count\":" + count));
+            for (const char* size : { "0", "-0.1", "1.1", "false" })
+                invalid (request ("stepPluginParam", target + ",\"count\":1,\"size\":" + size));
+            for (const char* limit : { "0", "101", "1.25" })
+                invalid (request ("listPluginParams", plugin + ",\"offset\":0,\"limit\":" + limit));
+            invalid (request ("listPluginParams", plugin + R"(,"offset":-1,"limit":1)"));
+            invalid (request ("getPluginParam", target + R"(,"textFor":[1.1])"));
+            invalid (request ("getPluginParam", R"("chain":{"kind":"channel"},"slot":{},"param":{"id":"1"})"));
+            invalid (request ("stepPluginParam", target + R"(,"count":1,"wrap":1)"));
+            const auto set = [] (juce::var& v, const char* key, juce::var value) { v.getDynamicObject()->setProperty (key, value); };
+            auto get = request ("getPluginParam", target);
+            auto getArgs = get["args"];
+            juce::Array<juce::var> values;
+            values.insertMultiple (0, 0.5, 64);
+            set (getArgs, "textFor", values);
+            expect (std::holds_alternative<P::ClientMessage> (P::validate (get)));
+            values.add (1);
+            set (getArgs, "textFor", values);
+            invalid (get);
+            auto watch = request ("watchPluginParams", "");
+            auto args = watch["args"];
+            juce::Array<juce::var> items;
+            const auto key = juce::String::repeatedString (juce::String::charToString (0x1f3b5), 62);
+            for (int i = 0; i < 64; ++i)
+            {
+                auto item = juce::JSON::parse ("{" + target + "}");
+                set (item, "key", key + juce::String (i));
+                items.add (item);
+            }
+            set (args, "params", items);
+            expect (std::holds_alternative<P::ClientMessage> (P::validate (watch)));
+            items.add (items[0]); set (args, "params", items); invalid (watch);
+            items.remove (1); set (args, "params", items); invalid (watch);
+            items.removeLast(); set (items.getReference (0), "key", key + "123"); set (args, "params", items); invalid (watch);
+        }
+
+        beginTest ("a complete 64-key watch with long Unicode fields fits a single NDJSON frame");
+        {
+            const auto longName = juce::String::repeatedString (juce::String::charToString (0x1f3b5), 64);
+            P::PluginParams event {};
+            for (int i = 0; i < 64; ++i)
+            {
+                const auto key = longName.substring (0, 62) + juce::String (i);
+                const P::ParamInfo param { "17", longName, longName.substring (0, 16), 0, 0.5f, { 0.25f, longName.substring (0, 32) } };
+                event.values.push_back ({ key, {}, param, longName, longName });
+            }
+            const auto result = encoded (event);
+            expectEquals (result["values"].size(), 64);
+            for (int i = 0; i < 64; ++i)
+                expectEquals (result["values"][i]["key"].toString(), event.values[(size_t) i].key);
         }
 
         beginTest ("FX commands require a wire FX id, a boolean switch and the edit-command envelope");
@@ -620,7 +691,7 @@ public:
             expectEquals (hello["type"].toString(), juce::String ("helloAck"));
             expectEquals (hello["server"]["version"].toString(), juce::String ("0.5.3"));
             expectEquals ((int) hello["v"], 1);
-            expectEquals (hello["capabilities"].size(), 11);
+            expectEquals (hello["capabilities"].size(), 12);
             expectEquals (hello["capabilities"][4].toString(), juce::String ("sends"));
             expectEquals (hello["capabilities"][5].toString(), juce::String ("pluginGroupsEverywhere"));
             expectEquals (hello["capabilities"][6].toString(), juce::String ("fxOn"));
@@ -628,6 +699,7 @@ public:
             expectEquals (hello["capabilities"][8].toString(), juce::String ("pluginGroupWindows"));
             expectEquals (hello["capabilities"][9].toString(), juce::String ("masterPluginGroups"));
             expectEquals (hello["capabilities"][10].toString(), juce::String ("auxOn"));
+            expectEquals (hello["capabilities"][11].toString(), juce::String ("pluginParams"));
             expectEquals ((int) hello["eventIntervalMs"], 100); expectEquals ((int) hello["heartbeatIntervalMs"], 5000);
             P::Projection projection;
             projection.session.name = juce::String::fromUTF8 ("곰 \"방송\"\n");
@@ -689,7 +761,7 @@ public:
                 expect (! status.hasProperty ("id")); expect (! status.hasProperty ("sessionId"));
             }
             juce::StringArray codes;
-            for (int i = 0; i <= (int) P::ErrorCode::internalError; ++i)
+            for (int i = 0; i <= (int) P::ErrorCode::paramNotFound; ++i)
             {
                 const auto code = (P::ErrorCode) i;
                 const auto error = encoded (P::ErrorResponse { { code, "2" }, context, 100, { 1 } });

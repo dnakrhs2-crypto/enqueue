@@ -59,7 +59,7 @@ namespace
         // remain UTF-8 in JUCE JSON. Quotes and backslashes expand by one byte.
         size_t size = 2;
         for (const auto* p = reinterpret_cast<const unsigned char*> (s.toRawUTF8()); *p != 0; ++p)
-            size += *p < 32 ? 6 : (*p == '"' || *p == '\\' ? 2 : 1);
+            size += (*p < 32 || *p == 127) ? 6 : (*p == '"' || *p == '\\' ? 2 : 1);
         return size;
     }
 
@@ -67,6 +67,16 @@ namespace
     size_t channelArrays (const Channel& c)
     {
         return c.pluginGroups.size() * 64 + c.sends.size() * 160;
+    }
+
+    size_t refCost (const P::NamedRef& ref)
+    {
+        return 64 + textCost (ref.id) + (ref.name ? textCost (*ref.name) : 0);
+    }
+
+    size_t paramCost (const P::ParamInfo& p)
+    {
+        return 192 + textCost (p.id) + textCost (p.name) + textCost (p.reading.text) + textCost (p.label);
     }
 
     size_t reservation (const P::ServerMessage& message)
@@ -95,6 +105,35 @@ namespace
                 for (const auto& f : m.changes.fx) size += 256 + (f.name ? textCost (*f.name) : 0);
             }
             else if constexpr (std::is_same_v<T, P::HelloAck>) size += textCost (m.serverVersion);
+            else if constexpr (std::is_same_v<T, P::PluginParams>)
+            {
+                for (const auto& row : m.values)
+                    size += 256 + textCost (row.key) + textCost (row.param.name) + textCost (row.param.reading.text)
+                        + textCost (row.param.label) + textCost (row.plugin) + textCost (row.chainName);
+                size = std::min<size_t> (size, P::maxLineBytes + 1);
+            }
+            else if constexpr (std::is_same_v<T, P::Ack>)
+            {
+                if (const auto* rack = std::get_if<P::PluginChainsResult> (&m.result))
+                    for (const auto& chain : rack->chains)
+                    {
+                        size += refCost (chain.chain.ref);
+                        for (const auto& slot : chain.plugins) size += refCost (slot.ref);
+                    }
+                if (const auto* page = std::get_if<P::PluginParamsResult> (&m.result))
+                {
+                    size += refCost (page->plugin.chain.ref) + refCost (page->plugin.slot);
+                    for (const auto& p : page->params) size += paramCost (p);
+                }
+                if (const auto* item = std::get_if<P::PluginParamResult> (&m.result))
+                {
+                    size += refCost (item->plugin.chain.ref) + refCost (item->plugin.slot) + paramCost (item->param);
+                    for (const auto* strings : { &item->choices, &item->texts })
+                        if (*strings)
+                            for (const auto& s : **strings) size += textCost (s) + 2;
+                }
+                size = std::min<size_t> (size, P::maxLineBytes + 1);
+            }
             return size;
         }, message);
     }

@@ -1,3 +1,11 @@
+# LiveMix 1.8.0
+
+- Added Plugin Parameter (key) and Plugin Parameter Dial. Map any parameter a plugin exposes on a LiveMix mic, aux, FX or master chain, whatever the product — Auto-Tune, an EQ or a compressor alike.
+- In the key settings choose Location → Plugin → Parameter. Keys set a value, raise or lower it (1% by default, or 5% / 10%) or step to the next value of a stepped parameter, and show the current value with its unit. Dials adjust it by 1% or 5% per tick and can reset it to the plugin's default on press.
+- Keys follow changes made in LiveMix or by other keys. A removed plugin or parameter shows Plugin missing / Parameter missing and an alert on press.
+- FX Send Amount dials no longer drop ticks while turned without pause.
+- These actions require LiveMix 0.26.0+ with External Control enabled. Older versions show an update message and send no command. Existing action requirements are unchanged.
+
 # LiveMix 1.7.0
 
 - Added Aux On/Off to toggle, turn on or turn off one LiveMix aux channel, including in Multi Actions.

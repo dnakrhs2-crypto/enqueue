@@ -149,6 +149,7 @@ target_sources(EnqueueTests PRIVATE
     LiveMixMonitorOffTests.cpp
     LiveMixNameFitTests.cpp
     ControlProtocolTests.cpp
+    ControlPluginParamsTests.cpp
     ControlDispatcherTests.cpp
     ControlStateTests.cpp
     ControlServerTests.cpp
@@ -245,7 +246,7 @@ endforeach()
 set_property(SOURCE LiveMixShellPluginTests.cpp APPEND PROPERTY INCLUDE_DIRECTORIES
     "${juce_SOURCE_DIR}/modules/juce_audio_processors_headless/format_types/VST3_SDK")
 set(_fixture_kind 0)
-foreach(_fixture IN ITEMS Shell Crasher Hang Empty)
+foreach(_fixture IN ITEMS Shell Crasher Hang Empty Params)
     set(_fixture_target LiveMixVst3${_fixture})
     set(_fixture_name "LiveMix Test ${_fixture}")
     set(_fixture_bundle "${CMAKE_CURRENT_BINARY_DIR}/vst3-fixtures/$<CONFIG>/${_fixture_name}.vst3")
@@ -261,7 +262,12 @@ foreach(_fixture IN ITEMS Shell Crasher Hang Empty)
         VERBATIM)
     add_dependencies(EnqueueTests ${_fixture_target})
     string(TOUPPER "${_fixture}" _fixture_upper)
-    target_compile_definitions(EnqueueTests PRIVATE "LM_VST3_${_fixture_upper}=\"${_fixture_bundle}\"")
+    if(_fixture STREQUAL "Params")
+        set_property(SOURCE ControlPluginParamsTests.cpp ControlServerTests.cpp APPEND PROPERTY
+            COMPILE_DEFINITIONS "LM_VST3_PARAMS=\"${_fixture_bundle}\"")
+    else()
+        target_compile_definitions(EnqueueTests PRIVATE "LM_VST3_${_fixture_upper}=\"${_fixture_bundle}\"")
+    endif()
     math(EXPR _fixture_kind "${_fixture_kind} + 1")
 endforeach()
 add_dependencies(EnqueueTests LiveMix Enqueue)

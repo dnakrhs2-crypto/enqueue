@@ -4,6 +4,7 @@ import { validateProjection, type Delta, type Snapshot } from "./protocol.js";
 export class StateStore extends EventEmitter {
   snapshot: Snapshot | undefined;
   synced = false;
+  structureVersion = 0;
   reset(): void {
     this.snapshot = undefined; this.synced = false;
     this.emit("boundary"); this.emit("change");
@@ -17,6 +18,7 @@ export class StateStore extends EventEmitter {
     if (message.type === "state") {
       if (old && old.instanceId === message.instanceId && message.revision < old.revision) return this.invalidate();
       if (old && (old.instanceId !== message.instanceId || old.sessionId !== message.sessionId)) this.emit("boundary");
+      if (!old || old.sessionId !== message.sessionId || message.reason === "structureChanged" || message.reason === "sessionChanged" || !this.synced) this.structureVersion++;
       this.snapshot = message; this.synced = true; this.emit("change"); return true;
     }
     if (!old || !this.synced || old.instanceId !== message.instanceId || old.sessionId !== message.sessionId

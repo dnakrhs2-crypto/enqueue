@@ -3,11 +3,12 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { runInNewContext } from "node:vm";
+import { setTimeout as delay } from "node:timers/promises";
 import { pluginRoot } from "./helpers.mjs";
 
 // Minimal DOM surface for executing the shipped PI; text setters are safe sinks.
 class Element {
-  value = ""; checked = false; disabled = false; hidden = false; lang = ""; textContent = "";
+  value = ""; checked = false; disabled = false; hidden = false; lang = ""; textContent = ""; title = ""; className = "";
   children: Element[] = []; listeners = new Map<string, () => void>();
   get options(): Element[] { return this.children; }
   set innerHTML(_: string) { throw new Error("Names must never use innerHTML"); }
@@ -25,6 +26,113 @@ class Socket {
   close(): void { this.onclose(); }
   receive(value: unknown): void { this.onmessage({ data: JSON.stringify(value) }); }
 }
+
+for (const dial of [false, true]) test(`parameter ${dial ? "dial" : "key"} PI groups locations, filters without losing selection and refreshes the selected plugin`, async () => {
+  const [html, strings, controls, script] = await Promise.all(["inspector.html", "strings.js", "plugin-params.js", "inspector.js"].map(file => readFile(resolve(pluginRoot, "ui", file), "utf8")));
+  const elements = Object.fromEntries([...html!.matchAll(/id="([^"]+)"/g)].map(m => [m[1]!, new Element()]));
+  const get = (id: string) => elements[id]!;
+  const window: Record<string, any> = { addEventListener() {} };
+  const environment = { window, WebSocket: Socket, setTimeout, clearTimeout,
+    document: { documentElement: new Element(), getElementById: get, createElement: () => new Element() } };
+  for (const source of [strings!, controls!, script!]) runInNewContext(source, environment);
+  const language = dial ? "ko" : "en", t = window.LiveMixStrings[language];
+  window.connectElgatoStreamDeckSocket(1234, "pi", "registerPropertyInspector", JSON.stringify({ application: { language } }),
+    JSON.stringify({ context: "context", action: "com.gomtwigim.livemix.plugin-param" + (dial ? "-dial" : ""), payload: { settings: {} } }));
+  const socket = Socket.current; socket.onopen();
+  const send = (payload: object) => socket.receive({ event: "sendToPropertyInspector", context: "pi", payload: { context: "context", ...payload } });
+  const last = (op: string) => socket.sent.filter(m => m.payload?.op === op).at(-1)!.payload;
+  const saved = () => socket.sent.filter(m => m.event === "setSettings").at(-1)!.payload;
+  function change(id: string, value: string, event = "change") { get(id).value = value; get(id).listeners.get(event)!(); }
+  const chains = [{ kind: "channel", id: "11111111a", name: "Lead", plugins: [{ slotId: "slot", name: "Tuner", index: 2 }] },
+    { kind: "channel", id: "22222222b", name: "Lead", plugins: [] }, { kind: "aux", id: "aux", name: "Bus", plugins: [] },
+    { kind: "fx", id: "fx", name: "FX", plugins: [] }, { kind: "master", name: "", plugins: [] }];
+  const live = { op: "options", requestId: "pi1", sequence: 1, chainListVersion: 1, connection: "ready", instanceId: "i", sessionId: "s", revision: 1, message: t.connected, chains };
+  send(live);
+  assert.deepEqual(get("chain").children.map(el => Reflect.get(el, "label") ?? el.textContent), [t.chooseChain, t.micGroup, t.auxGroup, t.fxGroup, t.master]);
+  assert.deepEqual(get("chain").children[1]!.children.map(el => el.textContent), ["Lead · 11111111", "Lead · 22222222"]);
+  change("chain", "master"); assert.equal(get("plugin").options[0]!.textContent, t.noPlugins); assert.equal(get("plugin").options[0]!.disabled, true);
+  change("chain", "channel/11111111a"); assert.equal(get("plugin").options[1]!.textContent, "2. Tuner");
+  assert.equal(get("chain").title, "Lead · 11111111");   // a name cut at the arrow is whole in the tooltip
+  change("plugin", "slot"); assert.equal(get("plugin").title, "2. Tuner");
+  const list = last("getParams"); assert.deepEqual(list.chain, { kind: "channel", id: "11111111a", name: "Lead" }); assert.deepEqual(list.slot, { id: "slot", name: "Tuner" });
+  const speed = { id: "r", name: "Retune <&>", text: "20 ms", steps: 0, value: 0.2, label: "ms" };
+  const params = [speed, { id: "s", name: "Scale", text: "Major", steps: 3, value: 0, label: "" },
+    { id: "g", name: "Gain", text: "27.0062809", steps: 0, value: 0.5, label: "dB" },   // G-ProQ4 sends bare numbers with seven decimals
+    ...Array.from({ length: 100 }, (_, i) => ({ ...speed, id: String(i), name: "Control " + i }))];
+  send({ op: "params", requestId: list.requestId, params });
+  assert.equal(get("search-row").hidden, false); assert.equal(get("param").options[1]!.textContent, "Retune <&> · 20 ms");
+  assert.equal(get("param").options[3]!.textContent, "Gain · 27.01");
+  change("param", "r"); change("search", " CONTROL 99 ", "input");   // spaces around the search text are ignored
+  assert.deepEqual(get("param").children.map(el => el.value), ["r", "99"]); assert.equal(get("param").value, "r");
+  assert.equal(get("param").title, "Retune <&> · 20 ms");
+  send({ op: "paramDetail", requestId: last("getParamDetail").requestId, param: { ...speed, defaultValue: 0.5 } });
+  assert.equal(get("step-row").hidden, false); assert.deepEqual(get("step").options.map(el => el.value), dial ? ["1", "5"] : ["1", "5", "10"]);
+  assert.equal(get("mode-row").hidden, dial); assert.equal(get("title-row").hidden, dial); assert.equal(get("press-row").hidden, !dial);
+  if (dial) {
+    assert.equal(get("note").textContent, t.paramDialNote);
+    assert.deepEqual(get("press").options.map(el => [el.value, el.textContent]), [["none", t.pressNone], ["default", t.pressDefault]]);
+    change("press", "default"); assert.equal(saved().pressMode, "default");
+  } else {
+    assert.deepEqual(get("mode").options.map(el => el.value), ["set", "up", "down"]);
+    change("mode", "set"); send({ op: "paramDetail", requestId: last("getParamDetail").requestId, param: { ...speed, defaultValue: 0.5, texts: ["20 ms"] } });
+    assert.equal(get("value-row").hidden, false); assert.equal(get("step-row").hidden, true);
+    assert.equal(get("value-range").value, "200"); assert.equal(get("value-text").textContent, "20 ms");
+    const before = socket.sent.length;
+    change("value-range", "300", "input"); change("value-range", "410", "input");
+    assert.equal(socket.sent.slice(before).some(m => m.payload?.op === "getParamDetail"), false);
+    // While the slider moves the last text stays, dimmed, until the plugin names the new value.
+    assert.equal(get("value-text").textContent, "20 ms"); assert.equal(get("value-text").className, "pending");
+    await delay(180);
+    assert.equal(socket.sent.slice(before).filter(m => m.payload?.op === "getParamDetail").length, 1);
+    const preview = last("getParamDetail"); assert.deepEqual(preview.textFor, [0.41]);
+    send({ op: "paramDetail", requestId: preview.requestId, param: { ...speed, texts: ["41 ms"] } }); assert.equal(saved().valueText, "41 ms");
+    assert.equal(get("value-text").textContent, "41 ms"); assert.equal(get("value-text").className, "");
+    get("use-current").listeners.get("click")!();
+    const current = last("getParamDetail"); assert.equal(current.textFor, undefined);
+    send({ op: "paramDetail", requestId: current.requestId, param: { ...speed, value: 0.6, text: "60 ms" } });
+    assert.equal(saved().value, 0.6); assert.equal(saved().valueText, "60 ms");
+    // A value the plugin cannot name (VST2: LiveMix sends "") reads as a percentage, like the key's badge.
+    change("value-range", "750", "input"); await delay(180);
+    send({ op: "paramDetail", requestId: last("getParamDetail").requestId, param: { ...speed, value: 0.6, text: "60 ms", texts: [""] } });
+    assert.equal(saved().valueText, ""); assert.equal(get("value-text").textContent, "75%"); assert.equal(get("value-text").className, "");
+    get("use-current").listeners.get("click")!();
+    send({ op: "paramDetail", requestId: last("getParamDetail").requestId, param: { ...speed, value: 0.6, text: "60 ms" } });
+    // Re-reading the lists (the PI reopened, a slot added) previews the target again: a VST2's "" keeps the text Use current value read.
+    const sets = socket.sent.filter(m => m.event === "setSettings").length;
+    send({ ...live, sequence: 2, chainListVersion: 2 });
+    send({ op: "params", requestId: last("getParams").requestId, params });
+    const again = last("getParamDetail"); assert.deepEqual(again.textFor, [0.6]);
+    send({ op: "paramDetail", requestId: again.requestId, param: { ...speed, value: 0.6, text: "60 ms", texts: [""] } });
+    assert.equal(socket.sent.filter(m => m.event === "setSettings").length, sets); assert.equal(get("value-text").textContent, "60 ms");
+  }
+  change("search", "", "input"); change("param", "s");
+  const scale = { ...params[1], defaultValue: 0.5, choices: ["Major", "Minor", "Chromatic"], texts: ["Major"] };
+  send({ op: "paramDetail", requestId: last("getParamDetail").requestId, param: scale });
+  assert.equal(get("step-row").hidden, true);
+  if (!dial) {
+    assert.equal(get("mode").options.at(-1)!.value, "next"); assert.equal(get("value-choices").hidden, false);
+    change("value-choices", "1"); assert.equal(saved().value, 0.5); assert.equal(saved().valueText, "Minor");
+  } else {
+    assert.equal(get("press").options[1]!.disabled, false);
+    // LiveMix sends no default for a VST2 without VSTXML: reset cannot be chosen and a saved reset turns off.
+    change("param", "g"); send({ op: "paramDetail", requestId: last("getParamDetail").requestId, param: params[2] });
+    assert.equal(get("press").options[1]!.disabled, true); assert.equal(saved().pressMode, "none");
+  }
+  send({ ...live, sequence: 3, chainListVersion: 3, revision: 2 });
+  const refreshed = last("getParams"); assert.notEqual(refreshed.requestId, list.requestId);
+  send({ op: "params", requestId: refreshed.requestId, params: params.slice(0, 2) });
+  assert.equal(get("search-row").hidden, true);
+  // Stream Deck does not echo the PI's own setSettings back to it: the rows re-match on the change itself.
+  get("fallback").checked = false; get("fallback").listeners.get("change")!();
+  assert.deepEqual(last("getParams").slot, { id: "slot" }); assert.deepEqual(last("getParams").chain, { kind: "channel", id: "11111111a" });
+  socket.receive({ event: "didReceiveSettings", context: "pi", payload: { settings: saved() } });
+  send({ ...live, sequence: 4, connection: "disconnected", message: t.offlineHelp });
+  for (const id of ["chain", "plugin", "param"]) assert.equal(get(id).disabled, true);
+  // LiveMix closed: the rows keep showing what the key is set to.
+  assert.deepEqual(["chain", "plugin", "param"].map(id => get(id).options[0]!.textContent), ["Lead", "Tuner", dial ? "Gain" : "Scale"]);
+  assert.equal(get("status").textContent, t.offlineHelp); if (!dial) assert.equal(get("value-text").textContent, "Minor");
+});
+
 
 for (const language of ["ko", "en"] as const) test(`aux ${language} PI: localized row, channel list, saved selection and offline clearing`, async () => {
   const [strings, script] = await Promise.all(["strings.js", "inspector.js"].map(file => readFile(resolve(pluginRoot, "ui", file), "utf8")));

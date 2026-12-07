@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <set>
 #include <string_view>
 #include <type_traits>
 
@@ -41,9 +42,11 @@ namespace
         { "SERVER_BUSY", "Server is busy", true },
         { "PLUGIN_GROUP_EMPTY", "Plugin group has no plugins", false },
         { "AUX_NOT_FOUND", "Aux channel does not exist", false },
-        { "INTERNAL_ERROR", "Control operation failed", true }
+        { "INTERNAL_ERROR", "Control operation failed", true },
+        { "PLUGIN_NOT_FOUND", "Plugin does not exist", false },
+        { "PARAM_NOT_FOUND", "Plugin parameter does not exist", false }
     };
-    static_assert (std::size (errors) == (size_t) Code::internalError + 1);
+    static_assert (std::size (errors) == (size_t) Code::paramNotFound + 1);
 
     const ErrorInfo& errorInfo (Code code)
     {
@@ -67,6 +70,45 @@ namespace
     {
         return v.isString() && v.toString().isNotEmpty() && v.toString().getNumBytesAsUTF8() <= maxBytes;
     }
+
+    constexpr const char* chainKinds[] { "channel", "aux", "fx", "master" };
+
+    bool readRef (const juce::var& v, P::NamedRef& ref, bool needsId = true)
+    {
+        if (! v.isObject() || (needsId ? ! v["id"].isString() : v.hasProperty ("id"))) return false;
+        ref.id = v["id"].toString();
+        if (v.hasProperty ("name"))
+        {
+            if (! v["name"].isString()) return false;
+            ref.name = v["name"].toString();
+        }
+        return true;
+    }
+
+    bool readPlugin (const juce::var& a, P::PluginAddress& plugin)
+    {
+        const auto& chain = a["chain"];
+        const auto kindName = chain["kind"].toString();
+        const auto kind = std::find_if (std::begin (chainKinds), std::end (chainKinds),
+                                        [&] (const char* value) { return kindName == value; });
+        if (kind == std::end (chainKinds)) return false;
+        plugin.chain.kind = (P::ChainKind) (kind - std::begin (chainKinds));
+        return readRef (chain, plugin.chain.ref, plugin.chain.kind != P::ChainKind::master)
+            && readRef (a["slot"], plugin.slot);
+    }
+
+    bool readTarget (const juce::var& a, P::PluginTarget& target)
+    {
+        return readPlugin (a, target.plugin) && readRef (a["param"], target.param);
+    }
+
+    bool validPlugin (const P::PluginAddress& p)
+    {
+        return (size_t) p.chain.kind < std::size (chainKinds) && P::isWireUuid (p.slot.id)
+            && (p.chain.kind == P::ChainKind::master ? p.chain.ref.id.isEmpty() : P::isWireUuid (p.chain.ref.id));
+    }
+
+    bool validTarget (const P::PluginTarget& t) { return validPlugin (t.plugin) && t.param.id.isNotEmpty(); }
 
     // JUCE accepts trailing commas, single-quoted values, non-JSON escapes and trailing text. Check the full
     // grammar first. The separate nonrecursive preflight below bounds depth BEFORE any recursive parser runs.
@@ -259,10 +301,48 @@ namespace
     {
         put (v, "instanceId", c.instanceId.toString()); put (v, "sessionId", c.sessionId.toString()); put (v, "revision", c.revision);
     }
-    juce::var commandResult (const P::CommandResult& result)
+    juce::var namedRef (const P::NamedRef& ref, int nameLimit, const char* idKey = "id")
     {
         auto v = object();
-        std::visit ([&v] (const auto& r)
+        if (ref.id.isNotEmpty()) put (v, idKey, ref.id);
+        put (v, "name", ref.name.value_or (juce::String()).substring (0, nameLimit));
+        return v;
+    }
+    juce::var chainRef (const P::ChainRef& ref, int nameLimit)
+    {
+        auto v = namedRef (ref.ref, nameLimit);
+        put (v, "kind", chainKinds[(size_t) ref.kind]);
+        return v;
+    }
+    juce::var paramInfo (const P::ParamInfo& p, int nameLimit)
+    {
+        auto v = object();
+        put (v, "name", p.name.substring (0, nameLimit)); put (v, "steps", p.steps); put (v, "label", p.label);
+        put (v, "value", p.reading.value); put (v, "text", p.reading.text);
+        return v;
+    }
+    juce::var watchValues (const P::PluginParams& event, int nameLimit)
+    {
+        juce::Array<juce::var> rows;
+        for (const auto& item : event.values)
+        {
+            auto row = item.error ? object() : paramInfo (item.param, nameLimit);
+            put (row, "key", item.key); put (row, "found", ! item.error);
+            if (item.error) put (row, "code", P::errorCode (*item.error));
+            else
+            {
+                putOptional (row, "defaultValue", item.param.defaultValue);
+                put (row, "plugin", item.plugin.substring (0, nameLimit));
+                put (row, "chainName", item.chainName.substring (0, nameLimit));
+            }
+            rows.add (std::move (row));
+        }
+        return rows;
+    }
+    juce::var commandResult (const P::CommandResult& result, int nameLimit = 64)
+    {
+        auto v = object();
+        std::visit ([&v, nameLimit] (const auto& r)
         {
             using T = std::decay_t<decltype (r)>;
             if constexpr (std::is_same_v<T, P::OnResult> || std::is_same_v<T, P::AllChannelsResult>) put (v, "on", r.on);
@@ -273,6 +353,46 @@ namespace
             if constexpr (std::is_same_v<T, P::PluginGroupWindowsResult>) { put (v, "index", r.index); put (v, "open", r.open); put (v, "count", r.count); }
             if constexpr (std::is_same_v<T, P::SendResult>) { put (v, "amount", r.amount); put (v, "pre", r.pre); }
             if constexpr (std::is_same_v<T, P::RequestStateResult>) put (v, "snapshotRevision", r.snapshotRevision);
+            if constexpr (std::is_same_v<T, P::PluginChainsResult>)
+            {
+                juce::Array<juce::var> chains;
+                for (const auto& c : r.chains)
+                {
+                    auto chain = chainRef (c.chain, nameLimit);
+                    juce::Array<juce::var> slots;
+                    for (const auto& s : c.plugins)
+                    {
+                        auto slot = namedRef (s.ref, nameLimit, "slotId");
+                        put (slot, "index", s.index); slots.add (std::move (slot));
+                    }
+                    put (chain, "plugins", slots); chains.add (std::move (chain));
+                }
+                put (v, "chains", chains);
+            }
+            if constexpr (std::is_same_v<T, P::PluginParamsResult> || std::is_same_v<T, P::PluginParamResult>)
+            {
+                put (v, "chain", chainRef (r.plugin.chain, nameLimit)); put (v, "slot", namedRef (r.plugin.slot, nameLimit));
+                if constexpr (std::is_same_v<T, P::PluginParamsResult>)
+                {
+                    put (v, "total", r.total); put (v, "offset", r.offset);
+                    juce::Array<juce::var> params;
+                    for (const auto& p : r.params)
+                    {
+                        auto row = paramInfo (p, nameLimit);
+                        put (row, "id", p.id); params.add (std::move (row));
+                    }
+                    put (v, "params", params);
+                }
+                else
+                {
+                    auto row = paramInfo (r.param, nameLimit);
+                    put (row, "id", r.param.id); putOptional (row, "defaultValue", r.param.defaultValue);
+                    putOptional (row, "choices", r.choices); putOptional (row, "texts", r.texts);
+                    put (v, "param", row);
+                }
+            }
+            if constexpr (std::is_same_v<T, P::ParamReading>) { put (v, "value", r.value); put (v, "text", r.text); }
+            if constexpr (std::is_same_v<T, P::WatchCount>) put (v, "count", r.count);
         }, result);
         return v;
     }
@@ -441,6 +561,63 @@ ControlProtocol::ValidationResult ControlProtocol::validate (const juce::var& v)
             c.args = SetPluginGroupWindows { (int) a["index"], channelId, (bool) a["open"] };
         }
     }
+    else if (name == "listPluginChains") c.args = ListPluginChains {};
+    else if (name == "listPluginParams")
+    {
+        ListPluginParams list;
+        if (! readPlugin (a, list.plugin) || ! integer (a["offset"], 0, std::numeric_limits<juce::int64>::max())
+            || ! integer (a["limit"], 1, 100)) return fail (Code::invalidArgument);
+        list.offset = (juce::int64) a["offset"];
+        list.limit = (int) a["limit"];
+        c.args = std::move (list);
+    }
+    else if (name == "getPluginParam" || name == "setPluginParam" || name == "stepPluginParam")
+    {
+        PluginTarget target;
+        if (! readTarget (a, target)) return fail (Code::invalidArgument);
+        if (name == "getPluginParam")
+        {
+            GetPluginParam get { target, {} };
+            if (a.hasProperty ("textFor"))
+            {
+                const auto* values = a["textFor"].getArray();
+                if (values == nullptr || values->size() > 64) return fail (Code::invalidArgument);
+                get.textFor.emplace();
+                for (const auto& value : *values)
+                {
+                    if (! amount (value)) return fail (Code::invalidArgument);
+                    get.textFor->push_back ((double) value);
+                }
+            }
+            c.args = std::move (get);
+        }
+        else if (name == "setPluginParam")
+        {
+            if (! amount (a["value"])) return fail (Code::invalidArgument);
+            c.args = SetPluginParam { target, (double) a["value"] };
+        }
+        else
+        {
+            if (! integer (a["count"], -20, 20) || (a.hasProperty ("size") && ! amount (a["size"]))
+                || (a.hasProperty ("wrap") && ! a["wrap"].isBool())) return fail (Code::invalidArgument);
+            c.args = StepPluginParam { target, (int) a["count"], (double) a.getProperty ("size", 0.01),
+                                       (bool) a.getProperty ("wrap", false) };
+        }
+    }
+    else if (name == "watchPluginParams")
+    {
+        const auto* params = a["params"].getArray();
+        if (params == nullptr || params->size() > 64) return fail (Code::invalidArgument);
+        WatchPluginParams watch;
+        for (const auto& item : *params)
+        {
+            WatchParam entry;
+            if (! item["key"].isString() || ! readTarget (item, entry.target)) return fail (Code::invalidArgument);
+            entry.key = item["key"].toString();
+            watch.params.push_back (std::move (entry));
+        }
+        c.args = std::move (watch);
+    }
     else if (name != "requestState") return fail (Code::unknownCommand);
     if (const auto error = validateCommand (c)) return *error;
     return ClientMessage { std::move (c) };
@@ -466,6 +643,23 @@ std::optional<ControlProtocol::Error> ControlProtocol::validateCommand (const Co
             && (a.amount || a.pre) && (! a.amount || amount (*a.amount));
         else if constexpr (std::is_same_v<T, SetMuteGroup> || std::is_same_v<T, ToggleMuteGroup>
                            || std::is_same_v<T, SetMuteAll> || std::is_same_v<T, ToggleMuteAll>) return group (a.group);
+        else if constexpr (std::is_same_v<T, ListPluginParams>)
+            return validPlugin (a.plugin) && a.offset >= 0 && a.limit >= 1 && a.limit <= 100;
+        else if constexpr (std::is_same_v<T, GetPluginParam>)
+            return validTarget (a.target) && (! a.textFor || (a.textFor->size() <= 64
+                && std::all_of (a.textFor->begin(), a.textFor->end(), [] (double v) { return amount (v); })));
+        else if constexpr (std::is_same_v<T, SetPluginParam>) return validTarget (a.target) && amount (a.value);
+        else if constexpr (std::is_same_v<T, StepPluginParam>)
+            return validTarget (a.target) && a.count >= -20 && a.count <= 20 && a.count != 0 && amount (a.size) && a.size > 0;
+        else if constexpr (std::is_same_v<T, WatchPluginParams>)
+        {
+            if (a.params.size() > 64) return false;
+            std::set<juce::String> keys;
+            for (const auto& item : a.params)
+                if (! validTarget (item.target) || item.key.isEmpty() || item.key.length() > 64
+                    || ! keys.insert (item.key).second) return false;
+            return true;
+        }
         else return true;
     }, c.args);
     if (! valid) return Error { Code::invalidArgument, isRequestId (c.id) ? c.id : juce::String() };
@@ -627,8 +821,8 @@ ControlProtocol::EncodeResult ControlProtocol::encode (const ServerMessage& mess
             put (v, "type", "helloAck"); put (v, "id", m.id); put (v, "instanceId", m.instanceId.toString());
             auto server = object(); put (server, "name", "LiveMix"); put (server, "version", m.serverVersion); put (v, "server", server);
             juce::Array<juce::var> capabilities;
-            for (const auto* name : { "stateDelta", "mic", "muteGroups", "pluginGroups", "sends", "pluginGroupsEverywhere", "fxOn", "muteAll", "pluginGroupWindows", "masterPluginGroups", "auxOn" }) capabilities.add (name);
-            put (v, "capabilities", capabilities); put (v, "eventIntervalMs", 100); put (v, "heartbeatIntervalMs", 5000);
+            for (const auto* name : { "stateDelta", "mic", "muteGroups", "pluginGroups", "sends", "pluginGroupsEverywhere", "fxOn", "muteAll", "pluginGroupWindows", "masterPluginGroups", "auxOn", "pluginParams" }) capabilities.add (name);
+            put (v, "capabilities", capabilities); put (v, "eventIntervalMs", eventIntervalMs); put (v, "heartbeatIntervalMs", 5000);
         }
         else if constexpr (std::is_same_v<T, State>)
         {
@@ -646,6 +840,10 @@ ControlProtocol::EncodeResult ControlProtocol::encode (const ServerMessage& mess
         {
             put (v, "type", "ack"); put (v, "id", m.id); context (v, m.context);
             put (v, "changed", m.changed); put (v, "result", commandResult (m.result));
+        }
+        else if constexpr (std::is_same_v<T, PluginParams>)
+        {
+            put (v, "type", "pluginParams"); context (v, m.context); put (v, "values", watchValues (m, 64));
         }
         else if constexpr (std::is_same_v<T, ErrorResponse>)
         {
@@ -672,11 +870,30 @@ ControlProtocol::EncodeResult ControlProtocol::encode (const ServerMessage& mess
             put (v, "reason", reasons[(size_t) m.reason]);
         }
     }, message);
-    const auto json = juce::JSON::toString (v, true, 17);
+    auto json = juce::JSON::toString (v, true, 17);
+    // A full watch or rack of long multibyte names can exceed one frame even after the per-field limits.
+    // Keep every key, ID, row and value in the reply. Shorten only display names in that case.
+    for (int limit = 32; json.getNumBytesAsUTF8() > maxLineBytes && limit >= 1; limit /= 2)
+    {
+        if (const auto* event = std::get_if<PluginParams> (&message)) put (v, "values", watchValues (*event, limit));
+        else if (const auto* ack = std::get_if<Ack> (&message);
+                 ack && (std::holds_alternative<PluginChainsResult> (ack->result) || std::holds_alternative<PluginParamsResult> (ack->result)))
+            put (v, "result", commandResult (ack->result, limit));
+        else break;
+        json = juce::JSON::toString (v, true, 17);
+    }
     if (json.getNumBytesAsUTF8() > maxLineBytes)
         return Error { std::holds_alternative<State> (message) || std::holds_alternative<StateDelta> (message)
                          ? Code::stateTooLarge : Code::messageTooLarge, {} };
     return std::string (json.toRawUTF8(), json.getNumBytesAsUTF8()) + '\n';
+}
+
+bool ControlProtocol::WatchValue::operator== (const WatchValue& o) const
+{
+    return std::tie (key, error, param.name, param.label, param.steps, param.reading.value,
+                     param.reading.text, plugin, chainName)
+        == std::tie (o.key, o.error, o.param.name, o.param.label, o.param.steps, o.param.reading.value,
+                     o.param.reading.text, o.plugin, o.chainName);
 }
 
 } // namespace gocue::livemix

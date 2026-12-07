@@ -141,6 +141,32 @@
       }
     ]
   },
+  "com.gomtwigim.livemix.plugin-param": {
+    "Name": "플러그인 값",
+    "Tooltip": "LiveMix 체인에 건 플러그인의 파라미터를 정한 값으로 바꾸거나 올리고 내립니다 (LiveMix 0.26.0 이상).",
+    "States": [
+      {
+        "Name": "플러그인 값"
+      }
+    ]
+  },
+  "com.gomtwigim.livemix.plugin-param-dial": {
+    "Name": "플러그인 값 다이얼",
+    "Tooltip": "다이얼로 LiveMix 체인에 건 플러그인의 파라미터를 조절합니다 (LiveMix 0.26.0 이상).",
+    "States": [
+      {
+        "Name": "플러그인 값 다이얼"
+      }
+    ],
+    "Encoder": {
+      "TriggerDescription": {
+        "Push": "회전하면 값을 조절합니다. 누르기를 '기본값으로' 하면 회전 없이 600 ms 이내에 뗄 때 기본값으로 돌아갑니다.",
+        "Rotate": "다이얼로 LiveMix 체인에 건 플러그인의 파라미터를 조절합니다 (LiveMix 0.26.0 이상).",
+        "Touch": "상태 표시만 합니다.",
+        "LongTouch": "상태 표시만 합니다."
+      }
+    }
+  },
   "com.gomtwigim.livemix.fx-send": {
     "Name": "FX 보내는 양",
     "Tooltip": "회전으로 보내는 양을 조절하고 짧게 눌렀다 떼어 프리/포스트를 바꿉니다.",
@@ -230,6 +256,28 @@
     "pluginGroupAllTooltip": "그 번호의 플러그인 그룹을 마이크 전체에서 한꺼번에 껐다 켭니다 (LiveMix 0.10.0 이상).",
     "pluginWindow": "플러그인 그룹 화면",
     "pluginWindowTooltip": "그 번호의 플러그인 그룹에 넣은 플러그인 화면을 열거나 닫습니다 (LiveMix 0.22.0 이상).",
+    "pluginParam": "플러그인 값",
+    "pluginParamTooltip": "LiveMix 체인에 건 플러그인의 파라미터를 정한 값으로 바꾸거나 올리고 내립니다 (LiveMix 0.26.0 이상).",
+    "pluginParamDial": "플러그인 값 다이얼",
+    "pluginParamDialTooltip": "다이얼로 LiveMix 체인에 건 플러그인의 파라미터를 조절합니다 (LiveMix 0.26.0 이상).",
+    "chainLabel": "위치",
+    "micGroup": "마이크",
+    "auxGroup": "억스",
+    "fxGroup": "FX",
+    "chooseChain": "위치를 선택하세요",
+    "pluginLabel": "플러그인",
+    "choosePlugin": "플러그인을 선택하세요",
+    "noPlugins": "플러그인이 없습니다",
+    "searchLabel": "찾기",
+    "paramLabel": "파라미터",
+    "chooseParam": "파라미터를 선택하세요",
+    "nextValue": "다음 값",
+    "valueLabel": "설정값",
+    "useCurrent": "지금 값으로",
+    "pressDefault": "기본값으로",
+    "paramDialNote": "회전하면 값을 조절합니다. 누르기를 '기본값으로' 하면 회전 없이 600 ms 이내에 뗄 때 기본값으로 돌아갑니다.",
+    "pluginMissing": "플러그인 없음",
+    "paramMissing": "파라미터 없음",
     "windowToggle": "화면 열기/닫기",
     "windowOpen": "화면 열기",
     "windowClose": "화면 닫기",

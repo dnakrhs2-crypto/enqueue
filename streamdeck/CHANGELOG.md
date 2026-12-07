@@ -1,5 +1,29 @@
 # LiveMix Stream Deck changelog
 
+## 1.8.0 - 2026-12-07
+
+### 한국어
+
+- ‘플러그인 값’ 키와 ‘플러그인 값 다이얼’을 추가했습니다. LiveMix 마이크·억스·FX·마스터 체인에 건 플러그인의 파라미터를 제품과 상관없이 바꿉니다(플러그인이 공개한 값만).
+- 키 설정에서 위치 → 플러그인 → 파라미터를 고릅니다. 파라미터가 20개를 넘으면 찾기 칸이 나옵니다.
+- 키 동작: 값으로 설정(선택지 또는 슬라이더, ‘지금 값으로’), 올리기·내리기(연속값은 한 칸 1% 기본·5%·10%, 단계 값은 한 단계), 다음 값(단계 값, 끝에서 처음으로). 키에 지금 값과 단위, 값 위치 막대가 보이고, 값으로 설정 키는 지금 값이 목표 값이면 배지가 파랗게 켜집니다. 다중 동작에서도 사용할 수 있습니다.
+- 다이얼: 돌리면 한 틱에 1%(기본) 또는 5%, 단계 값은 한 단계. 누르기를 ‘기본값으로’ 하면 회전 없이 600 ms 안에 뗄 때 기본값으로 돌아갑니다. 기본값을 알려 주지 않는 플러그인(VSTXML 없는 VST2)은 ‘기본값으로’를 고를 수 없습니다.
+- 다른 곳(LiveMix 화면, 다른 키)에서 값이 바뀌면 키 그림이 따라 바뀝니다. 플러그인이나 파라미터가 없어지면 ‘플러그인 없음’·‘파라미터 없음’을 표시하고 누를 때 알림을 띄웁니다. 세션을 바꿀 때는 같은 이름이 하나뿐일 때만 다시 연결합니다.
+- 정한 값의 글자를 알려 주지 않는 플러그인(VST2)은 설정 칸과 키에 그 값을 %로 표시합니다.
+- FX 보내는 양 다이얼을 쉬지 않고 돌릴 때 틱이 사라지던 문제를 고쳤습니다. 다이얼은 돌리는 동안 50 ms마다 모은 틱을 보냅니다.
+- 이 두 동작에는 LiveMix 0.26.0+의 `pluginParams` 기능이 필요합니다. 이전 버전에서는 기존 업데이트 안내만 표시하고 명령을 보내지 않으며, 다른 키의 요구 버전은 그대로입니다.
+
+### English
+
+- Added Plugin Parameter (key) and Plugin Parameter Dial. They change any parameter a plugin exposes on a LiveMix mic, aux, FX or master chain, whatever the product.
+- In the key settings choose Location → Plugin → Parameter; a Search field appears above 20 parameters.
+- Key actions: Set value (choices or a slider, with Use current value), Increase / Decrease (continuous values by 1% by default, 5% or 10%; stepped values by one step), and Next value (stepped values, wrapping to the first). The key shows the current value, its unit and a position bar; a Set value key lights its badge while the parameter is at the target. Multi Actions are supported.
+- Dial: each tick moves 1% (default) or 5%, or one step of a stepped value. With Press set to Reset to default, releasing within 600 ms without rotating resets the parameter. Plugins that report no default (VST2 without VSTXML) cannot choose it.
+- Keys follow changes made elsewhere (LiveMix itself, other keys). A removed plugin or parameter shows Plugin missing / Parameter missing and alerts on press. Across sessions a key rebinds only to a unique exact name.
+- A target a plugin cannot name (VST2) is shown as a percentage in the key settings and on the key.
+- FX Send Amount dials no longer drop ticks while turned without pause; dials send the collected ticks every 50 ms while turning.
+- These actions require LiveMix 0.26.0+ and `pluginParams`. Older versions show the existing update message and send no command; other actions keep their requirements.
+
 ## 1.7.0 - 2026-11-15
 
 ### 한국어

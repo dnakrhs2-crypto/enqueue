@@ -1,3 +1,37 @@
+# 1.8.0 검증 - 2026-12-07
+
+작업 폴더 `C:\Users\claude\gocue-sdparam`(가지 `livemix-sd-param`), LiveMix 0.26.0과 같이 배포.
+패키지·hello 판 **1.8.0**, 생성 manifest **1.8.0.0**. 새 키 `com.gomtwigim.livemix.plugin-param`(플러그인 값)과
+새 다이얼 `com.gomtwigim.livemix.plugin-param-dial`(플러그인 값 다이얼). 둘 다 LiveMix 0.26.0의 `pluginParams` 기능을 쓴다.
+
+| 명령 (`streamdeck/`에서) | 결과 |
+|---|---|
+| `npm test` (빌드·타입 검사 포함) | 261개 통과, 실패 0 (새 `plugin-param.test.ts`, 설정 칸 `inspector.test.ts`, 다이얼 연속 회전 회귀 시험 포함), 394.2초 |
+| `npm run validate` | manifest 그림 참조 50개 / 파일 100개, 묶음 그림 302개가 디자인 원본과 같음, ko/en 완비, CLI 검증 통과 |
+| `npm run pack` | `dist/com.gomtwigim.livemix.streamDeckPlugin` 309,203바이트, 항목 314개, manifest 1.8.0.0, SHA-256 `727eb038d2df0019693c9b519039d05a42ce54369f159d6431ea32d26e6a03c6` |
+
+## 실제 LiveMix 0.26.0과 맞춘 확인
+
+- 도구 `C:\Users\claude\tools\claude_harness\lm_sdparam_1207\sdparam_chain_check.mjs`(`e2e_sdparam.py`가 부름): 숨은 바탕화면의
+  LiveMix 0.26.0 작업본(마이크 둘·억스·FX·마스터 체인에 기본 플러그인(G 플러그인))에 가짜 Stream Deck 호스트로 빌드한 플러그인을 올려 확인 12개 통과(`SDPARAM_CHAIN_OK`).
+  - 지정값 키(G-LA2A Comp/Limit, 목표 값이면 배지 파랑), 올리기 1%×2·내리기 1%(G-1176AE Input), 다음 값 3번(Meter가 처음 값으로 돌아옴),
+    억스 체인 키(G-ProDS Mode), FX 체인 +10%(G-Timeless3 Delay Time, 키 단위 ms), 마스터 다이얼 +3틱·짧게 누름 → 기본값(G-Limiter Ceiling),
+    다이얼 30 ms 간격 30틱 연속 회전(틱 손실·알림 없음), 바깥에서 바꾼 값을 키가 따라옴, 설정 칸 위치 목록·프로큐4 파라미터 전부·미리 보기 글자,
+    없는 파라미터 키 '파라미터 없음', 토큰이 플러그인 기록에 없음.
+- 실제 Stream Deck 기기·Stream Deck 앱으로는 재지 못했다. Antares Auto-Tune 실물도 없어서 같은 VST3 경로의 기본 플러그인으로 확인했다.
+
+## 검토
+
+- 아스트라 검토 2바퀴와 배포 전 수정분 검증 2번(LiveMix와 같이).
+- 1바퀴 FIX 11건 중 3번(다이얼을 계속 돌리면 틱이 사라짐 — 원래 FX 보내는 양 다이얼도 같은 코드), 4번(VST2 기본값 0),
+  5번(원래 위치 이름 변경 저장), 6번(설정 칸 목록 갱신), 9번(같은 이름 연결 체크), 10번(VST2 미리 보기 글자)과
+  설정 칸 디자인 검사 지적을 고쳤다. 7번(64개 넘는 키·다이얼)·11번(샘플레이트 변경 뒤 딜레이 시간 글자, 값이 바뀌면 갱신)은 고치지 않았다.
+- 2바퀴 FIX 중 10a(‘지금 값으로’로 읽은 제품 표기가 설정 칸을 다시 열면 지워짐), 10b(VST3가 직접 준 `0.00` 같은 목표 글자가
+  백분율로 바뀜), 2번(꺼진 마이크·억스에서 키로 바꾼 VST3 값이 마이크를 켜기 전에 저장하면 빠짐 — LiveMix가 그 체인을 소리 없는
+  블록으로 한 번 돌린다)을 고쳤다. 수정분 검증: 10a·10b SHIP, 2번 FIX 1건(오디오 장치가 멈춘 상태에서 키로 바꾸고 저장하면 처리 블록이 없어 이전 값이 저장됨)은 장치 멈춤·키 조작·저장이 겹칠 때만 생겨 고치지 않았다.
+- 고치지 않은 것: 1번(같은 이름 연결은 의도한 동작, 설정 칸에서 끌 수 있음), 4번의 남은 경우(VST2 + VSTXML이 기본값 0을 명시),
+  8번(끝값 목표 키가 있을 때 다른 곳에서 끝값 0.5%포인트 안으로 옮기면 배지가 켜짐 — 표시만), 한 이벤트에 25틱 이상(실제 기기에서 확인 안 됨).
+
 # 1.7.0 검증 - 2026-11-15
 
 작업 폴더 `C:\Users\claude\gocue-auxrev`(가지 `livemix-aux-reverse`), LiveMix 0.24.1과 같이 배포.

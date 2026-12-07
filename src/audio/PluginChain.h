@@ -94,6 +94,9 @@ public:
     /** Message thread only; the reference is valid until the chain changes. */
     Slot& getSlot (int index);
     const Slot& getSlot (int index) const;
+    /** Invalidates message-thread bindings to a slot or its hosted parameter metadata. */
+    juce::uint32 getSlotLayoutVersion() const noexcept { return slotLayoutVersion; }
+    juce::uint32 getParameterInfoVersion() const noexcept { return parameterInfoVersion.load (std::memory_order_acquire); }
 
     /** Takes ownership of a freshly created instance, applies initialState (if any), prepares it
         and inserts it (insertAt == -1 appends). */
@@ -163,6 +166,12 @@ public:
         current switches under its try-lock, without a crossfade. */
     void markProcessingSkipped() noexcept { resumePending = true; }
 
+    /** Message thread, LiveMix control: a host-side parameter change reaches a VST3's processor - the state a save
+        reads - only with its next block (a JUCE-built one while LiveMix sends 'playing'). A mic or aux that is off
+        skips its chain, so MixEngine gives a chain that asked one silent block; the next process() clears it. */
+    void requestParameterDelivery() noexcept { deliveryPending.store (true, std::memory_order_release); }
+    bool isParameterDeliveryPending() const noexcept { return deliveryPending.load (std::memory_order_relaxed); }
+
 private:
     friend struct TransportTestAccess;
     struct PlayHead final : juce::AudioPlayHead
@@ -186,7 +195,7 @@ private:
     void clearSlots (bool notify);   // the destructor clears without chainChanged (pluginAboutToBeRemoved still closes editors)
     void insertSlot (std::unique_ptr<Slot> slot, int insertAt);
     void destroySlot (std::unique_ptr<Slot> slot);
-    void notifyChanged();
+    void notifyChanged (bool parameterLayoutChanged = true);
 
     void audioProcessorParameterChanged (juce::AudioProcessor*, int, float) override;
     void audioProcessorChanged (juce::AudioProcessor*, const ChangeDetails&) override;
@@ -201,8 +210,11 @@ private:
     int blockSize = 512;
     int bypassRampSamples = 220;             // bypassRampSeconds at the prepared rate
     bool resumePending = false;              // audio thread: LiveMix skipped a silent mic; consumed under the process try-lock
+    std::atomic<bool> deliveryPending { false };   // LiveMix control set a VST3 value; cleared by a block that runs the chain
     Listener* listener = nullptr;
     std::atomic<bool> stateChanged { false };
+    juce::uint32 slotLayoutVersion = 0;  // message thread
+    std::atomic<juce::uint32> parameterInfoVersion { 0 };  // a plugin may announce a new display format from any thread
     std::atomic<bool> faultRaised { false };   // a slot faulted since takeNewFaults()
     std::atomic<bool> stallRaised { false };   // a slot crossed stallBlocks since takeNewStalls()
     std::atomic<bool> overflowRaised { false };   // a slot's backlog outgrew its ring: recoverAfterStalls() has work

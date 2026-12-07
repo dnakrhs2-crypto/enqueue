@@ -764,8 +764,17 @@ void MixEngine::renderBlock (const float* const* inputs, int numInputs, float* c
 
             if (fullyOff && skipChainWhenOff.load (std::memory_order_relaxed))
             {
-                node->chain->markProcessingSkipped();   // bypass changes made while silent must be settled before audio returns
                 node->meter.push (chBuf.getMagnitude (0, 0, n), chBuf.getMagnitude (1, 0, n));   // the mic itself: it is alive
+
+                if (node->chain->isParameterDeliveryPending())
+                {
+                    // a value set from outside (Stream Deck) while the mic sleeps: one silent block hands it to the
+                    // plugins, so a save before the mic returns keeps it. Nobody hears it: the mic stays skipped below.
+                    chBuf.clear (0, n);
+                    node->chain->process (chBuf, n);
+                }
+
+                node->chain->markProcessingSkipped();   // bypass changes made while silent must be settled before audio returns
 
                 for (int f = 0; f < numFx; ++f)   // a send fader moved while off: no ramp from a stale level when the mic returns
                     node->sends[(size_t) f].current = node->sends[(size_t) f].amount.load (std::memory_order_relaxed);
@@ -894,7 +903,14 @@ void MixEngine::renderBlock (const float* const* inputs, int numInputs, float* c
                 node->panRemaining = 0;
             }
             if (fullyOff && skipChainWhenOff.load (std::memory_order_relaxed))
+            {
+                if (node->chain->isParameterDeliveryPending())
+                {
+                    chBuf.clear (0, n);   // as for a mic: one silent block (not this aux's signal) that nobody hears
+                    node->chain->process (chBuf, n);
+                }
                 node->chain->markProcessingSkipped();
+            }
             else
                 node->chain->process (bus, n);
 

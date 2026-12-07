@@ -1,5 +1,4 @@
-import { performance } from "node:perf_hooks";
-import { action, type DialDownEvent, type DialRotateEvent, type DialUpEvent } from "@elgato/streamdeck";
+import { action, type DialRotateEvent } from "@elgato/streamdeck";
 import { ConnectionError, type LiveMixConnection } from "../livemix/connection.js";
 import type { CommandQueue } from "../livemix/command-queue.js";
 import type { ActionSettings } from "../livemix/bindings.js";
@@ -19,24 +18,13 @@ export class FxSendAction extends LiveMixAction {
       return this.queue.rotate(this.target(s, channelId, fxId), c.id, channelId, fxId, ev.payload.ticks, c.settings.stepPercent);
     });
   }
-  override onDialDown(ev: DialDownEvent<ActionSettings>): void {
-    const c = this.contexts.get(ev.action.id), s = this.connection.store.snapshot;
-    if (c?.feedback) c.press = { at: performance.now(), rotated: false, session: s && this.connection.ready ? `${s.instanceId}/${s.sessionId}` : "" };
-  }
-  override onDialUp(ev: DialUpEvent<ActionSettings>): void {
-    const c = this.contexts.get(ev.action.id), press = c?.press;
-    if (!c || !press) return;
-    c.press = undefined;
-    if (press.rotated || performance.now() - press.at > 600 || c.settings.pressMode === "none") return;
-    this.run(c, s => {
-      if (press.session !== `${s.instanceId}/${s.sessionId}`) throw new ConnectionError("STALE_INPUT");
-      const channelId = this.channel(c, s).id, fxId = this.fx(c, s).id;
-      return this.queue.enqueue(this.target(s, channelId, fxId), c.id, current => {
-        const target = sendTarget(current, channelId, fxId);
-        if (!target) throw new ConnectionError("SEND_NOT_FOUND");
-        return { command: "setSend", args: { channelId, fxId, pre: !target.send.pre } };
-      }, true); // A pre/post conflict is shown once; never retry a press as a new toggle.
-    });
+  protected override pressDial(c: ActionContext, s: Snapshot): Promise<void> {
+    const channelId = this.channel(c, s).id, fxId = this.fx(c, s).id;
+    return this.queue.enqueue(this.target(s, channelId, fxId), c.id, current => {
+      const target = sendTarget(current, channelId, fxId);
+      if (!target) throw new ConnectionError("SEND_NOT_FOUND");
+      return { command: "setSend", args: { channelId, fxId, pre: !target.send.pre } };
+    }, true); // A pre/post conflict is shown once; never retry a press as a new toggle.
   }
   private target(s: Snapshot, channelId: string, fxId: string): string { return `send/${s.instanceId}/${s.sessionId}/${channelId}/${fxId}`; }
   protected override draw(c: ActionContext, s: Snapshot): void {

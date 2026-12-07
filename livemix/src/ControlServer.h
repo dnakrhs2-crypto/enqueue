@@ -35,7 +35,7 @@ public:
     using ChangeKind = ControlState::ChangeKind;
 
     ControlServer (MixDocument&, MuteGroups&, std::function<bool()> audioRunning,
-                   ControlDispatcher::PluginGroupWindowsHandler = {});
+                   ControlDispatcher::PluginGroupWindowsHandler = {}, std::function<bool()> sessionApplying = {});
     ~ControlServer();
     void start (Options);
     void setEnabled (bool);

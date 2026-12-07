@@ -5,6 +5,7 @@
   let socket, context, uuid, kind = "mic", settings = {}, channels = [], fx = [], auxes = [], groupIndices = [], counts;
   let request = 0, requestId = "", sequence = -1, session, revision = -1, ready = false, isInMultiAction = false;
   let t = window.LiveMixStrings.en;
+  let parameters;
   const isMute = () => kind.endsWith("mute-group") || kind.endsWith("mute-all");
   const isSendStep = () => kind === "fx-send-step";
   const isGroupAll = () => kind === "plugin-group-all";
@@ -16,6 +17,11 @@
   function option(value, text) { const el = document.createElement("option"); el.value = String(value); el.textContent = text; return el; }
   function choices(id, values) { const el = byId(id); el.replaceChildren(); for (const [value, label] of values) el.append(option(value, label)); }
   function showSettings() {
+    if (parameters) {
+      byId("fallback").checked = settings.nameFallback !== false;
+      byId("short-title").value = settings.shortTitle || "";
+      parameters.render(); return;
+    }
     byId("mode").value = (isWindow() ? ["open", "close"] : isSendStep() ? ["up", "down", "set"] : isMute() ? ["mute", "unmute"] : ["on", "off"]).includes(settings.mode) ? settings.mode : isSendStep() ? "up" : "toggle";
     byId("fallback").checked = settings.nameFallback !== false;
     byId("short-title").value = typeof settings.shortTitle === "string" ? settings.shortTitle : "";
@@ -37,6 +43,11 @@
     select.value = selectedId || "";
   }
   function updateLists() {
+    if (parameters) {
+      const note = kind === "plugin-param-dial" ? t.paramDialNote : isInMultiAction ? t.multiActionNote : "";
+      byId("note").textContent = note; byId("note").hidden = !note;
+      return;
+    }
     updateSelect("channel", channels, allWindows() ? "all" : settings.channelId, settings.channelName, t.choose,
       isWindow() ? { id: "all", name: t.allMicsShort } : undefined);
     if (isWindow()) byId("fallback-row").hidden = allWindows();
@@ -85,7 +96,8 @@
   });
   byId("press").addEventListener("change", () => save({ pressMode: byId("press").value }));
   byId("display").addEventListener("change", () => save({ display: byId("display").value }));
-  byId("fallback").addEventListener("change", () => save({ nameFallback: byId("fallback").checked }));
+  // Stream Deck echoes the PI's own setSettings only to the plugin: the parameter rows re-match their names here.
+  byId("fallback").addEventListener("change", () => { save({ nameFallback: byId("fallback").checked }); parameters?.render(); });
   byId("short-title").addEventListener("input", () => save({ shortTitle: byId("short-title").value }));
   window.connectElgatoStreamDeckSocket = (port, propertyInspectorUUID, registerEvent, infoString, actionString) => {
     const info = JSON.parse(infoString), action = JSON.parse(actionString);
@@ -103,6 +115,14 @@
     choices("step", (isSendStep() ? [1, 5, 10] : [1, 5]).map(value => [value, value + "%"]));
     choices("press", [["pre-post", t.prePost], ["none", t.pressNone]]);
     choices("display", [["connection", t.connection], ["session", t.session], ["audio", t.audio]]);
+    if (kind === "plugin-param" || kind === "plugin-param-dial") {
+      const requestParam = (op, args) => {
+        const id = "param" + ++request;
+        socket.send(JSON.stringify({ event: "sendToPlugin", action: action.action, context: uuid, payload: { op, requestId: id, ...args } }));
+        return id;
+      };
+      parameters = window.pluginParamInspector({ dial: kind === "plugin-param-dial", byId, option, choices, t, settings: () => settings, save, requestParam });
+    }
     isInMultiAction = false;
     byId("status").textContent = t.offlineHelp;
     showSettings(); updateLists();
@@ -117,7 +137,9 @@
       if (message.context !== uuid && message.context !== context) return;
       if (message.event === "didReceiveSettings") { settings = message.payload.settings; showSettings(); updateLists(); return; }
       const p = message.payload;
-      if (message.event !== "sendToPropertyInspector" || !p || p.op !== "options" || p.context !== context || p.requestId !== requestId || !Number.isSafeInteger(p.sequence) || p.sequence <= sequence) return;
+      if (message.event !== "sendToPropertyInspector" || !p || p.context !== context) return;
+      if (p.op !== "options") { parameters?.receive(p); return; }
+      if (p.requestId !== requestId || !Number.isSafeInteger(p.sequence) || p.sequence <= sequence) return;
       const nextSession = p.instanceId + "/" + p.sessionId;
       if (p.connection === "ready" && (!Number.isSafeInteger(p.revision) || (session === nextSession && p.revision < revision))) return;
       sequence = p.sequence; ready = p.connection === "ready"; isInMultiAction = p.isInMultiAction === true;
@@ -128,9 +150,10 @@
       groupIndices = ready && Array.isArray(p.groupIndices) ? p.groupIndices : [];
       counts = ready ? p.muteGroupCounts : undefined;
       byId("status").textContent = p.message;
+      parameters?.options(ready ? p : {});
       updateLists();
     };
-    socket.onclose = () => { ready = false; channels = []; fx = []; auxes = []; groupIndices = []; updateLists(); byId("status").textContent = t.offlineHelp; };
+    socket.onclose = () => { ready = false; channels = []; fx = []; auxes = []; groupIndices = []; parameters?.options({}); updateLists(); byId("status").textContent = t.offlineHelp; };
   };
   window.addEventListener("beforeunload", () => socket?.close());
 })();

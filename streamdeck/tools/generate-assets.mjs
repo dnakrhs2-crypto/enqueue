@@ -4,7 +4,7 @@ import { resolve, dirname } from "node:path";
 import { locales } from "./locales.mjs";
 import { actions, triggers } from "./actions.mjs";
 import { brandPng } from "./brand-png.mjs";
-import { brandSvg, categorySvg, glyph, svgDocument, micSvg, actionSvg, windowSvg, sendSvg, encoderSvg, palette } from "../src/ui/artwork.ts";
+import { brandSvg, categorySvg, glyph, svgDocument, micSvg, actionSvg, windowSvg, sendSvg, paramSvg, encoderSvg, palette } from "../src/ui/artwork.ts";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const plugin = resolve(root, "com.gomtwigim.livemix.sdPlugin");
@@ -52,6 +52,7 @@ function states(id, size) {
       ...Object.fromEntries([true, false].flatMap(all => ["toggle", "open", "close"].flatMap(mode =>
         [1, 2, 3, 4, 5].map(index => [`group-${index}-${all ? "all" : "mic"}-${mode}`, windowSvg(mode, all, index, en, false, size)])))) };
     case "fx-send": return { off: emptySend(id, size), on: svgDocument(size, '<rect width="144" height="144" rx="12" fill="' + palette.background + '"/><g transform="translate(48 8) scale(2)">' + glyph(id, palette.accent) + '</g><text x="72" y="98" text-anchor="middle" font-family="Segoe UI,sans-serif" font-size="25" fill="' + palette.text + '">35%</text>') };
+    case "plugin-param": case "plugin-param-dial": return { off: paramSvg("—", "", { kind: "step", text: "+1%" }, undefined, 0, en, false, size) };
     case "fx-send-step": return { off: emptySend(id, size), on: sendSvg(35, "+5", en, false, false, size),
       increase: sendSvg(35, "+5", en, false, false, size), decrease: sendSvg(35, "−5", en, false, false, size),
       set: sendSvg(50, "=50", en, false, false, size), zero: sendSvg(0, "+5", en, false, false, size),
@@ -73,10 +74,10 @@ for (const scale of [1, 2]) {
         await asset(directory + name + suffix + ".svg", await readFile(resolve(design, "actions/plugin-group/" + name + suffix + ".svg")));
       continue;
     }
-    await asset(directory + "icon" + suffix + ".svg", svgDocument(20 * scale, glyph(a.id), 24) + "\n");
+    await asset(directory + "icon" + suffix + ".svg", svgDocument(20 * scale, glyph(a.glyph ?? a.id), 24) + "\n");
     for (const [name, body] of Object.entries(states(a.id, size))) await asset(directory + name + suffix + ".svg", body + "\n");
     await asset(directory + "disconnected" + suffix + ".svg", micSvg("disconnected", en, false, a.id.startsWith("fx-send"), size) + "\n");
-    if (a.id === "fx-send") await asset(directory + "encoder" + suffix + ".svg", encoderSvg(size) + "\n");
+    if (a.layout) await asset(directory + "encoder" + suffix + ".svg", encoderSvg(size, a.glyph ?? a.id) + "\n");
   }
   for (const lamp of ["disabled", "checking", "version", "missing", "duplicate"]) await asset("status/" + lamp + suffix + ".svg", micSvg(lamp, en, false, false, size) + "\n");
 }
@@ -86,7 +87,7 @@ for (const size of [256, 512]) await write(resolve(design, "plugin-" + size + ".
 for (const [language, strings] of Object.entries(locales)) await write(resolve(plugin, `${language}.json`), JSON.stringify({
   Name: "LiveMix", ...Object.fromEntries(actions.map(a => [`com.gomtwigim.livemix.${a.id}`, {
     Name: strings[a.name], Tooltip: strings[a.tooltip], States: a.states.map(state => ({ Name: strings[state] })),
-    ...(a.id === "fx-send" ? { Encoder: { TriggerDescription: triggers(strings) } } : {})
+    ...(a.layout ? { Encoder: { TriggerDescription: triggers(strings, a.layout) } } : {})
   }])), Localization: strings
 }, null, 2) + "\n");
 const manifest = JSON.parse(await readFile(resolve(plugin, "manifest.json"), "utf8"));
@@ -94,11 +95,11 @@ const pkg = JSON.parse(await readFile(resolve(root, "package.json"), "utf8"));
 manifest.Version = pkg.version + ".0";
 manifest.Description = "Control LiveMix microphones, FX channels, mute groups, mute-all, plugin groups and FX sends on this Windows PC.";
 manifest.Actions = actions.map(a => ({ UUID: `com.gomtwigim.livemix.${a.id}`, Name: locales.en[a.name], Tooltip: locales.en[a.tooltip],
-  Icon: `imgs/actions/${a.dir ?? a.id}/icon`, PropertyInspectorPath: "ui/inspector.html", Controllers: [a.id === "fx-send" ? "Encoder" : "Keypad"],
-  DisableAutomaticStates: true, DisableCaching: true, UserTitleEnabled: false, SupportedInMultiActions: a.id !== "fx-send", SupportedInKeyLogicActions: false,
+  Icon: `imgs/actions/${a.dir ?? a.id}/icon`, PropertyInspectorPath: "ui/inspector.html", Controllers: [a.layout ? "Encoder" : "Keypad"],
+  DisableAutomaticStates: true, DisableCaching: true, UserTitleEnabled: false, SupportedInMultiActions: !a.layout, SupportedInKeyLogicActions: false,
   States: a.states.map((state, i) => ({ Name: locales.en[state], Image: `imgs/actions/${a.dir ?? a.id}/${i ? "on" : "off"}`, TitleAlignment: "bottom", FontSize: 12 })),
-  ...(a.id === "fx-send" ? { Encoder: { layout: "layouts/fx-send.json", Icon: "imgs/actions/fx-send/encoder", TriggerDescription: triggers(locales.en) } } : {}) }));
-await write(resolve(plugin, "manifest.json"), JSON.stringify(manifest, null, 2) + "\n");
+  ...(a.layout ? { Encoder: { layout: `layouts/${a.layout}.json`, Icon: `imgs/actions/${a.id}/encoder`, TriggerDescription: triggers(locales.en, a.layout) } } : {}) }));
+await write(resolve(plugin, "manifest.json"), JSON.stringify(manifest, null, 2));
 await write(resolve(root, "src/ui/strings.ts"), `// Generated by tools/generate-assets.mjs; edit tools/locales.mjs.\nexport const strings = ${JSON.stringify(locales, null, 2)} as const;\n`);
 await write(resolve(plugin, "ui/strings.js"), `// Generated by tools/generate-assets.mjs.\nwindow.LiveMixStrings = ${JSON.stringify(locales, null, 2)};\n`);
 console.log("Generated LiveMix release icons (1x/2x), design sources and ko/en strings.");

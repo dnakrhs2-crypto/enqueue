@@ -25,7 +25,7 @@ public:
     using PluginGroupWindowsHandler = std::function<PluginGroupWindowsResponse (const PluginGroupWindowsRequest&)>;
     /** Optional UI handler; window commands fail with INTERNAL_ERROR when it is absent. */
     ControlDispatcher (MixDocument&, MuteGroups&, ControlState&, juce::Uuid instanceId, std::function<bool()> audioRunning,
-                       PluginGroupWindowsHandler = {});
+                       PluginGroupWindowsHandler = {}, std::function<bool()> sessionApplying = {});
     Result dispatch (const ControlProtocol::Command&);
 
 private:
@@ -35,6 +35,7 @@ private:
     const juce::Uuid instanceId;
     std::function<bool()> audioRunning;
     PluginGroupWindowsHandler pluginGroupWindows;
+    std::function<bool()> sessionApplying;
 };
 
 } // namespace gocue::livemix

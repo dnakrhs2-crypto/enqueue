@@ -99,6 +99,7 @@ public:
     ControlServer::Status getExternalControlStatus() const;
     /** Message-thread external control only; the hotkey path keeps its existing foreground handling. */
     ControlDispatcher::PluginGroupWindowsResponse controlPluginGroupWindows (const ControlDispatcher::PluginGroupWindowsRequest&);
+    bool isApplyingSession() const noexcept { return hotkeysHeld > 0; }
     std::function<void (bool)> onExternalControlEnabled;
     /** The notice bar under the top bar, with a close button - never a modal dialog: a modal alert freezes the whole
         window (no resizing, no mic buttons) until it is dismissed, which is wrong for a live tool. Three lines that

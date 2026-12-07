@@ -9,7 +9,7 @@ export const palette = {
   lampOn: "#35D07F", lampOff: "#3A3F47", brand: "#E5302D", danger: "#FF5A5F",
   warning: "#FFB454", white: "#FFFFFF", auxOn: "#A78BFA"
 } as const;
-export type IconKind = "mic" | "fx" | "aux" | "all-mics" | "mic-mute-group" | "fx-mute-group" | "mic-mute-all" | "fx-mute-all" | "plugin-group" | "plugin-group-all" | "plugin-window" | "plugin-window-all" | "fx-send" | "fx-send-step" | "status";
+export type IconKind = "mic" | "fx" | "aux" | "all-mics" | "mic-mute-group" | "fx-mute-group" | "mic-mute-all" | "fx-mute-all" | "plugin-group" | "plugin-group-all" | "plugin-window" | "plugin-window-all" | "plugin-param" | "fx-send" | "fx-send-step" | "status";
 export type Lamp = "on" | "off" | "muted-on" | "muted-off" | "disconnected" | "disabled" | "checking" | "version" | "missing" | "duplicate";
 export type ActionLamp = "all-on" | "all-off" | "mixed" | "group-muted" | "group-clear" | "mute-every-muted" | "mute-every-clear" | "plugin-on" | "plugin-off" | "plugin-all-on" | "plugin-all-off" | "plugin-all-mixed" | "status-on" | "status-off";
 export type Labels = { [key: string]: string };
@@ -54,6 +54,8 @@ export function glyph(kind: IconKind, color: string = palette.white, index = 1):
     case "plugin-window": body = '<rect x="2.5" y="3" width="19" height="18" rx="3"/><path d="M2.5 7.5h19"/>' + windowDigit(index, 12, 14.3, 0.8); break;
     case "plugin-window-all": body = '<path d="M6 2.5h12.5a3 3 0 0 1 3 3v12"/><rect x="2.5" y="5.5" width="16" height="16" rx="3"/><path d="M2.5 9.5h16"/>' + windowDigit(index, 10.5, 15.6, 0.75); break;
     case "fx-send": body = '<path d="M5 16a8 8 0 1 1 14 0M12 12l4-5M9 21h6"/><circle cx="12" cy="12" r="1"/>'; break;
+    // The plugin chip of plugin-group holding a turned knob: one parameter of one plugin (gom 2026-12-07: candidate 1).
+    case "plugin-param": body = '<rect x="5" y="4" width="14" height="16" rx="3"/><path d="M2 8h3M2 16h3M19 8h3M19 16h3M9 1v3M15 1v3M9 20v3M15 20v3"/><circle cx="12" cy="12" r="3.8"/><path d="M12 12l2.7-2.7"/>'; break;
     case "fx-send-step": body = '<path d="M3 7h7M6.5 3.5v7M15 7h6M4 15h16v6H4zM8 16v4M12 16v4"/>'; break;
     case "status": body = '<circle cx="12" cy="12" r="9"/><path d="M12 3v8M6 10a6 6 0 1 0 12 0"/>'; break;
   }
@@ -144,8 +146,89 @@ export function sendSvg(percent: number, badge: string, labels: Labels, muted = 
     + rect(18, 91, 108, 7, 3.5, palette.lampOff) + rect(18, 91, percent * 1.08, 7, 3.5, color);
   return key(body + pause(stopped, labels), size);
 }
-export function encoderSvg(size = 144): string {
-  return svgDocument(size, placed(glyph("fx-send"), 24, 24, 96));
+/** Width of a string in em for Segoe UI Semibold, estimated on the wide side (neither Node nor the host measures fonts). */
+export function textEm(s: string): number {
+  let w = 0;
+  for (const ch of s) {
+    const o = ch.codePointAt(0)!;
+    if ((o >= 0x1100 && o <= 0x11FF) || (o >= 0x3000 && o <= 0x9FFF) || (o >= 0xAC00 && o <= 0xD7AF) || (o >= 0xF900 && o <= 0xFAFF) || (o >= 0xFF00 && o <= 0xFFEF)) w += 1;
+    else if ("il.,:;'|!Ijft".includes(ch)) w += 0.3;
+    else if (ch === " ") w += 0.27;
+    else if ("mwMW%@".includes(ch)) w += 0.86;
+    else if (ch === "-") w += 0.38;
+    else if (/[A-Z0-9#+−=]/.test(ch)) w += 0.6;
+    else w += 0.55;
+  }
+  return w;
+}
+/** A bare number a plugin sent unformatted (FabFilter in G-ProQ4: "0.0000000", "27.0062809") with two decimals at most; any other text as it is. */
+export function tidyNumber(text: string): string {
+  return /^[+\-]?\d+\.\d{4,}$/.test(text) ? String(Number(Number(text).toFixed(2))) : text;
+}
+/** A plugin value as number and unit: the unit is the plugin's label, or the trailing unit of a numeric text ("20 ms", "-3.5dB").
+ *  Some plugins prefix their label with a colon (FabFilter: ":ms"); the key shows the unit alone. */
+export function splitUnit(text: string, label: string): [string, string] {
+  let value = text.trim(), unit = label.trim().replace(/^:\s*/, "");
+  if (unit && value.length > unit.length && value.endsWith(unit)) value = value.slice(0, -unit.length).trimEnd();
+  else if (!unit) {
+    const m = /^([+\-−]?\d[\d.,]*)\s*([A-Za-zµ°%]+)$/.exec(value);
+    if (m) { value = m[1]!; unit = m[2]!; }
+  }
+  value = tidyNumber(value);
+  if (/^-\d/.test(value)) value = "−" + value.slice(1);
+  return [value, unit];
+}
+/** The value: a big number and a small dimmed unit. With a unit the number is end-anchored and the unit start-anchored
+ *  at one point, so a wrong width estimate shifts the pair but never overlaps it. Too long at the smallest size: cut with "…". */
+function valueText(raw: string, label: string, cx: number, y: number, width: number, max: number, min = 15): string {
+  let [value, unit] = splitUnit(raw, label);
+  if (!value) { value = "—"; unit = ""; }
+  const gap = 3, unitSize = (s: number): number => Math.max(11, Math.round(s / 2));
+  const fits = (v: string, s: number): boolean => textEm(v) * s + (unit ? gap + textEm(unit) * unitSize(s) : 0) <= width;
+  let size = max;
+  while (size > min && !fits(value, size)) size--;
+  for (let kept = Array.from(value); kept.length > 1 && !fits(value, size);) { kept = kept.slice(0, -1); value = kept.join("") + "…"; }
+  if (!unit) return text(value, y, size, palette.text, cx);
+  const us = unitSize(size), valueWidth = textEm(value) * size, x = cx - (valueWidth + gap + textEm(unit) * us) / 2 + valueWidth;
+  return '<text x="' + x.toFixed(1) + '" y="' + y + '" font-size="' + size + '" fill="' + palette.text + '" text-anchor="end">' + xml(value) + '</text>'
+    + '<text x="' + (x + gap).toFixed(1) + '" y="' + y + '" font-size="' + us + '" fill="' + palette.dimText + '" text-anchor="start">' + xml(unit) + '</text>';
+}
+/** Where the value sits: a filled bar (continuous), the lit one of 2-12 cells (choices), or a lit marker (more choices). */
+function paramBar(fraction: number | undefined, steps: number, x: number, y: number, w: number, h: number): string {
+  const track = rect(x, y, w, h, h / 2, palette.lampOff);
+  if (fraction === undefined || !Number.isFinite(fraction)) return track;
+  const f = Math.max(0, Math.min(1, fraction)), round = (n: number): number => Math.round(n * 100) / 100;
+  if (steps >= 2 && steps <= 12) {
+    const gap = 3, cell = (w - gap * (steps - 1)) / steps, current = Math.round(f * (steps - 1));
+    return Array.from({ length: steps }, (_, i) => rect(round(x + i * (cell + gap)), y, round(cell), h, h / 2, i === current ? palette.accent : palette.lampOff)).join("");
+  }
+  if (steps > 12) return track + rect(round(x + f * (w - 12)), y, 12, h, h / 2, palette.accent);
+  return track + (f > 0 ? rect(x, y, round(Math.max(h, f * w)), h, h / 2, palette.accent) : "");
+}
+/** What a press does, shown in the badge: set a target (lit while the value is there), step up or down, or go to the next choice. */
+export type ParamBadge = { kind: "set"; target: string; value: number; active: boolean } | { kind: "step"; text: string } | { kind: "next" };
+/** '=' and the target as the plugin writes it, short; the target in percent when the plugin gave no text. */
+export function setBadgeLabel(target: string, value: number): string {
+  const [number, unit] = splitUnit(target, "");
+  const shown = "=" + (number ? number + (unit && Array.from(number + unit).length <= 5 ? unit : "") : Math.round(Math.max(0, Math.min(1, value)) * 100) + "%");
+  const chars = Array.from(shown);
+  return chars.length <= 6 ? shown : chars.slice(0, 5).join("") + "…";
+}
+/** Plugin parameter key (1.8.0 / LiveMix 0.26.0), laid out as the FX send step key (gom 2026-12-07: candidate 1):
+ *  the glyph, the press badge, the plugin's value with its unit, and where the value sits. */
+export function paramSvg(value: string, label: string, badge: ParamBadge, fraction: number | undefined, steps: number, labels: Labels, stopped = false, size = 144): string {
+  const setLabel = badge.kind === "set" ? setBadgeLabel(badge.target, badge.value) : "";
+  const width = setLabel && textEm(setLabel) * 15 > 43 ? Math.min(80, Math.ceil(textEm(setLabel) * 14 + 10)) : 49, cx = 129 - width / 2;
+  let body = placed(glyph("plugin-param", palette.accent), 15, 9, 28)
+    + rect(129 - width, 12, width, 25, 6, badge.kind === "set" && badge.active ? palette.accent : palette.card2);
+  if (badge.kind === "set") body += text(setLabel, 30, textEm(setLabel) * 15 <= width - 6 ? 15 : 13, palette.white, cx);
+  else if (badge.kind === "step") body += text(badge.text, 30, 16, palette.white, cx);
+  else body += '<path d="M' + (cx - 4.2).toFixed(1) + ' 19.8l7.4 4.7-7.4 4.7z" fill="' + palette.white + '"/><path d="M' + (cx + 5.1).toFixed(1) + ' 19.8v9.3" stroke="' + palette.white + '" stroke-width="2.4" stroke-linecap="round"/>';
+  body += valueText(value, label, 72, 79, 116, 34) + paramBar(fraction, steps, 18, 91, 108, 7);
+  return key(body + pause(stopped, labels), size);
+}
+export function encoderSvg(size = 144, kind: IconKind = "fx-send"): string {
+  return svgDocument(size, placed(glyph(kind), 24, 24, 96));
 }
 
 // Geometric ON lettering makes the brand independent of fonts, in SVG and PNG.

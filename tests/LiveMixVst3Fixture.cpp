@@ -4,11 +4,14 @@
 #include <pluginterfaces/vst/ivstcomponent.h>
 #include <pluginterfaces/vst/ivstaudioprocessor.h>
 #include <pluginterfaces/vst/ivsteditcontroller.h>
+#include <pluginterfaces/vst/ivstparameterchanges.h>
 #include <pluginterfaces/vst/vstspeaker.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstring>
+#include <string>
 #include <windows.h>
 #include <intrin.h>
 
@@ -17,7 +20,7 @@ namespace
 using namespace Steinberg;
 using namespace Steinberg::Vst;
 
-// 0 = changing shell, 1 = crash, 2 = hang, 3 = empty shell.
+// 0 = changing shell, 1 = crash, 2 = hang, 3 = empty shell, 4 = automation parameters.
 constexpr TUID effects[] = {
     INLINE_UID (0x4C4D5300 + LM_FIXTURE_KIND, 0x12345678, 0xA0123456, 0x00000001),
     INLINE_UID (0x4C4D5300 + LM_FIXTURE_KIND, 0x12345678, 0xA0123456, 0x00000002),
@@ -31,6 +34,22 @@ constexpr TUID controllers[] = {
 };
 constexpr const char* names[] = { "Alpha", "Beta", "Gamma", "Delta" };
 constexpr const char* controllerNames[] = { "AlphaCtrl", "BetaCtrl", "GammaCtrl" };
+
+#if LM_FIXTURE_KIND == 4
+struct Param { ParamID id; const char* name; int32 flags, steps; };
+constexpr Param params[] {
+    { 17, "Drive", ParameterInfo::kCanAutomate, 0 },
+    { 1, "Hidden", ParameterInfo::kIsHidden | ParameterInfo::kIsReadOnly, 0 },
+    { 2, "Meter", ParameterInfo::kIsReadOnly, 0 },
+    { 3, "MIDI CC 0|1", 0, 0 },
+    { 4, "Bypass", ParameterInfo::kCanAutomate | ParameterInfo::kIsBypass, 1 },
+    { 9, "Mode", ParameterInfo::kCanAutomate, 3 },
+    { 88, "Long", ParameterInfo::kCanAutomate, 0 },
+    { 31, "Twin", ParameterInfo::kCanAutomate, 0 },
+    { 32, "Twin", ParameterInfo::kCanAutomate, 0 },
+    { 5, "Manual only", 0, 0 }
+};
+#endif
 
 bool same (const char* a, const char* b) { return std::memcmp (a, b, sizeof (TUID)) == 0; }
 
@@ -96,11 +115,13 @@ public:
     tresult PLUGIN_API setState (IBStream* stream) override
     {
         int32 read = 0;
-        return stream != nullptr && stream->read (&value, sizeof (value), &read) == kResultOk && read == sizeof (value)
-                   ? kResultOk : kResultFalse;
+        if (stream == nullptr || stream->read (values.data(), sizeof (values), &read) != kResultOk || read != sizeof (values))
+            return kResultFalse;
+        renderGain = (float) values[0];
+        return kResultOk;
     }
     tresult PLUGIN_API getState (IBStream* stream) override
-    { return stream != nullptr ? stream->write (&value, sizeof (value), nullptr) : kInvalidArgument; }
+    { return stream != nullptr ? stream->write (values.data(), sizeof (values), nullptr) : kInvalidArgument; }
     tresult PLUGIN_API setComponentState (IBStream* stream) override { return setState (stream); }
     tresult PLUGIN_API setBusArrangements (SpeakerArrangement* inputs, int32 ni, SpeakerArrangement* outputs, int32 no) override
     { return ni == 1 && no == 1 && inputs[0] == SpeakerArr::kStereo && outputs[0] == SpeakerArr::kStereo ? kResultOk : kResultFalse; }
@@ -116,6 +137,18 @@ public:
     tresult PLUGIN_API process (ProcessData& data) override
     {
         if (data.symbolicSampleSize != kSample32) return kResultFalse;
+       #if LM_FIXTURE_KIND == 4
+        // The controller's setParamNormalized alone must never change the samples.
+        if (auto* changes = data.inputParameterChanges)
+            for (int32 i = 0; i < changes->getParameterCount(); ++i)
+                if (auto* queue = changes->getParameterData (i); queue && queue->getParameterId() == params[0].id)
+                {
+                    int32 offset = 0;
+                    ParamValue gain = 0;
+                    if (queue->getPointCount() && queue->getPoint (queue->getPointCount() - 1, offset, gain) == kResultOk)
+                        renderGain = (float) gain;
+                }
+       #endif
         if (data.numInputs > 0 && data.numOutputs > 0)
         {
             auto& in = data.inputs[0];
@@ -123,7 +156,12 @@ public:
             for (int32 c = 0; c < out.numChannels; ++c)
             {
                 if (c < in.numChannels)
+                   #if LM_FIXTURE_KIND == 4
+                    for (int32 s = 0; s < data.numSamples; ++s)
+                        out.channelBuffers32[c][s] = in.channelBuffers32[c][s] * renderGain;
+                   #else
                     std::memmove (out.channelBuffers32[c], in.channelBuffers32[c], (size_t) data.numSamples * sizeof (float));
+                   #endif
                 else
                     std::fill_n (out.channelBuffers32[c], data.numSamples, 0.0f);
             }
@@ -132,30 +170,58 @@ public:
         return kResultOk;
     }
     uint32 PLUGIN_API getTailSamples() override { return 0; }
-    int32 PLUGIN_API getParameterCount() override { return 1; }
+    int32 PLUGIN_API getParameterCount() override { return (int32) values.size(); }
     tresult PLUGIN_API getParameterInfo (int32 param, ParameterInfo& info) override
     {
-        if (param != 0) return kInvalidArgument;
+        if (param < 0 || param >= getParameterCount()) return kInvalidArgument;
         info = {};
+       #if LM_FIXTURE_KIND == 4
+        const auto& p = params[param];
+        info.id = p.id;
+        info.flags = p.flags;
+        info.stepCount = p.steps;
+        info.defaultNormalizedValue = param == 0 ? 0.5 : 0.0;
+        copyText (info.title, p.name);
+        if (p.id == 88)
+        {
+            std::fill_n (info.title, 90, u'\ud55c');
+            std::fill_n (info.units, 30, u'\ub2e8');
+        }
+        else if (p.id == 17) copyText (info.units, "%");
+       #else
         info.id = 0;
         info.defaultNormalizedValue = 0.5;
         info.flags = ParameterInfo::kCanAutomate;
         copyText (info.title, names[index]);
         copyText (info.shortTitle, names[index]);
+       #endif
         return kResultOk;
     }
-    tresult PLUGIN_API getParamStringByValue (ParamID, ParamValue v, String128 string) override
+    tresult PLUGIN_API getParamStringByValue (ParamID id, ParamValue v, String128 string) override
     {
+       #if LM_FIXTURE_KIND == 4
+        if (id == 88)
+        {
+            std::fill_n (string, 75, u'\uae00');
+            string[75] = 0;
+            return kResultOk;
+        }
+        if (id == 9) { string[0] = (TChar) (u'A' + (int) (v * 3 + 0.5)); string[1] = 0; return kResultOk; }
+        const auto percent = std::to_string ((int) (100 * v + 0.5)) + "%";
+        std::copy (percent.begin(), percent.end(), string);
+        string[percent.size()] = 0;
+       #else
         string[0] = v >= 0.5 ? u'1' : u'0';
         string[1] = 0;
+       #endif
         return kResultOk;
     }
     tresult PLUGIN_API getParamValueByString (ParamID, TChar* text, ParamValue& v) override
     { v = text != nullptr && text[0] == u'1' ? 1.0 : 0.0; return kResultOk; }
     ParamValue PLUGIN_API normalizedParamToPlain (ParamID, ParamValue v) override { return v; }
     ParamValue PLUGIN_API plainParamToNormalized (ParamID, ParamValue v) override { return v; }
-    ParamValue PLUGIN_API getParamNormalized (ParamID) override { return value; }
-    tresult PLUGIN_API setParamNormalized (ParamID, ParamValue v) override { value = v; return kResultOk; }
+    ParamValue PLUGIN_API getParamNormalized (ParamID id) override { return values[indexFor (id)]; }
+    tresult PLUGIN_API setParamNormalized (ParamID id, ParamValue v) override { values[indexFor (id)] = v; return kResultOk; }
     tresult PLUGIN_API setComponentHandler (IComponentHandler*) override { return kResultOk; }
     IPlugView* PLUGIN_API createView (FIDString) override { return nullptr; }
 
@@ -163,7 +229,19 @@ private:
     std::atomic<uint32> refs { 1 };
     int index;
     bool controllerOnly;
-    ParamValue value = 0.5;
+    static size_t indexFor (ParamID id)
+    {
+       #if LM_FIXTURE_KIND == 4
+        for (size_t i = 0; i < std::size (params); ++i) if (params[i].id == id) return i;
+       #endif
+        return 0;
+    }
+   #if LM_FIXTURE_KIND == 4
+    std::array<ParamValue, std::size (params)> values { 0.5 };
+   #else
+    std::array<ParamValue, 1> values { 0.5 };
+   #endif
+    float renderGain = 0.5f;
 };
 
 class Factory final : public IPluginFactory3
