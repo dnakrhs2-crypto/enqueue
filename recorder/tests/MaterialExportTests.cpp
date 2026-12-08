@@ -275,6 +275,27 @@ int runMaterialExportTests()
         require(!job.outputDirectory.exists() && !job.partialDirectory.exists() && f.hashes() == hashes, "Cancelled multi-file job cleans only own partials");
         require(gate.current() == ExportActivity::State::idle, "Material lease released on cancellation");
     });
+    s.test("Camera writes split only when the downstream I/O adapter requests it", []
+    {
+        struct Adapter final : FileIoFaultAdapter
+        {
+            bool split = false;
+            bool splitWritesForTesting() const noexcept override { return split; }
+            juce::Result beforeIo(FileIoOperation, const juce::File&, std::uint64_t, std::size_t) override { return juce::Result::ok(); }
+        } whole, split;
+        split.split = true;
+        recorder_audio_fixture::Fixture f; ExportActivity gate; ExportControl control(gate);
+        for (auto* next : std::array<FileIoFaultAdapter*, 3>{nullptr, &whole, &split})
+        {
+            ExportJob job(f.project, f.root, {}, SampleRange{0, 1600});
+            MaterialExporter::run(job, {}, control, next, [&](const ExportJob& child, const FinalExportSelection& selection,
+                                                              ExportControl& childControl, FileIoFaultAdapter* relay)
+            {
+                require(relay && relay->splitWritesForTesting() == (next && next->splitWritesForTesting()), "Camera relay write size policy");
+                return cpuCamera(child, selection, childControl, relay);
+            });
+        }
+    });
     s.test("Parent cancellation reaches child preparation checkpoints without progress or file callbacks", []
     {
         recorder_audio_fixture::Fixture f; ExportActivity gate; ExportControl control(gate);

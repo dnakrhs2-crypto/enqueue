@@ -80,8 +80,8 @@ public:
     juce::var manifest(const juce::Array<juce::var>& files) const;
 };
 
-// Whole-job commit: all verified *.partial files -> durable manifest -> rename
-// inside owned *.partial directory -> atomic directory publish, without replace.
+// Whole-job commit: stage verified files and durable manifest inside the owned
+// *.partial directory, then publish the directory atomically, without replace.
 // Cancellation before commit removes only this owned partial directory. Once
 // commit starts, cancellation is deferred until the publication is complete.
 class ExportPublication
@@ -91,7 +91,8 @@ public:
     ~ExportPublication();
     ExportPublication(const ExportPublication&) = delete;
     juce::File file(const juce::String& finalName) const;
-    void commit(const juce::Array<juce::var>& verifiedFiles, ExportControl&, FileIoFaultAdapter* = nullptr);
+    void commit(const juce::Array<juce::var>& verifiedFiles, ExportControl&, FileIoFaultAdapter* = nullptr,
+                const std::function<void()>& onMediaStaged = {});
 private:
     const ExportJob& job;
     bool owns = false, published = false;

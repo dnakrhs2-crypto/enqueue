@@ -41,6 +41,7 @@ struct RelayIo final : FileIoFaultAdapter
     ExportControl& parent;
     FileIoFaultAdapter* next;
     RelayIo(ExportControl& c, FileIoFaultAdapter* f) : parent(c), next(f) {}
+    bool splitWritesForTesting() const noexcept override { return next && next->splitWritesForTesting(); }
     juce::Result beforeIo(FileIoOperation op, const juce::File& path, std::uint64_t offset, std::size_t bytes) override
     {
         // A child is permitted to finish its own atomic commit, but cancellation
@@ -158,10 +159,15 @@ juce::var MaterialExporter::run(const ExportJob& j, const MaterialExportOptions&
     juce::Array<juce::var> files;
     const auto began = std::chrono::steady_clock::now();
     const auto elapsed = [&] { return std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count(); };
+    // r10 plain: the camera (with its reference AAC and full decode) took ~5.2 s, each 48 kHz WAV ~44 ms.
+    const double cameraWork = .27 + j.range.frameCount / 710.0, wavWork = .001 + j.range.sampleCount / 65000000.0;
+    const auto work = [&](const MaterialOutput& item) { return item.camera ? cameraWork : wavWork; };
+    double completedWork = 0, totalWork = .003; // outer durable publication
+    for (const auto& item : list) totalWork += work(item);
     const auto progress = [&](const juce::String& stage, std::size_t index, double fraction)
     {
         control.checkpoint();
-        const auto done = (double(index) + fraction) / double(list.size()) * .98;
+        const auto done = (completedWork + fraction * work(list[index])) / totalWork;
         const auto seconds = elapsed();
         if (control.onProgress) control.onProgress({stage, done, seconds,
             done > 0 ? std::optional<double>(seconds * (1 - done) / done) : std::nullopt});
@@ -224,6 +230,7 @@ juce::var MaterialExporter::run(const ExportJob& j, const MaterialExportOptions&
         jsonSet(row, "name", item.name); jsonSet(row, "outputOrigin", 0);
         jsonSet(row, "commonFrameCount", j.range.frameCount); jsonSet(row, "commonPcmSampleCount", j.range.sampleCount);
         jsonSet(row, "commonPcmFs", j.snapshot.Fs); files.add(row); progress(item.name + "/verified", i, 1);
+        completedWork += work(item);
     }
     control.checkpoint(); publication.commit(files, control, faults);
     auto result = j.manifest(files); const auto seconds = elapsed();

@@ -143,7 +143,8 @@ juce::File ExportPublication::file(const juce::String& name) const
         && name != "export-manifest.json", "내보낼 파일 이름이 올바르지 않습니다.");
     return job.partialDirectory.getChildFile(name);
 }
-void ExportPublication::commit(const juce::Array<juce::var>& files, ExportControl& control, FileIoFaultAdapter* faults)
+void ExportPublication::commit(const juce::Array<juce::var>& files, ExportControl& control, FileIoFaultAdapter* faults,
+                               const std::function<void()>& onMediaStaged)
 {
     exportRequire(owns && !published && !files.isEmpty(), "결과물이 없거나 이미 완료된 내보내기는 저장할 수 없습니다."); control.checkpoint();
     std::set<juce::String> names;
@@ -155,11 +156,12 @@ void ExportPublication::commit(const juce::Array<juce::var>& files, ExportContro
     }
     const auto manifest = job.partialDirectory.getChildFile("export-manifest.json");
     DurableFile output(faults); exportCheck(output.open(manifest.getSiblingFile("export-manifest.json.partial"), DurableFile::OpenMode::createNew));
+    for (const auto& f : files) { const auto target = file(f["name"].toString()); exportRename(target.getSiblingFile(target.getFileName() + ".partial"), target); }
+    if (onMediaStaged) onMediaStaged();
     // The String must outlive the write: a CharPointer taken from the temporary JSON string dangled here and the
     // manifest write read freed memory (found by AddressSanitizer; it surfaced as an occasional access violation).
     const auto json = juce::JSON::toString(job.manifest(files), false);
     exportCheck(output.write(json.toRawUTF8(), json.getNumBytesAsUTF8())); exportCheck(output.flushData()); exportCheck(output.close());
-    for (const auto& f : files) { const auto target = file(f["name"].toString()); exportRename(target.getSiblingFile(target.getFileName() + ".partial"), target); }
     exportRename(manifest.getSiblingFile("export-manifest.json.partial"), manifest);
     exportRename(job.partialDirectory, job.outputDirectory); published = true;
 }

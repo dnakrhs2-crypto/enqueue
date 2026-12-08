@@ -21,6 +21,7 @@ extern "C"
 #include <set>
 #include <cstring>
 #include <chrono>
+#include <mutex>
 
 namespace gocue::recorder
 {
@@ -633,13 +634,69 @@ juce::var combinedProbe(const Args& args)
     jsonSet(report, "unverified", "1h/3h I/O, physical disk-full/power loss, visual quality, ASIO/GUI source-preview and Premiere/Resolve MP4/WAV/RF64/AAC import are separate manual gates. Default development run is at most 60 seconds per source, not a long-duration certification.");
     return report;
 }
+// Product-path timing with no oracle: the app's own export runner on a copied
+// checkpoint, optionally with ripple cuts that do not land on a 1-second GOP edge.
+juce::var plainProbe(const Args& args)
+{
+    const auto root = probe::prepareOutputRoot(path(required(args, "--out-dir")));
+    auto source = checkpointSource(path(required(args, "--project")), root.getChildFile("fixture"));
+    auto& p = source.project;
+    const auto cutsText = option(args, "--cuts", "0");
+    exportRequire(cutsText.containsOnly("0123456789") && cutsText.getIntValue() <= 50, "plain: --cuts must be 0..50");
+    const int cuts = cutsText.getIntValue();
+    for (int i = cuts; i >= 1; --i) // from the end, so the earlier positions keep their meaning
+    {
+        const auto at = p.activeTimelineEnd() * i / (cuts + 1) + Sample(p.Fs) * 37 / 100;
+        auto edited = ClipEdits::rippleDeleteAll(p, {at, Sample(p.Fs) / 4}); exportCheck(edited.status); p = std::move(edited.project); ++p.editRevision;
+    }
+    exportCheck(p.validate());
+    if (cuts) exportCheck(RecorderSerializer::writeCheckpoint(source.directory.getChildFile("project.recorder"), p));
+    const auto mode = required(args, "--mode"); exportRequire(mode == "final" || mode == "materials", "plain: use --mode final or materials");
+    ExportController::Request request; request.mode = mode == "final" ? ExportController::Mode::finalVideo : ExportController::Mode::materials;
+    request.destination = root.getChildFile("plain-" + mode); request.materials.includeImports = true;
+    if (args.count("--seconds")) request.range = SampleRange{0, (std::min)(p.activeTimelineEnd(), Sample(args.at("--seconds").getIntValue()) * p.Fs)};
+    ExportJob plan(p, source.directory, request.destination, request.range);
+    const auto camera = option(args, "--video", "cam1"); exportRequire(camera == "cam1" || camera == "cam2", "Video must be cam1 or cam2");
+    if (request.mode == ExportController::Mode::finalVideo)
+        request.finalSource = {camera == "cam1" ? TrackKind::cam1 : TrackKind::cam2, FinalVideoExporter::audioSource(plan, option(args, "--audio", "mix"))};
+    std::mutex stageLock; juce::Array<juce::var> stages; juce::String lastStage;
+    const auto started = std::chrono::steady_clock::now();
+    ExportController controller([&](const ExportJob& j, const ExportController::Request& r, ExportControl& control, FileIoFaultAdapter* fault)
+    {
+        auto forward = control.onProgress;
+        control.onProgress = [&, forward](const ExportProgress& progress)
+        {
+            {
+                std::lock_guard<std::mutex> guard(stageLock);
+                if (progress.stage != lastStage)
+                {
+                    lastStage = progress.stage; auto row = jsonObject(); jsonSet(row, "stage", progress.stage);
+                    jsonSet(row, "atSeconds", std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count()); stages.add(row);
+                }
+            }
+            if (forward) forward(progress);
+        };
+        return r.mode == ExportController::Mode::materials ? MaterialExporter::run(j, r.materials, control, fault)
+            : FinalVideoExporter::run(j, r.finalSource, control, {}, fault);
+    });
+    exportCheck(controller.start(p, source.directory, request)); controller.wait(); const auto result = controller.status();
+    const auto elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+    exportRequire(result.state == ExportController::State::completed, result.error.toRawUTF8());
+    const auto cameras = request.mode == ExportController::Mode::materials ? double(MaterialExporter::cameras(p).size()) : 1.0;
+    auto report = jsonObject(); jsonSet(report, "mode", mode); jsonSet(report, "cuts", cuts);
+    jsonSet(report, "frameCount", plan.range.frameCount); jsonSet(report, "elapsedSeconds", elapsed);
+    jsonSet(report, "videoFramesPerSecond", cameras * double(plan.range.frameCount) / elapsed);
+    jsonSet(report, "stages", stages); jsonSet(report, "manifest", result.manifest);
+    jsonSet(report, "outputDirectory", result.outputDirectory.getFullPathName());
+    return report;
+}
 }
 int runExportProbe(int argc,wchar_t** argv)
 {
     Args args;auto report=jsonObject();
     try
     {
-        const std::set<juce::String> allowed{"--fixture","--mode","--out-dir","--report","--video","--audio","--audio-cases","--source-mp4","--project","--seconds","--evidence-dir","--reference-audio"};
+        const std::set<juce::String> allowed{"--fixture","--mode","--out-dir","--report","--video","--audio","--audio-cases","--source-mp4","--project","--seconds","--evidence-dir","--reference-audio","--cuts"};
         const std::set<juce::String> flags{"--benchmark", "--fault-cases"};
         for(int i=2;i<argc;++i)
         { const juce::String key(argv[i]); exportRequire(!args.count(key), "Duplicate export option");
@@ -650,6 +707,7 @@ int runExportProbe(int argc,wchar_t** argv)
         if(mode=="audio-materials"&&fixture=="audio-cuts-gaps-rf64")report=audioProbe(args);
         else if(mode=="final"&&fixture=="edited-one-camera")report=finalProbe(args);
         else if(fixture=="long-form" || fixture=="two-camera-independent-audio") report=combinedProbe(args);
+        else if(fixture=="plain") report=plainProbe(args);
         else throw std::runtime_error("Unsupported export fixture/mode");
         jsonSet(report,"result","PASS");CaptureTelemetry::writeJson(path(required(args,"--report")),report);std::cout<<"PASS: "<<required(args,"--report")<<'\n';return 0;
     }

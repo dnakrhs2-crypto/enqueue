@@ -17,6 +17,7 @@ struct ExportVideoMapping
 };
 struct ExportVerificationObserver
 {
+    // H.264 observers receive CPU NV12. With no video observer verification keeps frames on the GPU.
     std::function<void(Sample outputFrame, const AVFrame&)> video;
     // Decoded valid presentation PCM at 48k, excluding priming/padding.
     std::function<void(Sample first, unsigned count, const float*, const float*)> audio;
@@ -54,6 +55,7 @@ public:
     // expectedVideoCodec is a CPU-test seam only; run() always requires H.264.
     static juce::var verify(const juce::File&, Sample frames, Sample projectSamples,
                             std::uint32_t Fs, FrameRate, ExportControl&,
-                            const ExportVerificationObserver& = {}, AVCodecID expectedVideoCodec = AV_CODEC_ID_H264);
+                            const ExportVerificationObserver& = {}, AVCodecID expectedVideoCodec = AV_CODEC_ID_H264,
+                            const std::function<void(Sample framesDecoded)>& videoProgress = {});
 };
 }

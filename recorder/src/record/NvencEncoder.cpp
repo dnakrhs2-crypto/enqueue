@@ -106,27 +106,29 @@ void NvencEncoder::receive(const PacketSink& sink, bool flushing)
             return;
         }
         ffCheckLocalized(result, "NVENC 패킷을 받을 수 없습니다.");
-        if (pending.empty() || packet->pts != pending.front() || packet->dts != packet->pts || packet->pts <= lastOutput)
+        if (pending.empty() || packet->pts != pending.front().pts || packet->dts != packet->pts || packet->pts <= lastOutput)
             throw std::runtime_error("NVENC 입출력 재생 시각이나 B프레임 없는 디코딩 시각이 맞지 않습니다.");
+        if (pending.front().requestedIdr && !(packet->flags & AV_PKT_FLAG_KEY))
+            throw std::runtime_error(packet->pts % profile.fps == 0 ? "1초 간격 IDR 요청에서 키 패킷이 생성되지 않았습니다."
+                                                                     : "내보내기 IDR 요청에서 키 패킷이 생성되지 않았습니다.");
         pending.pop_front(); lastOutput = packet->pts;
         if (packet->duration <= 0) packet->duration = 1;
-        if (packet->pts % profile.fps == 0 && !(packet->flags & AV_PKT_FLAG_KEY))
-            throw std::runtime_error("1초 간격 IDR 요청에서 키 패킷이 생성되지 않았습니다.");
         ++packets; if (packet->flags & AV_PKT_FLAG_KEY) ++keyframes;
         sink(*packet); av_packet_unref(packet.get());
     }
 }
-void NvencEncoder::submit(const AVFrame& frame, std::int64_t pts, const PacketSink& sink)
+void NvencEncoder::submit(const AVFrame& frame, std::int64_t pts, const PacketSink& sink, bool forceIdr)
 {
     if (!opened || drained || pts <= lastInput || frame.format != AV_PIX_FMT_NV12 || frame.width != 1920 || frame.height != 1080)
         throw std::invalid_argument("NVENC 입력 상태·재생 시각·NV12 크기가 올바르지 않습니다.");
     const auto began = qpcNow();
     av_frame_unref(view.get()); ffCheckLocalized(av_frame_ref(view.get(), &frame), "인코딩 화면 버퍼를 참조할 수 없습니다.");
-    view->pts = pts; view->duration = 1; view->pict_type = pts % profile.fps == 0 ? AV_PICTURE_TYPE_I : AV_PICTURE_TYPE_NONE;
+    const bool requestIdr = forceIdr || pts % profile.fps == 0;
+    view->pts = pts; view->duration = 1; view->pict_type = requestIdr ? AV_PICTURE_TYPE_I : AV_PICTURE_TYPE_NONE;
     auto result = avcodec_send_frame(codec.get(), view.get());
     if (result == AVERROR(EAGAIN)) { receive(sink, false); result = avcodec_send_frame(codec.get(), view.get()); }
     ffCheckLocalized(result, "CPU의 NV12 영상을 NVENC로 전달할 수 없습니다.");
-    av_frame_unref(view.get()); pending.push_back(pts);
+    av_frame_unref(view.get()); pending.push_back({pts, requestIdr});
     pendingMax = std::max<std::uint64_t>(pendingMax, pending.size());
     if (pending.size() > NvencProfile::hardwareSurfaces) throw std::runtime_error("NVENC 대기 화면 버퍼 수가 한도를 넘었습니다.");
     lastInput = pts; ++submitted; receive(sink, false);

@@ -1,5 +1,5 @@
 #include "export/FinalVideoExporter.h"
-#include "record/NvencEncoder.h"
+#include "export/H264StreamCopy.h"
 #include "record/ReferenceMixWriter.h"
 #include "playback/VideoPlaybackEngine.h"
 #include "AudioRenderFixtures.h"
@@ -259,7 +259,7 @@ int runFinalExportTests()
         require(prepared->originalFile().deleteFile(), "Remove only owned test import to exercise missing-file preflight");
         rejects([&] { TimelineExporter::openSources(muted,mask,control); });
     });
-    s.test("arbitrary P-frame cuts use selected lane mapping, IDR decode plan and never stream-copy", []
+    s.test("arbitrary P-frame cuts re-encode the selected lane's prefix and copy only from its next IDR", []
     {
         recorder_audio_fixture::Fixture f; auto p = f.project; auto& clips = p.tracks[0].clips.edit();
         auto first = clips.front(); first.sourceIn = 7 * 1600; first.lengthSamples = 53 * 1600;
@@ -275,7 +275,8 @@ int runFinalExportTests()
         VideoIndex index; index.sampleRate = 48000; index.timeBaseDen = 30;
         for (Sample n = 0; n < 300; ++n) index.packets.push_back({n,n,n*100,1,100,n%30==0,n%30==0}); index.validateAndBuild();
         const auto decode = playbackDecodePlan(index,7); require(decode.fromIdr && decode.firstPacket == 0 && decode.decodeOnlyFrames == 7, "P-frame cut needs IDR dependency decoding");
-        const auto encoder = NvencEncoder::configuredContext({30,"p5"}); require(encoder->codec_id == AV_CODEC_ID_H264 && encoder->pix_fmt == AV_PIX_FMT_NV12 && !encoder->max_b_frames, "Product always reencodes NV12 H.264, B=0");
+        require(framesBeforeIdr(index, 7, 53) == 23 && framesBeforeIdr(index, 91, 13) == 13
+            && framesBeforeIdr(index, 30, 9) == 0, "Copy starts at IDR 30; a short P-frame run is entirely encoded");
         ExportJob range(p,f.root,{},SampleRange{60*1600+1,12*1600-2});
         require(FinalVideoExporter::mappingAt(range,TrackKind::cam1,0).sourceFrame == 91, "Selected range rebases output frame zero");
     });

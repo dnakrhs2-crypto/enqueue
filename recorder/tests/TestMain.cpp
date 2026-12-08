@@ -91,6 +91,7 @@ int runCameraSlotTests();        // round 24: product camera slots and partial f
 int runExportRangeTests();       // rounds 20+21: immutable export range and common PCM
 int runWavExportTests();
 int runFinalExportTests();
+int runSmartExportTests();
 int runMixedFpsTests();
 int runDualTakeIntegrationTests();
 int runDualPlaybackTests();      // round 26: shared cursor, gaps and timeline scale
@@ -139,6 +140,7 @@ const Suite suites[] = {
     {"export-audio-range", runExportRangeTests},
     {"wav-export", runWavExportTests},
     {"final-export-sources", runFinalExportTests},
+    {"smart-export", runSmartExportTests},
     {"audio-cut-render", runAudioCutRenderTests},
     {"audio-prefetch-underrun", runPlaybackQueueTests},
     {"capture-contract", runCaptureContractTests},

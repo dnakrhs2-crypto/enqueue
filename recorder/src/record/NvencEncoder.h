@@ -50,7 +50,8 @@ public:
     static CodecPtr configuredContext(const NvencProfile&);
     explicit NvencEncoder(NvencProfile);
     void open();
-    void submit(const AVFrame&, std::int64_t pts, const PacketSink&);
+    void submit(const AVFrame&, std::int64_t pts, const PacketSink&, bool forceIdr = false);
+    bool hasPendingPackets() const noexcept { return !pending.empty(); }
     void drain(const PacketSink&);
     const AVCodecContext& context() const { return *codec; }
     juce::var toJson() const;
@@ -60,7 +61,8 @@ private:
     CodecPtr codec;
     FramePtr view = ffFrame();
     PacketPtr packet = ffPacket();
-    std::deque<std::int64_t> pending;
+    struct PendingFrame { std::int64_t pts; bool requestedIdr; };
+    std::deque<PendingFrame> pending;
     bool opened = false, drained = false;
     std::int64_t lastInput = -1, lastOutput = -1, busyTicks = 0, maxSubmitTicks = 0;
     std::uint64_t submitted = 0, packets = 0, keyframes = 0, pendingMax = 0;

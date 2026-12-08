@@ -373,11 +373,11 @@ file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/recorder-package-$<CONFIG>.jso
 # Append-only integration; shared TestMain.cpp owns every suite entry point.
 add_library(RecorderExport STATIC
     src/export/ExportJob.cpp src/export/TimelineExporter.cpp
-    src/export/WavExportWriter.cpp src/export/FinalVideoExporter.cpp)
+    src/export/WavExportWriter.cpp src/export/FinalVideoExporter.cpp src/export/H264StreamCopy.cpp)
 target_link_libraries(RecorderExport PUBLIC RecorderImport)
 set_property(TARGET RecorderExport PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 target_compile_options(RecorderExport PRIVATE /utf-8 /W4 /permissive- /EHsc)
-target_sources(RecorderTests PRIVATE tests/ExportRangeTests.cpp tests/WavExportTests.cpp tests/FinalExportTests.cpp)
+target_sources(RecorderTests PRIVATE tests/ExportRangeTests.cpp tests/WavExportTests.cpp tests/FinalExportTests.cpp tests/SmartExportTests.cpp)
 target_link_libraries(RecorderTests PRIVATE RecorderExport)
 target_sources(RecorderProbe PRIVATE tools/ExportProbe.cpp tests/AudioRenderFixtures.cpp)
 target_link_libraries(RecorderProbe PRIVATE RecorderExport RecorderDualFixtures)
@@ -385,6 +385,7 @@ target_link_libraries(Recorder PRIVATE RecorderExport)
 add_test(NAME RecorderExportAudioRange COMMAND RecorderTests --suite export-audio-range)
 add_test(NAME RecorderWavExport COMMAND RecorderTests --suite wav-export)
 add_test(NAME RecorderFinalExportSources COMMAND RecorderTests --suite final-export-sources)
+add_test(NAME RecorderSmartExport COMMAND RecorderTests --suite smart-export)
 # Rounds 25+27: append-only registration, single shared test runner.
 target_sources(RecorderTests PRIVATE tests/MixedFpsTests.cpp tests/DualTakeIntegrationTests.cpp)
 add_test(NAME RecorderMixedFps COMMAND RecorderTests --suite mixed-fps)

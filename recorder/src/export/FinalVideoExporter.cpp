@@ -1,4 +1,5 @@
 #include "FinalVideoExporter.h"
+#include "H264StreamCopy.h"
 #include "playback/VideoPlaybackEngine.h"
 #include "record/NvencEncoder.h"
 #include "record/ReferenceMixWriter.h"
@@ -13,9 +14,7 @@ extern "C"
 #include <algorithm>
 #include <chrono>
 #include <cstring>
-#include <limits>
 #include <map>
-#include <set>
 
 namespace gocue::recorder
 {
@@ -108,8 +107,38 @@ void FinalMp4Writer::finish()
 
 namespace
 {
-struct Input { AVFormatContext* p = nullptr; ~Input() { avformat_close_input(&p); } };
-struct Hardware { AVBufferRef* p = nullptr; ~Hardware() { av_buffer_unref(&p); } };
+void useD3D11Decoder(AVCodecContext& codec)
+{
+    codec.hw_device_ctx = av_hwdevice_ctx_alloc(AV_HWDEVICE_TYPE_D3D11VA);
+    if (!codec.hw_device_ctx) throw std::bad_alloc();
+    auto* device = reinterpret_cast<AVHWDeviceContext*>(codec.hw_device_ctx->data);
+    auto* gpu = static_cast<AVD3D11VADeviceContext*>(device->hwctx);
+    ComPtr<IDXGIFactory1> factory; checkHr(CreateDXGIFactory1(IID_PPV_ARGS(&factory)), "내보내기용 DXGI를 준비할 수 없습니다.");
+    ComPtr<IDXGIAdapter1> selected;
+    for (UINT n = 0;; ++n)
+    {
+        ComPtr<IDXGIAdapter1> adapter; const auto hr = factory->EnumAdapters1(n, &adapter); if (hr == DXGI_ERROR_NOT_FOUND) break;
+        checkHr(hr, "내보내기용 그래픽 장치를 찾을 수 없습니다."); DXGI_ADAPTER_DESC1 desc{}; checkHr(adapter->GetDesc1(&desc), "내보내기용 그래픽 장치 정보를 읽을 수 없습니다.");
+        if (desc.VendorId == 0x10de && !(desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)) { selected = adapter; break; }
+    }
+    exportRequire(selected != nullptr, "NVIDIA D3D11VA 장치를 사용할 수 없습니다. 소프트웨어 디코딩은 지원하지 않습니다.");
+    D3D_FEATURE_LEVEL level{}; const D3D_FEATURE_LEVEL levels[]{D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0};
+    checkHr(D3D11CreateDevice(selected.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
+        levels, 2, D3D11_SDK_VERSION, &gpu->device, &level, &gpu->device_context), "내보내기용 D3D11VA 장치를 만들 수 없습니다.");
+    ffCheckLocalized(av_hwdevice_ctx_init(codec.hw_device_ctx), "내보내기용 D3D11VA를 초기화할 수 없습니다.");
+    codec.get_format = [](AVCodecContext*, const AVPixelFormat* f)
+    { for (; *f != AV_PIX_FMT_NONE; ++f) if (*f == AV_PIX_FMT_D3D11) return *f; return AV_PIX_FMT_NONE; };
+}
+
+void downloadNv12(const AVFrame& decoded, AVFrame& nv12)
+{
+    av_frame_unref(&nv12);
+    nv12.format = AV_PIX_FMT_NV12;
+    ffCheckLocalized(av_hwframe_transfer_data(&nv12, &decoded, 0), "D3D11VA의 NV12 영상을 내려받을 수 없습니다.");
+    exportRequire(nv12.format == AV_PIX_FMT_NV12 && nv12.width == 1920 && nv12.height == 1080, "내보낼 NV12 영상의 구성이 올바르지 않습니다.");
+    nv12.color_range = AVCOL_RANGE_MPEG; nv12.colorspace = AVCOL_SPC_BT709;
+    nv12.color_primaries = AVCOL_PRI_BT709; nv12.color_trc = AVCOL_TRC_BT709;
+}
 // Round-11 index, containment and IDR/sequential-decode plan; an export-only
 // NV12 endpoint because IVideoFrameDecoder exposes opaque display BGRA textures.
 class ExportDecoder
@@ -117,34 +146,11 @@ class ExportDecoder
 public:
     explicit ExportDecoder(std::shared_ptr<const VideoIndex> index) : source(std::move(index))
     {
-        exportRequire(source && source->current(), "내보낼 영상의 색인이 없거나 오래되었습니다.");
-        ffCheckLocalized(avformat_open_input(&input.p, source->file.getFullPathName().toRawUTF8(), nullptr, nullptr), "내보낼 영상 소재를 열 수 없습니다.");
-        ffCheckLocalized(avformat_find_stream_info(input.p, nullptr), "내보낼 영상의 설정을 읽을 수 없습니다.");
+        input.openCamera(*source);
         const auto* decoder = avcodec_find_decoder(AV_CODEC_ID_H264); exportRequire(decoder != nullptr, "H.264 디코더를 사용할 수 없습니다.");
-        hardware.p = av_hwdevice_ctx_alloc(AV_HWDEVICE_TYPE_D3D11VA); if (!hardware.p) throw std::bad_alloc();
-        auto* device = reinterpret_cast<AVHWDeviceContext*>(hardware.p->data);
-        auto* gpu = static_cast<AVD3D11VADeviceContext*>(device->hwctx);
-        ComPtr<IDXGIFactory1> factory; checkHr(CreateDXGIFactory1(IID_PPV_ARGS(&factory)), "내보내기용 DXGI를 준비할 수 없습니다.");
-        ComPtr<IDXGIAdapter1> selected;
-        for (UINT n = 0;; ++n)
-        {
-            ComPtr<IDXGIAdapter1> adapter; const auto hr = factory->EnumAdapters1(n, &adapter); if (hr == DXGI_ERROR_NOT_FOUND) break;
-            checkHr(hr, "내보내기용 그래픽 장치를 찾을 수 없습니다."); DXGI_ADAPTER_DESC1 desc{}; checkHr(adapter->GetDesc1(&desc), "내보내기용 그래픽 장치 정보를 읽을 수 없습니다.");
-            if (desc.VendorId == 0x10de && !(desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)) { selected = adapter; break; }
-        }
-        exportRequire(selected != nullptr, "NVIDIA D3D11VA 장치를 사용할 수 없습니다. 소프트웨어 디코딩은 지원하지 않습니다.");
-        D3D_FEATURE_LEVEL level{}; const D3D_FEATURE_LEVEL levels[]{D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0};
-        checkHr(D3D11CreateDevice(selected.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
-            levels, 2, D3D11_SDK_VERSION, &gpu->device, &level, &gpu->device_context), "내보내기용 D3D11VA 장치를 만들 수 없습니다.");
-        ffCheckLocalized(av_hwdevice_ctx_init(hardware.p), "내보내기용 D3D11VA를 초기화할 수 없습니다.");
         codec.reset(avcodec_alloc_context3(decoder)); if (!codec) throw std::bad_alloc();
         ffCheckLocalized(avcodec_parameters_to_context(codec.get(), input.p->streams[source->stream]->codecpar), "내보낼 H.264 설정을 복사할 수 없습니다.");
-        exportRequire(codec->width == 1920 && codec->height == 1080 && codec->color_range == AVCOL_RANGE_MPEG
-            && codec->colorspace == AVCOL_SPC_BT709 && codec->color_primaries == AVCOL_PRI_BT709 && codec->color_trc == AVCOL_TRC_BT709,
-            "내보낼 카메라 소재는 탤리의 1080p BT.709 제한 범위 SDR 영상이어야 합니다.");
-        codec->hw_device_ctx = av_buffer_ref(hardware.p); if (!codec->hw_device_ctx) throw std::bad_alloc();
-        codec->get_format = [](AVCodecContext*, const AVPixelFormat* f)
-        { for (; *f != AV_PIX_FMT_NONE; ++f) if (*f == AV_PIX_FMT_D3D11) return *f; return AV_PIX_FMT_NONE; };
+        useD3D11Decoder(*codec);
         codec->thread_count = 1; codec->err_recognition = AV_EF_EXPLODE;
         ffCheckLocalized(avcodec_open2(codec.get(), decoder, nullptr), "내보내기용 D3D11VA 디코더를 열 수 없습니다.");
     }
@@ -169,11 +175,7 @@ public:
                 exportRequire(pts != AV_NOPTS_VALUE && pts <= source->packets.at(target).pts, "내보내기 디코더가 색인에 있는 프레임을 찾지 못했습니다.");
                 if (plan.convert(pts, *source))
                 {
-                    av_frame_unref(nv12.get()); nv12->format = AV_PIX_FMT_NV12;
-                    ffCheckLocalized(av_hwframe_transfer_data(nv12.get(), decoded.get(), 0), "D3D11VA의 NV12 영상을 NVENC로 전달할 수 없습니다.");
-                    exportRequire(nv12->format == AV_PIX_FMT_NV12 && nv12->width == 1920 && nv12->height == 1080, "내보낼 NV12 영상의 구성이 올바르지 않습니다.");
-                    nv12->colorspace = AVCOL_SPC_BT709; nv12->color_range = AVCOL_RANGE_MPEG;
-                    nv12->color_primaries = AVCOL_PRI_BT709; nv12->color_trc = AVCOL_TRC_BT709;
+                    downloadNv12(*decoded, *nv12);
                     last = target; av_frame_unref(decoded.get()); return *nv12;
                 }
                 av_frame_unref(decoded.get()); continue;
@@ -193,11 +195,59 @@ public:
     }
 private:
     std::shared_ptr<const VideoIndex> source;
-    Input input; Hardware hardware; CodecPtr codec;
+    ExportInput input; CodecPtr codec;
     FramePtr decoded = ffFrame(), nv12 = ffFrame(); PacketPtr packet = ffPacket();
     std::optional<std::size_t> last; bool draining = false;
 };
 bool camera(TrackKind kind) { return kind == TrackKind::cam1 || kind == TrackKind::cam2; }
+
+struct CameraSource
+{
+    std::shared_ptr<const VideoIndex> index;
+    juce::String copyIncompatibility;
+    Sample copied = 0, encoded = 0;
+};
+struct VideoRun
+{
+    CameraSource* source;
+    std::size_t firstPacket;
+    Sample frames;
+    bool copy;
+};
+
+std::vector<VideoRun> planVideoRuns(const ExportJob& job, TrackKind cameraTrack, std::map<Id, CameraSource>& sources,
+                                    const ExportControl& control)
+{
+    std::vector<VideoRun> runs;
+    CameraSource* source = nullptr;
+    std::size_t first = 0;
+    Sample count = 0;
+    const auto finishRun = [&]
+    {
+        Sample prefix = count;
+        if (source && source->copyIncompatibility.isEmpty())
+            prefix = Sample(framesBeforeIdr(*source->index, first, std::size_t(count)));
+        if (prefix) runs.push_back({source, first, prefix, false});
+        if (prefix < count) runs.push_back({source, first + std::size_t(prefix), count - prefix, true});
+    };
+    for (Sample n = 0; n < job.range.frameCount; ++n)
+    {
+        control.checkpoint();
+        const auto mapping = FinalVideoExporter::mappingAt(job, cameraTrack, n);
+        auto* next = mapping.black() ? nullptr : &sources.at(mapping.assetId);
+        const auto k = next ? next->index->frameAt(mapping.sourceSample) : 0;
+        if (next != source || (next && k != first + std::size_t(count)))
+        {
+            finishRun();
+            source = next;
+            first = k;
+            count = 0;
+        }
+        ++count;
+    }
+    finishRun();
+    return runs;
+}
 }
 AudioSourceMask FinalVideoExporter::audioSource(const ExportJob& job, const juce::String& choice)
 {
@@ -258,11 +308,12 @@ ExportVideoMapping FinalVideoExporter::mappingAt(const ExportJob& job, TrackKind
 }
 
 juce::var FinalVideoExporter::verify(const juce::File& file, Sample frames, Sample projectSamples, std::uint32_t Fs,
-                                    FrameRate fps, ExportControl& control, const ExportVerificationObserver& observer, AVCodecID expectedVideo)
+                                    FrameRate fps, ExportControl& control, const ExportVerificationObserver& observer, AVCodecID expectedVideo,
+                                    const std::function<void(Sample)>& videoProgress)
 {
     control.checkpoint(); const auto validAudio = rescaleRound(projectSamples, 48000, Fs);
     exportRequire(frames > 0 && validAudio > 0, "최종본 검증 길이가 올바르지 않습니다.");
-    Input input; ffCheckLocalized(avformat_open_input(&input.p, file.getFullPathName().toRawUTF8(), nullptr, nullptr), "저장 전 최종본을 다시 열 수 없습니다.");
+    ExportInput input; ffCheckLocalized(avformat_open_input(&input.p, file.getFullPathName().toRawUTF8(), nullptr, nullptr), "저장 전 최종본을 다시 열 수 없습니다.");
     ffCheckLocalized(avformat_find_stream_info(input.p, nullptr), "최종본의 스트림을 읽을 수 없습니다."); exportRequire(input.p->nb_streams == 2, "최종 MP4에는 스트림이 정확히 2개 있어야 합니다.");
     const int vi = av_find_best_stream(input.p, AVMEDIA_TYPE_VIDEO, -1, -1, nullptr, 0), ai = av_find_best_stream(input.p, AVMEDIA_TYPE_AUDIO, -1, -1, nullptr, 0);
     exportRequire(vi >= 0 && ai >= 0 && vi != ai, "최종 MP4에는 영상 1개와 오디오 1개가 있어야 합니다.");
@@ -272,7 +323,8 @@ juce::var FinalVideoExporter::verify(const juce::File& file, Sample frames, Samp
         "최종본의 코덱이나 오디오 형식이 맞지 않습니다.");
     exportRequire(vs->start_time == 0 && as->start_time == 0 && av_compare_ts(vs->duration, vs->time_base, frames, {int(fps.denominator), int(fps.numerator)}) == 0
         && av_compare_ts(as->duration, as->time_base, validAudio, {1, 48000}) == 0, "최종본의 재생 시작점이나 길이가 맞지 않습니다.");
-    if (expectedVideo == AV_CODEC_ID_H264)
+    const bool hardwareVideo = expectedVideo == AV_CODEC_ID_H264;
+    if (hardwareVideo)
         exportRequire(vs->codecpar->width == 1920 && vs->codecpar->height == 1080 && vs->codecpar->color_range == AVCOL_RANGE_MPEG
             && vs->codecpar->color_space == AVCOL_SPC_BT709 && vs->codecpar->color_primaries == AVCOL_PRI_BT709 && vs->codecpar->color_trc == AVCOL_TRC_BT709,
             "최종 영상이 1080p BT.709 제한 범위 SDR 형식이 아닙니다.");
@@ -283,11 +335,13 @@ juce::var FinalVideoExporter::verify(const juce::File& file, Sample frames, Samp
         codecs[i].reset(avcodec_alloc_context3(c)); if (!codecs[i]) throw std::bad_alloc();
         ffCheckLocalized(avcodec_parameters_to_context(codecs[i].get(), s->codecpar), "최종본 검증용 디코더를 준비할 수 없습니다.");
         codecs[i]->thread_count = 1; codecs[i]->err_recognition = AV_EF_EXPLODE; codecs[i]->pkt_timebase = s->time_base;
+        if (i == 0 && hardwareVideo) useD3D11Decoder(*codecs[i]);
         ffCheckLocalized(avcodec_open2(codecs[i].get(), c, nullptr), "최종본 전체 디코딩 검증을 시작할 수 없습니다.");
     }
     Sample videoFrames = 0, audioCursor = 0, decodedAudio = 0, videoPackets = 0, audioPackets = 0;
     Sample firstAudioPts = AV_NOPTS_VALUE, lastAudioEnd = AV_NOPTS_VALUE, priming = 0;
     auto packet = ffPacket(); auto decoded = ffFrame();
+    auto nv12 = hardwareVideo && observer.video ? ffFrame() : FramePtr{};
     const auto receive = [&](int which, bool draining)
     {
         for (;;)
@@ -301,7 +355,18 @@ juce::var FinalVideoExporter::verify(const juce::File& file, Sample frames, Samp
             {
                 exportRequire(videoFrames < frames && av_compare_ts(pts, vs->time_base, videoFrames, {int(fps.denominator), int(fps.numerator)}) == 0
                     && decoded->pict_type != AV_PICTURE_TYPE_B, "최종 영상의 프레임 간격이나 B프레임 구성이 맞지 않습니다.");
-                if (observer.video) observer.video(videoFrames, *decoded); ++videoFrames;
+                exportRequire(!hardwareVideo || decoded->format == AV_PIX_FMT_D3D11, "최종 영상 검증에 D3D11VA 프레임이 필요합니다.");
+                if (observer.video)
+                {
+                    if (nv12)
+                    {
+                        downloadNv12(*decoded, *nv12);
+                        ffCheckLocalized(av_frame_copy_props(nv12.get(), decoded.get()), "검증용 프레임 속성을 복사할 수 없습니다.");
+                    }
+                    observer.video(videoFrames, nv12 ? *nv12 : *decoded);
+                }
+                ++videoFrames;
+                if (videoProgress && videoFrames % 30 == 0) videoProgress(videoFrames);
             }
             else
             {
@@ -360,101 +425,175 @@ juce::var FinalVideoExporter::run(const ExportJob& j, const FinalExportSelection
 {
     ExportActivity::Lease lease(control.activity); control.checkpoint(); validateSelection(j, selection);
     const auto began = std::chrono::steady_clock::now();
+    const auto elapsed = [&] { return std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count(); };
     const auto progress = [&](const char* stage, double fraction)
     {
         control.checkpoint(); if (!control.onProgress) return;
-        const auto seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count();
+        const auto seconds = elapsed();
         control.onProgress({stage, fraction, seconds, fraction > 0 ? std::optional<double>(seconds * (1 - fraction) / fraction) : std::nullopt});
     };
+    progress("prepare", 0);
     auto bindings = TimelineExporter::openSources(j, selection.audio, control);
     ExportAudioRenderer pcm(j, std::move(bindings), selection.audio);
-    MediaIndex media; std::map<Id, std::shared_ptr<const VideoIndex>> indexes;
+    NvencEncoder encoder({int(j.snapshot.fps.numerator), "p5"}); encoder.open();
+    MediaIndex media; std::map<Id, CameraSource> sources;
     int rotation = -1; // one file has one display rotation: the first take in the range decides (a camera keeps its mount)
     for (const auto& t : j.plan().tracks) if (t.kind == selection.video) for (const auto& s : t.spans)
-        if (!s.isGap() && s.timeline.start < j.range.startSample + j.range.sampleCount && s.timeline.start + s.timeline.length > j.range.startSample && !indexes.count(s.assetId))
-    {
-        control.checkpoint(); const auto* a = j.snapshot.media->findAsset(s.assetId);
-        exportRequire(a && a->kind == AssetKind::camera && a->chunks.empty() && isProjectRelativePath(a->relativePath), "카메라를 내보내려면 마무리된 MP4 소재가 필요합니다.");
-        auto index = media.openVideo(j.projectDirectory.getChildFile(a->relativePath), j.snapshot.Fs);
-        exportRequire(index->width == 1920 && index->height == 1080, "카메라를 내보내려면 1080p 소재가 필요합니다.");
-        if (rotation < 0) rotation = index->rotation;
-        indexes.emplace(s.assetId, std::move(index));
-    }
-    for (const auto& t : j.plan().tracks) if (t.kind == selection.video) for (const auto& s : t.spans)
-        if (!s.isGap() && s.timeline.start < j.range.startSample + j.range.sampleCount && s.timeline.start + s.timeline.length > j.range.startSample)
     {
         const auto begin = (std::max)(s.timeline.start, j.range.startSample), end = (std::min)(s.timeline.start + s.timeline.length, j.range.startSample + j.range.sampleCount);
+        if (s.isGap() || begin >= end) continue;
+        control.checkpoint();
+        auto& source = sources[s.assetId];
+        if (!source.index)
+        {
+            const auto* a = j.snapshot.media->findAsset(s.assetId);
+            exportRequire(a && a->kind == AssetKind::camera && a->chunks.empty() && isProjectRelativePath(a->relativePath), "카메라를 내보내려면 마무리된 MP4 소재가 필요합니다.");
+            source.index = media.openVideo(j.projectDirectory.getChildFile(a->relativePath), j.snapshot.Fs);
+            if (rotation < 0) rotation = source.index->rotation;
+            ExportInput input; input.openCamera(*source.index);
+            source.copyIncompatibility = h264CopyIncompatibility(*input.p->streams[source.index->stream]->codecpar, encoder.context(), *source.index);
+        }
         const auto sourceEnd = s.sourceIn + (end - s.timeline.start);
-        exportRequire(sourceEnd <= indexes.at(s.assetId)->length && s.sourceIn + (begin - s.timeline.start) >= 0, "선택한 영상 편집 구간이 디코딩한 소재 길이를 넘었습니다.");
+        exportRequire(sourceEnd <= source.index->length && s.sourceIn + (begin - s.timeline.start) >= 0, "선택한 영상 편집 구간이 디코딩한 소재 길이를 넘었습니다.");
     }
-    progress("prepare", .03); control.checkpoint();
-    // Decoder and encoder errors propagate; no stream-copy or software encode fallback.
-    NvencEncoder encoder({int(j.snapshot.fps.numerator), "p5"}); encoder.open(); ReferenceMixWriter aac(j.snapshot.Fs);
+    const auto runs = planVideoRuns(j, selection.video, sources, control);
+    ReferenceMixWriter aac(j.snapshot.Fs);
     ExportPublication output(j); const auto finalFile = output.file("final.mp4"), partial = finalFile.getSiblingFile("final.mp4.partial");
     auto black = ffFrame(); black->format = AV_PIX_FMT_NV12; black->width = 1920; black->height = 1080;
     black->colorspace = AVCOL_SPC_BT709; black->color_range = AVCOL_RANGE_MPEG; black->color_primaries = AVCOL_PRI_BT709; black->color_trc = AVCOL_TRC_BT709;
     ffCheckLocalized(av_frame_get_buffer(black.get(), 32), "내보내기용 검은 NV12 화면을 준비할 수 없습니다.");
     for (int p = 0; p < 2; ++p) for (int y = 0; y < (p ? 540 : 1080); ++y) std::memset(black->data[p] + std::size_t(y) * black->linesize[p], p ? 128 : 16, 1920);
-    Sample pcmCursor = 0, blackFrames = 0; std::set<Id> videoAssets;
+    Sample pcmCursor = 0, copiedFrames = 0, blackFrames = 0;
     std::vector<SampleRange> blackRuns;
-    std::vector<float> left(16384), right(left.size()), stereo(left.size() * 2);
+    // Even at 8 kHz, the last sample in a block is within the muxer's 250 ms interleave window.
+    const auto frameSamples = (j.snapshot.Fs + j.snapshot.fps.numerator - 1) / j.snapshot.fps.numerator;
+    const auto blockSamples = (std::min)(8192u, j.snapshot.Fs / 4 - frameSamples);
+    std::vector<float> left(blockSamples), right(blockSamples), stereo(blockSamples * 2);
+    const auto prepareSeconds = elapsed();
+    // r10 plain export, including timeline PCM/AAC and muxing in both render paths.
+    const auto renderWork = [](Sample frames, Sample copied) { return copied / 3350.0 + (frames - copied) / 148.0; };
+    constexpr double verifySecondsPerFrame = 1.0 / 1740;
+    Sample plannedCopies = 0;
+    for (const auto& run : runs) if (run.copy) plannedCopies += run.frames;
+    const auto renderEstimate = renderWork(j.range.frameCount, plannedCopies);
+    const auto verifyEstimate = j.range.frameCount * verifySecondsPerFrame;
+    const auto totalEstimate = prepareSeconds + renderEstimate + verifyEstimate + .005;
+    double copySeconds = 0, encodeSeconds = 0;
+    progress("render", prepareSeconds / totalEstimate);
     {
         FinalMp4Writer mux(partial, encoder.context(), aac.context(), faults, (std::max)(rotation, 0));
         const PacketSink videoSink = [&](const AVPacket& p) { control.checkpoint(); mux.video(p); };
         const PacketSink audioSink = [&](const AVPacket& p) { control.checkpoint(); mux.audio(p); };
-        Id decoderAsset; std::unique_ptr<ExportDecoder> decoder;
-        for (Sample n = 0; n < j.range.frameCount; ++n)
+        const auto renderAudioThrough = [&](Sample audioEnd)
         {
-            control.checkpoint(); const auto mapping = mappingAt(j, selection.video, n); const AVFrame* picture = black.get();
-            if (mapping.black())
+            while (pcmCursor < audioEnd)
             {
-                ++blackFrames;
-                if (!blackRuns.empty() && blackRuns.back().start + blackRuns.back().length == n) ++blackRuns.back().length;
-                else blackRuns.push_back({n, 1});
+                control.checkpoint();
+                const auto count = static_cast<unsigned>((std::min)(Sample(blockSamples), j.range.sampleCount - pcmCursor));
+                pcm.render(pcmCursor, count, left.data(), right.data());
+                for (unsigned s = 0; s < count; ++s) { stereo[std::size_t(s) * 2] = left[s]; stereo[std::size_t(s) * 2 + 1] = right[s]; }
+                aac.append(stereo.data(), count, audioSink);
+                pcmCursor += count;
+            }
+        };
+        const CameraSource* decoderAsset = nullptr;
+        const CameraSource* readerAsset = nullptr;
+        std::unique_ptr<ExportDecoder> decoder;
+        std::unique_ptr<IndexedPacketReader> reader;
+        Sample n = 0;
+        bool previousCopied = false;
+        for (const auto& run : runs)
+        {
+            const auto start = elapsed();
+            if (run.copy)
+            {
+                exportRequire(!encoder.hasPendingPackets(), "원본 패킷을 복사하기 전에 NVENC에 대기 패킷이 남았습니다.");
+                if (readerAsset != run.source)
+                {
+                    reader = std::make_unique<IndexedPacketReader>(*run.source->index, encoder.context().time_base);
+                    readerAsset = run.source;
+                }
+                run.source->copied += run.frames;
+            }
+            else if (run.source)
+            {
+                if (decoderAsset != run.source)
+                {
+                    decoder = std::make_unique<ExportDecoder>(run.source->index);
+                    decoderAsset = run.source;
+                }
+                run.source->encoded += run.frames;
             }
             else
             {
-                const auto& index = indexes.at(mapping.assetId);
-                if (!decoder || decoderAsset != mapping.assetId) { decoder = std::make_unique<ExportDecoder>(index); decoderAsset = mapping.assetId; }
-                picture = &decoder->frame(index->frameAt(mapping.sourceSample), control); videoAssets.insert(mapping.assetId);
+                blackRuns.push_back({n, run.frames});
+                blackFrames += run.frames;
             }
-            encoder.submit(*picture, n, videoSink);
-            const auto audioEnd = (std::min)(j.range.sampleCount, frameToSample(n + 1, j.snapshot.Fs, j.snapshot.fps));
-            while (pcmCursor < audioEnd)
+            for (Sample i = 0; i < run.frames; ++i, ++n)
             {
-                control.checkpoint(); const auto count = static_cast<unsigned>((std::min)(Sample(left.size()), audioEnd - pcmCursor));
-                pcm.render(pcmCursor, count, left.data(), right.data());
-                for (unsigned i = 0; i < count; ++i) { stereo[std::size_t(i) * 2] = left[i]; stereo[std::size_t(i) * 2 + 1] = right[i]; }
-                aac.append(stereo.data(), count, audioSink); pcmCursor += count;
+                control.checkpoint();
+                const auto k = run.firstPacket + std::size_t(i);
+                if (run.copy)
+                {
+                    mux.video(reader->read(k, n, control));
+                    ++copiedFrames;
+                }
+                else
+                {
+                    const auto& picture = run.source ? decoder->frame(k, control) : *black;
+                    encoder.submit(picture, n, videoSink, n == 0 || (i == 0 && previousCopied));
+                }
+                renderAudioThrough(frameToSample(n + 1, j.snapshot.Fs, j.snapshot.fps));
+                if ((n + 1) % 30 == 0) progress("render", (prepareSeconds + renderWork(n + 1, copiedFrames)) / totalEstimate);
             }
-            if (n % 30 == 0) progress("render", .03 + .77 * double(n + 1) / j.range.frameCount);
+            (run.copy ? copySeconds : encodeSeconds) += elapsed() - start;
+            previousCopied = run.copy;
         }
         exportRequire(pcmCursor == j.range.sampleCount, "연속된 내보내기 PCM 구간이 빠지거나 중복되어 렌더링되었습니다.");
         encoder.drain(videoSink); aac.finishInput(audioSink); mux.finish();
     }
-    progress("verify", .81);
-    auto observing = observer;
-    observing.video = [&](Sample n, const AVFrame& frame)
+    const auto renderEnd = elapsed();
+    const auto verifyStartEstimate = prepareSeconds + renderEstimate;
+    progress("verify", verifyStartEstimate / totalEstimate);
+    const auto videoProgress = [&](Sample framesDecoded)
     {
-        if (n % 30 == 0) progress("verify", .81 + .16 * double(n + 1) / j.range.frameCount);
-        if (observer.video) observer.video(n, frame);
+        progress("verify", (verifyStartEstimate + framesDecoded * verifySecondsPerFrame) / totalEstimate);
     };
-    auto verification = verify(partial, j.range.frameCount, j.range.sampleCount, j.snapshot.Fs, j.snapshot.fps, control, observing);
-    progress("publish", .98);
+    auto verification = verify(partial, j.range.frameCount, j.range.sampleCount, j.snapshot.Fs, j.snapshot.fps, control, observer, AV_CODEC_ID_H264, videoProgress);
+    const auto verifyEnd = elapsed();
+    progress("publish", (verifyStartEstimate + verifyEstimate) / totalEstimate);
     auto f = verification; jsonSet(f, "name", "final.mp4"); jsonSet(f, "videoSource", selection.video == TrackKind::cam1 ? "cam1" : "cam2");
-    jsonSet(f, "videoCodec", "h264_nvenc"); jsonSet(f, "decodePath", "d3d11va -> CPU NV12 -> h264_nvenc; round-11 MediaIndex and playbackDecodePlan");
-    jsonSet(f, "streamCopy", false); jsonSet(f, "blackFrames", blackFrames); jsonSet(f, "audioAssetIds", TimelineExporter::assetIds(j, selection.audio));
+    jsonSet(f, "videoCodec", "h264_nvenc"); jsonSet(f, "decodePath", "Encoded source frames: NVIDIA D3D11VA -> CPU NV12 -> NVENC. Full H.264 verification: NVIDIA D3D11VA.");
+    jsonSet(f, "streamCopy", copiedFrames > 0); jsonSet(f, "streamCopyPolicy", "Copy from the first indexed IDR through the end of each compatible contiguous run. Encoded frames include black frames.");
+    jsonSet(f, "copiedFrames", copiedFrames); jsonSet(f, "encodedFrames", j.range.frameCount - copiedFrames); jsonSet(f, "blackFrames", blackFrames);
+    jsonSet(f, "audioAssetIds", TimelineExporter::assetIds(j, selection.audio));
     juce::Array<juce::var> videoGaps;
     for (const auto& run : blackRuns) { auto gap = jsonObject(); jsonSet(gap, "firstFrame", run.start); jsonSet(gap, "frameCount", run.length); videoGaps.add(gap); }
     jsonSet(f, "videoGaps", videoGaps);
     jsonSet(f, "audioSourceKind", selection.audio.kind == AudioSourceMask::Kind::microphoneMix ? "microphoneMix" : selection.audio.kind == AudioSourceMask::Kind::microphone ? "microphone" : "completedAudio");
     jsonSet(f, "audioTrackId", selection.audio.trackId); jsonSet(f, "audioAssetId", selection.audio.assetId);
-    juce::Array<juce::var> ids; for (const auto& id : videoAssets) ids.add(id); jsonSet(f, "videoAssetIds", ids);
+    juce::Array<juce::var> ids, copySources;
+    for (const auto& [id, source] : sources)
+    {
+        if (source.copied || source.encoded) ids.add(id);
+        auto info = jsonObject(); jsonSet(info, "assetId", id); jsonSet(info, "eligible", source.copyIncompatibility.isEmpty());
+        jsonSet(info, "streamCopy", source.copied > 0);
+        auto reason = source.copyIncompatibility;
+        if (reason.isEmpty()) reason = source.copied ? "Matching SPS/PPS and frame duration" : "No IDR in selected runs";
+        jsonSet(info, "reason", reason); jsonSet(info, "copiedFrames", source.copied); jsonSet(info, "encodedFrames", source.encoded);
+        copySources.add(info);
+    }
+    jsonSet(f, "videoAssetIds", ids); jsonSet(f, "streamCopySources", copySources);
     auto aacInfo = aac.toJson(); jsonSet(aacInfo, "source", "One continuous selected timeline PCM render; independent audio clip edits retained"); jsonSet(f, "aac", aacInfo);
-    juce::Array<juce::var> files; files.add(f); output.commit(files, control, faults);
-    auto result = j.manifest(files); const auto seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count();
+    auto stages = jsonObject(); jsonSet(stages, "prepare", prepareSeconds); jsonSet(stages, "render", renderEnd - prepareSeconds);
+    jsonSet(stages, "verify", verifyEnd - renderEnd); jsonSet(f, "stageSeconds", stages);
+    jsonSet(f, "copyRunSeconds", copySeconds); jsonSet(f, "encodeRunSeconds", encodeSeconds);
+    jsonSet(f, "publishTiming", "Through staging verified media, before manifest write and atomic directory rename");
+    juce::Array<juce::var> files{f};
+    output.commit(files, control, faults, [&] { jsonSet(stages, "publish", elapsed() - verifyEnd); });
+    auto result = j.manifest(files); const auto seconds = elapsed();
     jsonSet(result, "elapsedSeconds", seconds); jsonSet(result, "effectiveFps", double(j.range.frameCount) / seconds);
-    jsonSet(result, "speedMeasurement", "Preparation + decode/render/encode + full validation + durable publish; initial 1cam60 target >=120fps, not a guarantee");
+    jsonSet(result, "speedMeasurement", "Preparation, indexed H.264 copy or NVENC encoding with timeline AAC, full decode verification and durable publication");
     // Publication succeeded: a late cancellation/progress callback cannot turn the
     // completed output into a cancelled job or cause its removal.
     if (control.onProgress) try { control.onProgress({"complete", 1, seconds, 0.0}); } catch (...) {}
