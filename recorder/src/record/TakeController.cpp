@@ -309,7 +309,7 @@ private:
         std::unique_ptr<Mp4TakeWriter> writer;
         try
         {
-            writer = std::make_unique<Mp4TakeWriter>(finalFile, video, audio, &ioHealth);
+            writer = std::make_unique<Mp4TakeWriter>(finalFile, video, audio, &ioHealth, recovery::Hook{}, profile.displayRotation);
             prepared.set_value(); signalled = true;
             for (;;)
             {
@@ -788,7 +788,8 @@ struct TakeController::Impl
                 {
                     c.video->configureClock(audio.masterClock(), config.calibration[i] ? config.calibration[i]->cameraResidualLatency100ns : 0);
                     const auto began = qpcNow();
-                    c.video->prepare(takeFolder().getChildFile(cameraName(i) + ".mp4"), NvencProfile{config.projectFps}, mode(i).fps, *audio.referenceContext());
+                    NvencProfile profile{config.projectFps}; profile.displayRotation = config.cameraRotation[i];
+                    c.video->prepare(takeFolder().getChildFile(cameraName(i) + ".mp4"), profile, mode(i).fps, *audio.referenceContext());
                     videoPrepareMs[i] = elapsedMs(began);
                     c.sink.store(c.video.get());
                 }

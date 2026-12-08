@@ -33,8 +33,13 @@ void drawPlaceholder(juce::Graphics& g, const juce::String& text, juce::Rectangl
     }
     g.setFont(juce::Font(juce::FontOptions(11.0f))); g.drawFittedText(text, area, juce::Justification::centred, 2);
 }
+constexpr int rotateWidth = 74, rotateHeight = 22, headingHeight = 34;
 }
-RecordView::CameraCard::CameraCard() { addChildComponent(host); }
+RecordView::CameraCard::CameraCard()
+{
+    addChildComponent(host); addChildComponent(rotate);
+    rotate.setButtonText(ko("90° 회전")); rotate.setWantsKeyboardFocus(false); rotate.getProperties().set("recorderFontSize", 12.0f);
+}
 void RecordView::CameraCard::ensureHost()
 {
     if (host.getHWND() || !getPeer()) return;
@@ -46,7 +51,8 @@ void RecordView::CameraCard::paint(juce::Graphics& g)
     const auto card = getLocalBounds().toFloat().reduced(.5f);
     g.setColour(Palette::card); g.fillRoundedRectangle(card, Palette::cardRadius);
     g.setColour(Palette::line); g.drawRoundedRectangle(card, Palette::cardRadius, 1);
-    auto heading = getLocalBounds().reduced(10, 0).removeFromTop(34);
+    auto heading = getLocalBounds().reduced(10, 0).removeFromTop(headingHeight);
+    if (rotate.isVisible()) heading.removeFromRight(rotateWidth + 6);
     if (recording)
     {
         const auto badge = heading.removeFromRight(42).withSizeKeepingCentre(38, 18).toFloat();
@@ -61,6 +67,7 @@ void RecordView::CameraCard::paint(juce::Graphics& g)
 }
 void RecordView::CameraCard::resized()
 {
+    rotate.setBounds(getLocalBounds().reduced(10, 0).removeFromTop(headingHeight).removeFromRight(rotateWidth).withSizeKeepingCentre(rotateWidth, rotateHeight));
     const auto a = getLocalBounds().reduced(8).withTrimmedTop(28);
     const auto w = juce::jmax(0, juce::jmin(a.getWidth(), a.getHeight() * 16 / 9)), h = w * 9 / 16;
     host.setBounds(juce::Rectangle<int>(w, h).withCentre(a.getCentre())); ensureHost();
@@ -96,6 +103,7 @@ RecordView::RecordView()
     recordTab.setConnectedEdges(juce::Button::ConnectedOnRight); timelineTab.setConnectedEdges(juce::Button::ConnectedOnLeft);
     recordTab.setColour(juce::TextButton::textColourOffId, Palette::dimText); timelineTab.setColour(juce::TextButton::textColourOffId, Palette::dimText);
     for (auto& cam : cameras) addAndMakeVisible(cam);
+    for (unsigned i = 0; i < 2; ++i) cameras[i].rotate.onClick = [this, i] { if (onRotate) onRotate(i); };
     setCamera(0, ko("캠1"), ko("캠1 연결 안 됨 · 설정에서 연결"), false);
     setCamera(1, ko("캠2"), ko("캠2 사용 안 함 · 설정에서 연결"), false);
     addAndMakeVisible(microphoneViewport); microphoneViewport.setViewedComponent(&strips, false); microphoneViewport.setScrollBarsShown(false, true);
@@ -131,6 +139,12 @@ void RecordView::update(const RecorderUiState& ui, const RecorderProject& p, con
         if (cameraConfiguration[i] != key) { cameraConfiguration[i] = key; cameras[i].liveSeen = false; }
         const bool recording = ui.live && s.cameraEnabled[i];
         if (cameras[i].recording != recording) { cameras[i].recording = recording; cameras[i].repaint(); }
+        // Record tab only: a take keeps the rotation it was recorded with, so the timeline has nothing to turn.
+        auto& rotate = cameras[i].rotate; const bool turned = s.cameraRotation[i] != 0, shown = !timeline && s.cameraEnabled[i];
+        rotate.setEnabled(!ui.structureLocked);
+        rotate.setColour(RecorderLookAndFeel::buttonOutlineColourId, turned ? Palette::accent : Palette::line);
+        rotate.setColour(juce::TextButton::textColourOffId, turned ? Palette::accent : Palette::text);
+        if (rotate.isVisible() != shown) { rotate.setVisible(shown); cameras[i].repaint(); }
     }
     projectName.setText(p.name, juce::dontSendNotification); projectName.setTooltip(p.name);
     statusLabel.setText((ui.live ? ko("녹화 중   ·   ") : juce::String()) + formatRecorderTime(elapsed, p.Fs) + "   ·   "

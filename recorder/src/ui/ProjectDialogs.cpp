@@ -161,7 +161,7 @@ void MainComponent::showSettings()
         ? juce::Desktop::getInstance().getDisplays().getPrimaryDisplay()->userArea.getHeight() - 60 : 724));
     const auto configure = [this, content](UserSettings s)
     {
-        s.shortcuts = settings.get().shortcuts;
+        s.shortcuts = settings.get().shortcuts; s.cameraRotation = settings.get().cameraRotation; // the card buttons own rotation
         if (session.configuring()) { pendingConfigure = s; setNoticeText(content->error, ko("이전 변경을 적용한 뒤 이어서 적용합니다."), NoticeKind::information); return; }
         const auto result = content->audio.configure(session, s, settings.get()); setNoticeText(content->error, result.failed() ? result.getErrorMessage() : ko("장치를 연결하는 중입니다."), result.failed() ? NoticeKind::failure : NoticeKind::information); if (result.wasOk()) banner.clear();
     };

@@ -11,8 +11,9 @@ class Mp4TakeWriter
 {
 public:
     static constexpr const char* movFlags = "+hybrid_fragmented+frag_keyframe+empty_moov+default_base_moof";
+    // clockwiseRotation 90/180/270 is written as the video track's display rotation; 0 writes none.
     Mp4TakeWriter(const juce::File& finalFile, const AVCodecContext& video, const AVCodecContext& audio,
-                  FileIoFaultAdapter* = nullptr, recovery::Hook = {});
+                  FileIoFaultAdapter* = nullptr, recovery::Hook = {}, int clockwiseRotation = 0);
     ~Mp4TakeWriter();
     Mp4TakeWriter(const Mp4TakeWriter&) = delete;
     void video(const AVPacket&);

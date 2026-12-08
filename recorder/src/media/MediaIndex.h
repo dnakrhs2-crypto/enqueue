@@ -25,6 +25,7 @@ struct VideoIndex : IndexedSource
     juce::File file;
     std::uint32_t sampleRate = 48000;
     int stream = 0, timeBaseNum = 1, timeBaseDen = 60, width = 0, height = 0;
+    int rotation = 0; // clockwise 0/90/180/270 from the MP4 display matrix (camera rotation at recording)
     std::int64_t startPts = 0;
     Sample length = 0;
     std::vector<VideoPacket> packets;

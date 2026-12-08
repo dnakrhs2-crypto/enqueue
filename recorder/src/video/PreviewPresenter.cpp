@@ -18,12 +18,15 @@ const char* shader = R"hlsl(
 Texture2D<float> luma : register(t0);
 Texture2D<float2> chroma : register(t1);
 SamplerState linearSampler : register(s0);
+cbuffer View : register(b0) { uint turns; uint3 unused; };
 struct Vertex { float4 position : SV_Position; float2 uv : TEXCOORD0; };
 Vertex vsMain(uint id : SV_VertexID)
 {
     Vertex v;
-    v.uv = float2((id << 1) & 2, id & 2);
-    v.position = float4(v.uv.x * 2 - 1, 1 - v.uv.y * 2, 0, 1);
+    float2 p = float2((id << 1) & 2, id & 2);
+    v.position = float4(p.x * 2 - 1, 1 - p.y * 2, 0, 1);
+    // The picture turned 'turns' quarter turns clockwise: screen point p shows this source point.
+    v.uv = turns == 1 ? float2(p.y, 1 - p.x) : turns == 2 ? float2(1 - p.x, 1 - p.y) : turns == 3 ? float2(1 - p.y, p.x) : p;
     return v;
 }
 float4 psMain(Vertex v) : SV_Target
@@ -96,6 +99,7 @@ struct PreviewPresenter::State
     VideoSurfacePool& pool;
     std::shared_ptr<CaptureTelemetry> telemetry;
     UINT width, height;
+    std::atomic<unsigned> turns{0};
     std::atomic<bool> stopping{false}, done{true};
     std::thread thread;
     std::string error;
@@ -173,6 +177,9 @@ struct PreviewPresenter::State
             ComPtr<ID3D11SamplerState> sampler; checkHr(device->CreateSamplerState(&samplerDesc, &sampler), "미리보기 샘플러를 만들 수 없습니다.");
             D3D11_RASTERIZER_DESC rasterDesc{}; rasterDesc.FillMode = D3D11_FILL_SOLID; rasterDesc.CullMode = D3D11_CULL_NONE; rasterDesc.DepthClipEnable = TRUE;
             ComPtr<ID3D11RasterizerState> raster; checkHr(device->CreateRasterizerState(&rasterDesc, &raster), "미리보기 래스터라이저를 만들 수 없습니다.");
+            D3D11_BUFFER_DESC viewDesc{}; viewDesc.ByteWidth = 16; viewDesc.Usage = D3D11_USAGE_DEFAULT; viewDesc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+            ComPtr<ID3D11Buffer> viewConstants; checkHr(device->CreateBuffer(&viewDesc, nullptr, &viewConstants), "미리보기 회전 설정을 준비할 수 없습니다.");
+            unsigned appliedTurns = ~0u;
             std::array<UploadSlot, 3> uploads;
             for (auto& slot : uploads)
             {
@@ -253,9 +260,18 @@ struct PreviewPresenter::State
                 if (current >= 0)
                 {
                     auto& slot = uploads[static_cast<size_t>(current)];
-                    const float scale = std::min(static_cast<float>(desc.Width) / width, static_cast<float>(desc.Height) / height);
-                    D3D11_VIEWPORT viewport{(desc.Width - width * scale) / 2, (desc.Height - height * scale) / 2, width * scale, height * scale, 0, 1};
+                    const auto quarter = turns.load(std::memory_order_relaxed);
+                    if (quarter != appliedTurns)
+                    {
+                        const unsigned constants[4] = {quarter, 0, 0, 0};
+                        context->UpdateSubresource(viewConstants.Get(), 0, nullptr, constants, 0, 0); appliedTurns = quarter;
+                    }
+                    // A quarter turn shows the 16:9 frame as 9:16 inside the same box.
+                    const auto shownWidth = static_cast<float>(quarter & 1u ? height : width), shownHeight = static_cast<float>(quarter & 1u ? width : height);
+                    const float scale = std::min(static_cast<float>(desc.Width) / shownWidth, static_cast<float>(desc.Height) / shownHeight);
+                    D3D11_VIEWPORT viewport{(desc.Width - shownWidth * scale) / 2, (desc.Height - shownHeight * scale) / 2, shownWidth * scale, shownHeight * scale, 0, 1};
                     context->RSSetViewports(1, &viewport); context->RSSetState(raster.Get());
+                    auto* view = viewConstants.Get(); context->VSSetConstantBuffers(0, 1, &view);
                     auto* renderTarget = target.Get(); context->OMSetRenderTargets(1, &renderTarget, nullptr);
                     context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
                     context->VSSetShader(vs.Get(), nullptr, 0); context->PSSetShader(ps.Get(), nullptr, 0);
@@ -307,6 +323,7 @@ void PreviewPresenter::start(std::shared_future<void> measurementStart)
     future.get();
 }
 void PreviewPresenter::stop() { state->stopping.store(true); if (state->thread.joinable()) state->thread.join(); }
+void PreviewPresenter::setRotation(int clockwiseDegrees) noexcept { state->turns.store(quarterTurns(clockwiseDegrees), std::memory_order_relaxed); }
 bool PreviewPresenter::finished() const noexcept { return state->done.load(); }
 const std::string& PreviewPresenter::error() const noexcept { return state->error; }
 juce::var PreviewPresenter::adapterJson() const { return state->adapter; }

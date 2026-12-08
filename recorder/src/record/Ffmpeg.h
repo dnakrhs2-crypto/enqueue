@@ -4,7 +4,9 @@ extern "C"
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
 #include <libavutil/opt.h>
+#include <libavutil/display.h>
 }
+#include <cmath>
 #include <functional>
 #include <memory>
 #include <stdexcept>
@@ -43,4 +45,22 @@ struct Dictionary
     Dictionary(const Dictionary&) = delete;
     Dictionary& operator=(const Dictionary&) = delete;
 };
+// Camera rotation as MP4 display rotation (tkhd matrix). Tally speaks clockwise 0/90/180/270. av_display_rotation_set
+// takes the clockwise angle; av_display_rotation_get returns the counterclockwise one (FFmpeg's autorotate negates it).
+// 0 writes nothing, so an unturned take stays what earlier versions wrote.
+inline void setDisplayRotation(AVCodecParameters& par, int clockwiseDegrees)
+{
+    if (clockwiseDegrees != 90 && clockwiseDegrees != 180 && clockwiseDegrees != 270) return;
+    auto* data = av_packet_side_data_new(&par.coded_side_data, &par.nb_coded_side_data, AV_PKT_DATA_DISPLAYMATRIX, 9 * sizeof(std::int32_t), 0);
+    if (!data) throw std::bad_alloc();
+    av_display_rotation_set(reinterpret_cast<std::int32_t*>(data->data), double(clockwiseDegrees));
+}
+inline int displayRotation(const AVCodecParameters& par)
+{
+    const auto* data = av_packet_side_data_get(par.coded_side_data, par.nb_coded_side_data, AV_PKT_DATA_DISPLAYMATRIX);
+    if (!data || data->size < 9 * sizeof(std::int32_t)) return 0;
+    const auto counterclockwise = av_display_rotation_get(reinterpret_cast<const std::int32_t*>(data->data));
+    if (std::isnan(counterclockwise)) return 0;
+    return ((int(std::lround(-counterclockwise / 90.0)) % 4 + 4) % 4) * 90;
+}
 }

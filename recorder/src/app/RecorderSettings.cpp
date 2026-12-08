@@ -22,6 +22,7 @@ juce::String encode(const UserSettings& s)
         p.setValue(key("cameraEnabled", i), s.cameraEnabled[i]); p.setValue(key("cameraDeviceId", i), s.cameraDeviceIds[i]); p.setValue(key("cameraMode", i), s.cameraModes[i]);
         p.setValue(key("calibrationCameraDeviceId", i), s.calibration.cameraDeviceIds[i]); p.setValue(key("calibrationCameraMode", i), s.calibration.cameraModes[i]);
         p.setValue(key("cameraOffsetSamples", i), static_cast<juce::int64>(s.calibration.cameraOffsetSamples[i]));
+        p.setValue(key("cameraRotation", i), s.cameraRotation[i]);
     }
     juce::Array<juce::var> inputs; for (const int input : s.physicalInputs) inputs.add(input);
     p.setValue("physicalInputs", juce::JSON::toString(inputs, true));
@@ -69,6 +70,7 @@ juce::Result decode(const juce::String& text, UserSettings& out)
         s.cameraEnabled[i] = boolean(key("cameraEnabled", i), i == 0); s.cameraDeviceIds[i] = p.getValue(key("cameraDeviceId", i)); s.cameraModes[i] = p.getValue(key("cameraMode", i));
         s.calibration.cameraDeviceIds[i] = p.getValue(key("calibrationCameraDeviceId", i)); s.calibration.cameraModes[i] = p.getValue(key("calibrationCameraMode", i));
         s.calibration.cameraOffsetSamples[i] = number(key("cameraOffsetSamples", i), 0);
+        s.cameraRotation[i] = static_cast<int>(bounded(key("cameraRotation", i), 0, 0, 270));
     }
     const auto inputs = juce::JSON::parse(p.getValue("physicalInputs", "[]"));
     for (size_t i = 0; i < 8; ++i)
@@ -163,6 +165,7 @@ juce::Result UserSettings::validate(int deviceInputCount) const
             return juce::Result::fail(ko("물리 입력이 다른 마이크 슬롯과 중복됩니다."));
     }
     if (cameraEnabled[0] && cameraEnabled[1] && cameraDeviceIds[0].isNotEmpty() && cameraDeviceIds[0] == cameraDeviceIds[1]) return juce::Result::fail(ko("같은 카메라를 두 번 선택할 수 없습니다."));
+    for (const int rotation : cameraRotation) if (rotation != 0 && rotation != 90 && rotation != 180 && rotation != 270) return juce::Result::fail(ko("카메라 회전 값이 잘못되었습니다."));
     for (const auto& path : recentProjects) if (!juce::File::isAbsolutePath(path)) return juce::Result::fail(ko("최근 프로젝트 위치가 잘못되었습니다."));
     return juce::Result::ok();
 }

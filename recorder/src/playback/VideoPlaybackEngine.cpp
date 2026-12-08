@@ -1176,8 +1176,14 @@ void PreviewPresenter::PlaybackView::run()
         if (!latency.value) throw std::runtime_error("재생 지연 제어 핸들을 사용할 수 없습니다.");
         constexpr char shader[] = R"(
 Texture2D<float4> picture : register(t0); SamplerState linearSampler : register(s0);
+cbuffer View : register(b0) { uint turns; uint3 unused; };
 struct Vertex { float4 p : SV_Position; float2 uv : TEXCOORD0; };
-Vertex vsMain(uint id : SV_VertexID) { Vertex v; v.uv = float2((id << 1) & 2, id & 2); v.p = float4(v.uv.x*2-1, 1-v.uv.y*2, 0, 1); return v; }
+Vertex vsMain(uint id : SV_VertexID)
+{
+    Vertex v; float2 q = float2((id << 1) & 2, id & 2); v.p = float4(q.x*2-1, 1-q.y*2, 0, 1);
+    v.uv = turns == 1 ? float2(q.y, 1 - q.x) : turns == 2 ? float2(1 - q.x, 1 - q.y) : turns == 3 ? float2(1 - q.y, q.x) : q;
+    return v;
+}
 float4 psMain(Vertex v) : SV_Target { return picture.Sample(linearSampler, v.uv); }
 )";
         auto compile = [&](const char* entry, const char* profile)
@@ -1195,6 +1201,9 @@ float4 psMain(Vertex v) : SV_Target { return picture.Sample(linearSampler, v.uv)
         ComPtr<ID3D11SamplerState> sampler; checkHr(device->CreateSamplerState(&sampling, &sampler), "재생용 샘플러를 만들 수 없습니다.");
         D3D11_RASTERIZER_DESC rasterDesc{}; rasterDesc.FillMode = D3D11_FILL_SOLID; rasterDesc.CullMode = D3D11_CULL_NONE; rasterDesc.DepthClipEnable = TRUE;
         ComPtr<ID3D11RasterizerState> raster; checkHr(device->CreateRasterizerState(&rasterDesc, &raster), "재생용 래스터라이저를 만들 수 없습니다.");
+        D3D11_BUFFER_DESC viewDesc{}; viewDesc.ByteWidth = 16; viewDesc.Usage = D3D11_USAGE_DEFAULT; viewDesc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        ComPtr<ID3D11Buffer> viewConstants; checkHr(device->CreateBuffer(&viewDesc, nullptr, &viewConstants), "재생 화면 회전 설정을 준비할 수 없습니다.");
+        unsigned appliedTurns = ~0u;
         ComPtr<ID3D11RenderTargetView> target;
         auto makeTarget = [&]
         {
@@ -1269,10 +1278,20 @@ float4 psMain(Vertex v) : SV_Target { return picture.Sample(linearSampler, v.uv)
                 if (acquire != S_OK) throw std::runtime_error("재생 텍스처 동기화가 실패했거나 중단되었습니다.");
                 struct Release { IDXGIKeyedMutex* p; ~Release() { p->ReleaseSync(1); } } release{keyed.Get()};
                 ComPtr<ID3D11ShaderResourceView> view; checkHr(device->CreateShaderResourceView(shared.Get(), nullptr, &view), "재생용 BGRA 텍스처를 표시할 수 없습니다.");
-                const auto scale = (std::min)(static_cast<float>(desc.Width) / surface.width, static_cast<float>(desc.Height) / surface.height);
-                const D3D11_VIEWPORT viewport{(desc.Width - surface.width * scale) / 2, (desc.Height - surface.height * scale) / 2,
-                    surface.width * scale, surface.height * scale, 0, 1};
+                // Each take plays turned the way its MP4 says (the camera rotation when it was recorded).
+                const auto quarter = PreviewPresenter::quarterTurns(displayed->source ? displayed->source->rotation : 0);
+                if (quarter != appliedTurns)
+                {
+                    const unsigned constants[4] = {quarter, 0, 0, 0};
+                    context->UpdateSubresource(viewConstants.Get(), 0, nullptr, constants, 0, 0); appliedTurns = quarter;
+                }
+                const auto shownWidth = static_cast<float>(quarter & 1u ? surface.height : surface.width);
+                const auto shownHeight = static_cast<float>(quarter & 1u ? surface.width : surface.height);
+                const auto scale = (std::min)(static_cast<float>(desc.Width) / shownWidth, static_cast<float>(desc.Height) / shownHeight);
+                const D3D11_VIEWPORT viewport{(desc.Width - shownWidth * scale) / 2, (desc.Height - shownHeight * scale) / 2,
+                    shownWidth * scale, shownHeight * scale, 0, 1};
                 context->RSSetViewports(1, &viewport); context->RSSetState(raster.Get());
+                auto* viewBuffer = viewConstants.Get(); context->VSSetConstantBuffers(0, 1, &viewBuffer);
                 auto* renderTarget = target.Get(); context->OMSetRenderTargets(1, &renderTarget, nullptr);
                 context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
                 context->VSSetShader(vs.Get(), nullptr, 0); context->PSSetShader(ps.Get(), nullptr, 0);

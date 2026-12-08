@@ -72,6 +72,7 @@ public:
         std::uint64_t cameraGeneration = 0;
         std::shared_ptr<CaptureTelemetry> cameraTelemetry; // optional external capture notifications
         Camera2 camera2; // immutable for this take; disabled/missing means no asset or stream
+        std::array<int, 2> cameraRotation{}; // clockwise 0/90/180/270, frozen into each camera's MP4 at prepare
         std::array<std::optional<CalibrationProfile>, 2> calibration;
         std::array<std::string, 2> exposure{"uncontrolled", "uncontrolled"};
         std::vector<int> outputMapping; // ordered physical outputs, from the device configuration

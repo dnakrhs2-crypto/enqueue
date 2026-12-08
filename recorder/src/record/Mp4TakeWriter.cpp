@@ -165,7 +165,7 @@ struct Mp4TakeWriter::State
     }
 };
 Mp4TakeWriter::Mp4TakeWriter(const juce::File& file, const AVCodecContext& video, const AVCodecContext& audio,
-                           FileIoFaultAdapter* faults, recovery::Hook hook)
+                           FileIoFaultAdapter* faults, recovery::Hook hook, int clockwiseRotation)
     : state(std::make_unique<State>(file, faults, std::move(hook)))
 {
     auto& s = *state;
@@ -181,7 +181,7 @@ Mp4TakeWriter::Mp4TakeWriter(const juce::File& file, const AVCodecContext& video
         auto* stream = avformat_new_stream(s.format, nullptr); if (!stream) throw std::bad_alloc();
         stream->id = stream->index + 1; stream->time_base = codec->time_base;
         ffCheckLocalized(avcodec_parameters_from_context(stream->codecpar, codec), "MP4 코덱 설정을 복사할 수 없습니다.");
-        if (codec == &video) stream->avg_frame_rate = codec->framerate;
+        if (codec == &video) { stream->avg_frame_rate = codec->framerate; setDisplayRotation(*stream->codecpar, clockwiseRotation); }
     }
     s.format->avoid_negative_ts = AVFMT_AVOID_NEG_TS_DISABLED;
     s.format->max_interleave_delta = 250000;

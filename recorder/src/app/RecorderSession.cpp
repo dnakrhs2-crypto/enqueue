@@ -241,6 +241,7 @@ void RecorderSession::presentLive()
         try
         {
             cameras[i]->presenter = std::make_unique<PreviewPresenter>(static_cast<HWND>(hosts[i]), *cameras[i]->pool, cameras[i]->telemetry, 1920, 1080);
+            cameras[i]->presenter->setRotation(current.cameraRotation[i]);
             cameras[i]->presenter->start();
         }
         catch (const std::exception& e)
@@ -282,6 +283,7 @@ juce::Result RecorderSession::record()
     { lifecycle->end(RecorderLifecycle::recording); error = k("녹화 오디오를 준비할 수 없습니다."); return juce::Result::fail(error); }
     clearPlayback(); wantPlay = pendingLatest = false; presentLive(); error.clear(); notice.clear(); recordedMarkers.clear(); peaksPublished.clear();
     c.cameraSymbolicLink = current.cameraDeviceIds[0].toStdString(); c.cameraMode = cameras[0]->mode;
+    c.cameraRotation = current.cameraRotation;
     c.projectFps = int(document.getProject().fps.numerator); c.externalCapture = true;
     c.cameraGeneration = cameras[0]->capture->generation();
     c.camera2.enabled = cameraReady(1);
@@ -516,6 +518,10 @@ Sample RecorderSession::elapsed() const
 void RecorderSession::setMonitoring(std::uint8_t mask) { audio.setInputMonitoring(mask != 0, mask); }
 void RecorderSession::updateMicrophoneSettings(const UserSettings& settings)
 { current.microphoneNames = settings.microphoneNames; current.microphoneArmed = settings.microphoneArmed; }
+void RecorderSession::setCameraRotation(const UserSettings& settings)
+{ current.cameraRotation = settings.cameraRotation; applyCameraRotation(); }
+void RecorderSession::applyCameraRotation()
+{ for (unsigned i = 0; i < 2; ++i) if (cameras[i] && cameras[i]->presenter) cameras[i]->presenter->setRotation(current.cameraRotation[i]); }
 void RecorderSession::addMarker()
 {
     addMarker(k("마커"), recording() ? take.placementSample() + elapsed() : playhead());
@@ -609,7 +615,7 @@ void RecorderSession::tick()
         catch (...) { for (auto& cam : cameras) cam.reset(); configurationFailed(k("알 수 없는 장치 작업 오류")); }
         if (collected)
         {
-        current = result.settings; device = audio.deviceInfo();
+        current = result.settings; device = audio.deviceInfo(); applyCameraRotation();
         lifecycle->end(RecorderLifecycle::configuring);
         adoptDeviceSampleRate(document, device.sampleRate);
         notice.clear(); if (result.result.failed()) error = result.result.getErrorMessage();
@@ -684,7 +690,7 @@ void RecorderSession::tick()
         auto& cam = *cameras[i];
         if (cameraReady(i) && hosts[i] && !playback && cam.previewRecovery.retry(IoHealth::now(), [&]
         {
-            try { cam.presenter = std::make_unique<PreviewPresenter>(static_cast<HWND>(hosts[i]), *cam.pool, cam.telemetry, 1920, 1080); cam.presenter->start(); return true; }
+            try { cam.presenter = std::make_unique<PreviewPresenter>(static_cast<HWND>(hosts[i]), *cam.pool, cam.telemetry, 1920, 1080); cam.presenter->setRotation(current.cameraRotation[i]); cam.presenter->start(); return true; }
             catch (...) { cam.presenter.reset(); return false; }
         })) { cam.displayFailed = false; if (error == recorderFaultText(RecorderFault::gpuRemoved)) error.clear(); }
     }

@@ -23,6 +23,9 @@ struct UserSettings
     std::uint32_t preferredSampleRate = 48000;
     std::array<juce::String, 2> cameraDeviceIds, cameraModes;
     std::array<bool, 2> cameraEnabled {true, false};
+    // Clockwise 0/90/180/270 per camera: turns the live preview and is written into each new take's MP4 as display
+    // rotation. Coded frames stay 1920x1080, so a take keeps the rotation it was recorded with.
+    std::array<int, 2> cameraRotation {0, 0};
     std::vector<int> physicalInputs;
     std::array<bool, 8> stereoSlots{}; // physicalInputs is L; R is L+1. Missing settings stay mono.
     std::array<juce::String, 8> microphoneNames;

@@ -36,6 +36,8 @@ public:
     void addMarker(const juce::String& name, Sample at, const juce::String& colour = "#4c8dff");
     void setMonitoring(std::uint8_t mask);
     void updateMicrophoneSettings(const UserSettings&);
+    // Live preview turns at once; the next take's MP4 carries it. Recording takes keep the rotation they started with.
+    void setCameraRotation(const UserSettings&);
     void refreshPlaybackPlan();
     void projectChanged();
     void tick();
@@ -92,6 +94,7 @@ private:
     class SharedOutput;
     void clearPlayback();
     void presentLive();
+    void applyCameraRotation();
     void preparePlayback();
     void configurePlacement(TakeController::Config&);
     std::unique_ptr<PreparedPlan> collectPreparedPlan();

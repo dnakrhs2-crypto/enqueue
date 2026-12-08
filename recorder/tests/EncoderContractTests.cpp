@@ -159,6 +159,33 @@ int runEncoderContractTests()
         rejects([&]{ writer.finalize(); }); rejects([&]{ Mp4TakeWriter duplicate(file,*video,audio.context()); });
         std::cout << "Offline hybrid fixture: " << file.getFullPathName() << "; trailerMs=" << report["trailerMs"].toString() << '\n';
     });
+    s.test("camera rotation is written as MP4 display rotation and read back clockwise", []
+    {
+        for (const int rotation : {0, 90, 180, 270})
+        {
+            auto video = fixtureEncoder(); auto frame = fixtureFrame(); auto packet = ffPacket(); ReferenceMixWriter audio;
+            for (int y = 0; y < 8; ++y) std::memset(frame->data[0] + y * frame->linesize[0], 235, 8); // bright top-left quarter
+            const auto file = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("RecorderRotation" + juce::String(rotation) + "-" + juce::Uuid().toString() + ".mp4");
+            {
+                Mp4TakeWriter writer(file, *video, audio.context(), nullptr, {}, rotation);
+                const PacketSink audioSink = [&](const AVPacket& p){ writer.audio(p); };
+                const auto receive = [&]
+                {
+                    for (;;) { const auto result = avcodec_receive_packet(video.get(), packet.get()); if (result == AVERROR(EAGAIN) || result == AVERROR_EOF) break;
+                        ffCheck(result, "Rotated fixture video packet"); if (!packet->duration) packet->duration = 1; writer.video(*packet); av_packet_unref(packet.get()); }
+                };
+                for (int i = 0; i < 31; ++i) { audio.advance((i + 1) * 1600, audioSink); frame->pts = i; ffCheck(avcodec_send_frame(video.get(), frame.get()), "Encode rotated fixture"); receive(); }
+                ffCheck(avcodec_send_frame(video.get(), nullptr), "Drain rotated fixture"); receive(); audio.finish(31 * 1600, audioSink); writer.finalize();
+            }
+            {
+                struct Input { AVFormatContext* p = nullptr; ~Input(){ avformat_close_input(&p); } } input;
+                ffCheck(avformat_open_input(&input.p, file.getFullPathName().toRawUTF8(), nullptr, nullptr), "Open rotated MP4");
+                ffCheck(avformat_find_stream_info(input.p, nullptr), "Read rotated MP4 streams");
+                require(displayRotation(*input.p->streams[0]->codecpar) == rotation, "Display rotation survives the hybrid MP4 round trip");
+            }
+            if (rotation == 90) std::cout << "Rotated fixture (90 clockwise): " << file.getFullPathName() << '\n'; else file.deleteFile();
+        }
+    });
     s.test("abandoned writer preserves recording file, no destructor trailer or rename", []
     {
         const auto file=juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("RecorderAbandoned-"+juce::Uuid().toString()+".mp4");

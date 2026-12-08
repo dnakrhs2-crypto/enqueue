@@ -30,7 +30,9 @@ struct ExportVerificationObserver
 class FinalMp4Writer
 {
 public:
-    FinalMp4Writer(juce::File partialFile, const AVCodecContext& video, const AVCodecContext& audio, FileIoFaultAdapter* = nullptr);
+    // clockwiseRotation 90/180/270 is written as the video track's display rotation; 0 writes none.
+    FinalMp4Writer(juce::File partialFile, const AVCodecContext& video, const AVCodecContext& audio, FileIoFaultAdapter* = nullptr,
+                   int clockwiseRotation = 0);
     ~FinalMp4Writer();
     FinalMp4Writer(const FinalMp4Writer&) = delete;
     void video(const AVPacket&);

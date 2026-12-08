@@ -11,6 +11,7 @@ struct NvencProfile
     int fps = 60;
     std::string preset = "p5";
     static constexpr int hardwareSurfaces = 4;
+    int displayRotation = 0; // clockwise camera rotation for the take's MP4; frames stay 1920x1080
     void validate() const;
     int surfaceLimit() const { return fps == 60 ? 15 : 8; }
     int cpuSurfaces() const { return surfaceLimit() - hardwareSurfaces; }

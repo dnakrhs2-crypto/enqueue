@@ -108,7 +108,7 @@ std::shared_ptr<const VideoIndex> MediaIndex::openVideo(const juce::File& file, 
     const int lengthBytes = (codec->extradata[4] & 3) + 1;
     result->timeBaseNum = stream->time_base.num; result->timeBaseDen = stream->time_base.den;
     result->startPts = stream->start_time == AV_NOPTS_VALUE ? 0 : stream->start_time;
-    result->width = codec->width; result->height = codec->height;
+    result->width = codec->width; result->height = codec->height; result->rotation = displayRotation(*codec);
     auto packet = ffPacket(); int code = 0;
     while ((code = av_read_frame(input.value, packet.get())) >= 0)
     {

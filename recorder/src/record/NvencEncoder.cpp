@@ -18,6 +18,7 @@ juce::var NvencProfile::toJson() const
     jsonSet(value, "bFrames", 0); jsonSet(value, "rc-lookahead", 0); jsonSet(value, "multipass", "disabled");
     jsonSet(value, "surfaceLimit", surfaceLimit()); jsonSet(value, "cpuSurfaceCapacity", cpuSurfaces());
     jsonSet(value, "nvencSurfaces", hardwareSurfaces); jsonSet(value, "delay", 0);
+    if (displayRotation) jsonSet(value, "displayRotationClockwise", displayRotation);
     jsonSet(value, "colour", VideoSurface::outputFormat);
     jsonSet(value, "inputPath", "CPU NV12; one copy from decoded preview-owned bytes into a separate AVFrame pool, then FFmpeg/NVENC host-to-device upload. No D3D11/CUDA interop.");
     return value;

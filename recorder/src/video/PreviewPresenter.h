@@ -15,6 +15,10 @@ public:
     ~PreviewPresenter();
     void start(std::shared_future<void> measurementStart = {});
     void stop();
+    // Clockwise 0/90/180/270; any thread, takes effect on the next presented frame. Other values show unturned.
+    void setRotation(int clockwiseDegrees) noexcept;
+    static unsigned quarterTurns(int clockwiseDegrees) noexcept
+    { return clockwiseDegrees == 90 ? 1u : clockwiseDegrees == 180 ? 2u : clockwiseDegrees == 270 ? 3u : 0u; }
     bool finished() const noexcept;
     // Read after stop only.
     const std::string& error() const noexcept;

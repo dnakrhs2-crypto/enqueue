@@ -71,7 +71,8 @@ struct FinalMp4Writer::State
         lastDts[stream] = p.dts; ++packets[stream];
     }
 };
-FinalMp4Writer::FinalMp4Writer(juce::File partial, const AVCodecContext& video, const AVCodecContext& audio, FileIoFaultAdapter* faults)
+FinalMp4Writer::FinalMp4Writer(juce::File partial, const AVCodecContext& video, const AVCodecContext& audio, FileIoFaultAdapter* faults,
+                               int clockwiseRotation)
     : state(std::make_unique<State>(std::move(partial), faults))
 {
     auto& s = *state;
@@ -84,7 +85,7 @@ FinalMp4Writer::FinalMp4Writer(juce::File partial, const AVCodecContext& video, 
         auto* stream = avformat_new_stream(s.format, nullptr); if (!stream) throw std::bad_alloc();
         stream->id = stream->index + 1; stream->time_base = c->time_base; s.bases[stream->index] = c->time_base;
         ffCheckLocalized(avcodec_parameters_from_context(stream->codecpar, c), "최종본의 코덱 설정을 복사할 수 없습니다.");
-        if (c == &video) stream->avg_frame_rate = c->framerate;
+        if (c == &video) { stream->avg_frame_rate = c->framerate; setDisplayRotation(*stream->codecpar, clockwiseRotation); }
     }
     s.format->avoid_negative_ts = AVFMT_AVOID_NEG_TS_DISABLED; s.format->max_interleave_delta = 250000;
     auto* buffer = static_cast<std::uint8_t*>(av_malloc(65536)); if (!buffer) throw std::bad_alloc();
@@ -368,13 +369,16 @@ juce::var FinalVideoExporter::run(const ExportJob& j, const FinalExportSelection
     auto bindings = TimelineExporter::openSources(j, selection.audio, control);
     ExportAudioRenderer pcm(j, std::move(bindings), selection.audio);
     MediaIndex media; std::map<Id, std::shared_ptr<const VideoIndex>> indexes;
+    int rotation = -1; // one file has one display rotation: the first take in the range decides (a camera keeps its mount)
     for (const auto& t : j.plan().tracks) if (t.kind == selection.video) for (const auto& s : t.spans)
         if (!s.isGap() && s.timeline.start < j.range.startSample + j.range.sampleCount && s.timeline.start + s.timeline.length > j.range.startSample && !indexes.count(s.assetId))
     {
         control.checkpoint(); const auto* a = j.snapshot.media->findAsset(s.assetId);
         exportRequire(a && a->kind == AssetKind::camera && a->chunks.empty() && isProjectRelativePath(a->relativePath), "카메라를 내보내려면 마무리된 MP4 소재가 필요합니다.");
         auto index = media.openVideo(j.projectDirectory.getChildFile(a->relativePath), j.snapshot.Fs);
-        exportRequire(index->width == 1920 && index->height == 1080, "카메라를 내보내려면 1080p 소재가 필요합니다."); indexes.emplace(s.assetId, std::move(index));
+        exportRequire(index->width == 1920 && index->height == 1080, "카메라를 내보내려면 1080p 소재가 필요합니다.");
+        if (rotation < 0) rotation = index->rotation;
+        indexes.emplace(s.assetId, std::move(index));
     }
     for (const auto& t : j.plan().tracks) if (t.kind == selection.video) for (const auto& s : t.spans)
         if (!s.isGap() && s.timeline.start < j.range.startSample + j.range.sampleCount && s.timeline.start + s.timeline.length > j.range.startSample)
@@ -395,7 +399,7 @@ juce::var FinalVideoExporter::run(const ExportJob& j, const FinalExportSelection
     std::vector<SampleRange> blackRuns;
     std::vector<float> left(16384), right(left.size()), stereo(left.size() * 2);
     {
-        FinalMp4Writer mux(partial, encoder.context(), aac.context(), faults);
+        FinalMp4Writer mux(partial, encoder.context(), aac.context(), faults, (std::max)(rotation, 0));
         const PacketSink videoSink = [&](const AVPacket& p) { control.checkpoint(); mux.video(p); };
         const PacketSink audioSink = [&](const AVPacket& p) { control.checkpoint(); mux.audio(p); };
         Id decoderAsset; std::unique_ptr<ExportDecoder> decoder;

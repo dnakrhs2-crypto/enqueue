@@ -26,6 +26,7 @@ public:
     juce::TextButton startButton {ko("녹화 시작")}, stopButton {ko("정지")}, markerButton {ko("마커 추가")};
     std::function<void(unsigned, bool)> onArm, onMonitor;
     std::function<void(unsigned, juce::String)> onName;
+    std::function<void(unsigned)> onRotate; // camera index; each press turns that camera 90 degrees clockwise
 private:
     class CameraCard : public juce::Component
     {
@@ -35,6 +36,7 @@ private:
         void paint(juce::Graphics&) override;
         void resized() override;
         juce::HWNDComponent host;
+        juce::TextButton rotate;
         juce::String caption, placeholder;
         bool showVideo = false;
         bool liveSeen = false;

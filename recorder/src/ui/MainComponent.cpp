@@ -41,6 +41,8 @@ MainComponent::MainComponent(RecorderDocument& d, RecorderSettings& s, TakeContr
     { const auto r = session.audioEngine().arm(i, on); if (r.failed()) showError(r.getErrorMessage()); else { auto next = settings.get(); next.microphoneArmed[i] = on; settings.set(next); session.updateMicrophoneSettings(next); persistSettings(); if (cameraPanel) cameraPanel->setSettings(next); } refreshPending = true; };
     recordView.onMonitor = [this, mask = std::uint8_t{0}](unsigned i, bool on) mutable { mask = std::uint8_t(on ? mask | (1u << i) : mask & ~(1u << i)); session.setMonitoring(mask); };
     recordView.onName = [this](unsigned i, const juce::String& name) { auto next = settings.get(); next.microphoneNames[i] = name; settings.set(next); session.updateMicrophoneSettings(next); persistSettings(); };
+    recordView.onRotate = [this](unsigned i)
+    { auto next = settings.get(); next.cameraRotation[i] = (next.cameraRotation[i] + 90) % 360; if (settings.set(next).wasOk()) { session.setCameraRotation(next); persistSettings(); } refreshPending = true; };
     auto& t = timelineView.transport; t.play.onClick = [this] { session.play(); }; t.stop.onClick = [this] { session.stopPlayback(); }; t.beginning.onClick = [this] { session.goToStart(); };
     timelineView.onScrub = [this](Sample at, bool released) { session.scrub(at, released); };
     timelineView.onListeningChanged = [this] { session.refreshPlaybackPlan(); };
