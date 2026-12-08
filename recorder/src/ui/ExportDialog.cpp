@@ -371,7 +371,7 @@ void ExportDialog::timerCallback()
     using S = ExportController::State;
     juce::String text;
     if (state.state == S::running) text = ko("내보내는 중 · ") + juce::String(progressValue * 100, 1) + "% · "
-        + (state.progress.etaSeconds ? ko("예상 남은 시간 ") + juce::String(*state.progress.etaSeconds, 0) + ko("초 (실효 처리량 추정)") : ko("남은 시간 계산 중"));
+        + (state.progress.etaSeconds ? ko("예상 남은 시간 ") + juce::String(juce::roundToInt(*state.progress.etaSeconds)) + ko("초 (실효 처리량 추정)") : ko("남은 시간 계산 중"));
     else if (state.state == S::cancelling) text = ko("취소 중 · 현재 작업이 정지될 때까지 기다리는 중입니다.");
     else if (state.state == S::completed) text = ko("완료 · ") + state.outputDirectory.getFullPathName();
     else if (state.state == S::cancelled) text = ko("취소했습니다. 재시도할 수 있습니다.");
