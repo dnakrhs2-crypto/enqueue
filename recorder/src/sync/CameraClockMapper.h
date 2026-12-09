@@ -1,6 +1,7 @@
 #pragma once
 #include "ClockMapper.h"
 #include "record/VideoCfrScheduler.h"
+#include <atomic>
 
 namespace gocue::recorder
 {
@@ -82,15 +83,24 @@ private:
 // in the same device generation, retaining N0 and the ASIO epoch. Negative
 // preroll times remain negative; the owner retains/selects preroll before pushing
 // nonnegative CfrInput into VideoCfrScheduler. now() never applies Lcam.
+// While the live ASIO model is unreadable (its writer preempted mid-publication),
+// published invalid or late, the last valid model of the SAME epoch carries on
+// for heldMasterSeconds past its last observation; a published epoch or rate
+// change still ends the lane at once.
 class CameraSampleTimeMapper final : public CameraTimeMapper
 {
 public:
+    static constexpr double heldMasterSeconds = 10;
     CameraSampleTimeMapper(CameraClockMapper&, std::int64_t originSample, std::uint32_t sampleRate,
                           std::uint64_t masterEpoch, CameraClockSnapshot preparedCamera);
     std::int64_t map(const FrameStamp&) override;
     std::int64_t now(std::int64_t qpc) const override;
     void reanchor() noexcept override { reanchorPending = true; }
+    MasterHoldCounters masterHolds() const noexcept override;
 private:
+    std::optional<ClockSnapshot> liveMaster() const;
+    std::optional<ClockSnapshot> heldMaster() const noexcept;
+    void noteHold(const std::optional<ClockSnapshot>& live, std::int64_t qpc) const noexcept;
     CameraClockMapper& camera;
     std::int64_t origin;
     std::uint32_t rate;
@@ -98,6 +108,9 @@ private:
     std::uint64_t generation;
     bool reanchorPending = true, mapped = false;
     std::int64_t lastTime = 0, timeOffset = 0;
+    mutable std::optional<ClockSnapshot> held; // CFR worker only
+    mutable std::atomic<std::uint64_t> holdsUnreadable{0}, holdsInvalid{0}, holdsStale{0};
+    mutable std::atomic<std::int64_t> maxHoldLagMicroseconds{0};
 };
 // Dubbing uses one prepared ASIO/QPC model to anchor the first camera frame to
 // reserved O0, then absolute MF PTS deltas. Fit epoch churn when output starts

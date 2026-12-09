@@ -4,6 +4,13 @@
 
 namespace gocue::recorder
 {
+// How often a mapper carried on with the last valid master model because the
+// live one was unreadable, invalid or late (take.json diagnostics only).
+struct MasterHoldCounters
+{
+    std::uint64_t unreadable = 0, invalid = 0, stale = 0;
+    std::int64_t maxLagMicroseconds = 0;
+};
 // The scheduler accepts already mapped time. Round 04 can replace this adapter
 // without changing frame selection or the rational grid.
 class CameraTimeMapper
@@ -15,6 +22,7 @@ public:
     // CFR worker only, immediately before mapping the next valid frame. Keep
     // the reserved take origin and output grid; only the source clock restarts.
     virtual void reanchor() noexcept {}
+    virtual MasterHoldCounters masterHolds() const noexcept { return {}; }
 };
 class MfPtsTimeMapper final : public CameraTimeMapper
 {

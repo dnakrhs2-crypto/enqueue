@@ -1,4 +1,6 @@
 #include "CameraClockMapper.h"
+#include <algorithm>
+#include <cmath>
 #include <stdexcept>
 #include <thread>
 
@@ -199,18 +201,62 @@ CameraSampleTimeMapper::CameraSampleTimeMapper(CameraClockMapper& mapper, std::i
     : camera(mapper), origin(n0), rate(fs), audioEpoch(a), videoEpoch(prepared.epoch), generation(prepared.generation)
 {
     if (!fs || !a || !prepared.epoch || !prepared.valid) throw std::invalid_argument("CFR adapter requires rate and prepared clocks");
+    if (const auto master = camera.masterClock().snapshot(); master && master->valid && master->epoch == a && master->nominalSampleRate == fs)
+        held = *master;
+}
+// One read of the live ASIO model. A published epoch or rate change ends the
+// lane; a valid model of this take's epoch becomes the held model.
+std::optional<ClockSnapshot> CameraSampleTimeMapper::liveMaster() const
+{
+    const auto live = camera.masterClock().snapshot();
+    if (live && (live->epoch != audioEpoch || live->nominalSampleRate != rate))
+        throw std::runtime_error("CFR clock epoch/rate changed; stop take/mark camera gap");
+    if (live && live->valid) held = *live;
+    return live;
+}
+// 2026-12-08: three long takes lost their camera minutes in while audio recorded
+// on ("CFR deadline clock unavailable"). The ASIO epoch never changed; the live
+// model was only momentarily unusable for the CFR worker (sync worker late, or
+// preempted inside the seqlock publication). Bridge that with the last valid
+// model of the same epoch instead of ending the camera for the rest of the take.
+std::optional<ClockSnapshot> CameraSampleTimeMapper::heldMaster() const noexcept
+{
+    if (!held) return {};
+    auto bridge = *held;
+    bridge.extrapolationTicks = std::max(bridge.extrapolationTicks,
+        static_cast<std::int64_t>(heldMasterSeconds * static_cast<double>(bridge.qpcFrequency)));
+    return bridge;
+}
+void CameraSampleTimeMapper::noteHold(const std::optional<ClockSnapshot>& live, std::int64_t qpc) const noexcept
+{
+    (!live ? holdsUnreadable : !live->valid ? holdsInvalid : holdsStale).fetch_add(1, std::memory_order_relaxed);
+    const auto lag = held ? subtract(qpc, held->observedThroughQpc) : std::nullopt;
+    if (!lag || held->qpcFrequency <= 0) return;
+    const auto microseconds = std::llround(static_cast<double>(*lag) * 1e6 / static_cast<double>(held->qpcFrequency));
+    if (microseconds > maxHoldLagMicroseconds.load(std::memory_order_relaxed))
+        maxHoldLagMicroseconds.store(microseconds, std::memory_order_relaxed);
+}
+MasterHoldCounters CameraSampleTimeMapper::masterHolds() const noexcept
+{
+    return {holdsUnreadable.load(std::memory_order_relaxed), holdsInvalid.load(std::memory_order_relaxed),
+            holdsStale.load(std::memory_order_relaxed), maxHoldLagMicroseconds.load(std::memory_order_relaxed)};
 }
 std::int64_t CameraSampleTimeMapper::map(const FrameStamp& stamp)
 {
     for (unsigned attempt = 0; attempt < 8; ++attempt)
     {
-        const auto audio = camera.masterClock().snapshot();
+        const auto audio = liveMaster();
         const auto video = camera.snapshot();
-        if ((audio && (audio->epoch != audioEpoch || audio->nominalSampleRate != rate))
-            || (video && (video->generation != generation || (!reanchorPending && video->epoch != videoEpoch))))
+        if (video && (video->generation != generation || (!reanchorPending && video->epoch != videoEpoch)))
             throw std::runtime_error("CFR clock epoch/rate changed; stop take/mark camera gap");
         if (reanchorPending && video && video->valid) videoEpoch = video->epoch;
-        const auto sample = audio ? camera.captureSample(stamp, *audio) : std::nullopt;
+        auto sample = audio ? camera.captureSample(stamp, *audio) : std::nullopt;
+        if (!sample)
+        {
+            const auto bridge = heldMaster();
+            sample = bridge ? camera.captureSample(stamp, *bridge) : std::nullopt;
+            if (sample) noteHold(audio, sample->captureQpc);
+        }
         if (sample)
         {
             if (sample->masterEpoch != audioEpoch || sample->cameraEpoch != videoEpoch) throw std::runtime_error("CFR clock epoch changed");
@@ -243,12 +289,17 @@ std::int64_t CameraSampleTimeMapper::now(std::int64_t qpc) const
 {
     for (unsigned attempt = 0; attempt < 8; ++attempt)
     {
-        const auto audio = camera.masterClock().snapshot(); const auto video = camera.snapshot();
-        if ((audio && (audio->epoch != audioEpoch || audio->nominalSampleRate != rate)) || (video && video->epoch != videoEpoch))
-            throw std::runtime_error("CFR clock epoch changed");
-        if (audio && video)
+        const auto audio = liveMaster(); const auto video = camera.snapshot();
+        if (video && video->epoch != videoEpoch) throw std::runtime_error("CFR clock epoch changed");
+        if (video)
         {
-            const auto sample = audio->mapToSample(qpc);
+            auto sample = audio ? audio->mapToSample(qpc) : std::nullopt;
+            if (!sample)
+            {
+                const auto bridge = heldMaster();
+                sample = bridge ? bridge->mapToSample(qpc) : std::nullopt;
+                if (sample) noteHold(audio, qpc);
+            }
             const auto delta = sample ? subtract(*sample, origin) : std::nullopt;
             const auto time = delta ? sampleToTime100ns(*delta, rate) : std::nullopt;
             if (time) return *time;

@@ -261,6 +261,51 @@ int runClockMapperTests()
         f = frame(601); camera.observe(f); require(adapter.map(f) == 66666, "mapped CFR sample time wrong");
         master.reset(); rejects([&]{ adapter.now(f.callback); }); rejects([&]{ adapter.map(f); });
     });
+    suite.test("CFR adapter holds the ASIO model while its publication lags past 0.5 s", []
+    {
+        // 2026-12-08: the sync worker published the master model late and the
+        // camera lane stopped for the rest of every long take with "CFR deadline
+        // clock unavailable" while audio recorded on. The sample clock was fine.
+        ClockMapper master(hz); const auto audio = ready(master); CameraClockMapper camera(master, hz, {60, 1}, 100000);
+        auto f = frame(600); camera.observe(f);
+        CameraSampleTimeMapper adapter(camera, s0 + 480000, 48000, audio.epoch, *camera.snapshot());
+        require(adapter.map(f) == -100000, "fresh frame mapping changed");
+        const auto late = audio.observedThroughQpc + hz * 6 / 10;
+        require(!master.snapshot()->mapToSample(late), "fixture: live model is not stale");
+        require(adapter.now(late) == 6000000, "late deadline did not extrapolate the held ASIO model");
+        for (std::uint64_t i = 601; i <= 636; ++i) { f = frame(i); camera.observe(f); }
+        require(adapter.map(f) == 5900000, "late frame did not map with the held ASIO model");
+        const auto holds = adapter.masterHolds();
+        require(holds.stale == 2 && holds.unreadable == 0 && holds.invalid == 0 && holds.maxLagMicroseconds == 600000, "hold diagnostics wrong");
+        rejects([&]{ adapter.now(audio.observedThroughQpc + hz * 11); });
+        master.reset(); rejects([&]{ adapter.now(late); }); rejects([&]{ adapter.map(f); });
+    });
+    suite.test("CFR adapter keeps the last valid ASIO model through a same-epoch invalid refit", []
+    {
+        ClockMapper master(hz); const auto audio = ready(master); CameraClockMapper camera(master, hz, {60, 1}, 100000);
+        std::uint64_t next = 600; auto f = frame(next++); camera.observe(f);
+        CameraSampleTimeMapper adapter(camera, s0 + 480000, 48000, audio.epoch, *camera.snapshot());
+        require(adapter.map(f) == -100000, "fresh frame mapping changed");
+        // Callbacks drift 3% late with no sample, sequence or time-jump discontinuity:
+        // the epoch stays, but the refit leaves the 1% slope gate and is published invalid.
+        auto lastValid = audio; auto q = audio.observedThroughQpc;
+        for (std::uint64_t i = 1001; i < 4000; ++i)
+        {
+            auto s = stamp(i); q += 103000; s.callbackQpc = q; master.observe(s);
+            while (frame(next).callback <= q) { f = frame(next++); camera.observe(f); }
+            const auto live = *master.snapshot();
+            if (!live.valid) break;
+            lastValid = live; adapter.now(q); // the CFR loop reads the model every few milliseconds
+        }
+        const auto invalid = *master.snapshot();
+        require(!invalid.valid && invalid.epoch == audio.epoch, "fixture: drift did not publish a same-epoch invalid model");
+        auto bridge = lastValid; bridge.extrapolationTicks = static_cast<std::int64_t>(CameraSampleTimeMapper::heldMasterSeconds * hz);
+        const auto deadline = sampleToTime100ns(*bridge.mapToSample(q) - (s0 + 480000), 48000);
+        require(adapter.now(q) == *deadline, "invalid refit ended or moved the deadline clock");
+        const auto capture = camera.captureSample(f, bridge);
+        require(capture && adapter.map(f) == *sampleToTime100ns(capture->sample - (s0 + 480000), 48000), "invalid refit ended frame mapping");
+        require(adapter.masterHolds().invalid == 2, "invalid hold not counted");
+    });
     suite.test("Calibration binds stereo input pair and rejects stale mono mapping", []
     {
         auto p = profile(); p.key.inputMapping = {6,2,3};
