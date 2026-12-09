@@ -17,6 +17,17 @@
 <main class="wrap">
   <h1 style="font-size:28px;margin-top:12px">바뀐 점</h1>
   <p class="meta" style="margin-top:6px">버전별 변경 사항. 최신 버전이 맨 위입니다.</p>
+  <article class="notes"><h2>LiveMix 0.28.0</h2>
+<ul>
+  <li><b>레코딩 저장 경로.</b> 위 메뉴 [레코딩]을 누르면 녹음 폴더부터 고릅니다. 레코딩 세션이 든 폴더면 그 세션을 열고, 빈 폴더면 그 폴더에 새 세션을, 다른 것이 든 폴더면 그 안에 ‘레코딩_날짜’ 폴더를 만들어 새 세션을 만듭니다. 레코딩 창의 ‘세션 > 새 세션’도 같습니다.</li>
+  <li><b>자동 백업.</b> 레코딩 창이 열려 있는 동안 3분마다, 바뀐 것이 있으면 세션 폴더의 ‘Session File Backups’에 백업을 남깁니다. 15개가 넘으면 오래된 것부터 지웁니다. 백업을 ‘세션 > 열기’로 열어 저장하면 원래 세션 파일에 들어갑니다. 열어 보기만 하고 닫으면 원래 세션 파일은 그대로입니다.</li>
+  <li><b>녹음 키 R.</b> 레코딩 창에서 R을 누르면 녹음을 시작합니다. 다른 창이나 다른 프로그램에서는 먹지 않습니다. 키는 설정의 ‘레코딩’에서 바꿉니다. 멈춤은 그대로 스페이스바.</li>
+  <li><b>오디오 불러오기.</b> 레코딩 창 메뉴 [세션] 옆 [오디오 불러오기]로 WAV·MP3·FLAC 등을 불러옵니다. 샘플레이트가 다르면 세션 샘플레이트로 바꿔 24비트 WAV로 세션 폴더에 넣고, 고른 트랙부터 파일 하나에 트랙 하나씩 재생 위치에 놓습니다.</li>
+  <li><b>멈춘 뒤 위치.</b> 재생 단추 밑의 루프 단추: 켜짐(파랑) = 재생을 멈추면 처음 시점으로, 꺼짐 = 멈춘 시점에 남습니다.</li>
+  <li><b>보기.</b> G·H로 가로 축소·확대, 아래 막대의 물결 단추(또는 Ctrl+Alt+[ ])로 파형 크기 축소·확대, 트랙 경계선을 위아래로 끌면 트랙 높이가 바뀝니다(세션에 저장).</li>
+  <li><b>English.</b> Recording folder: [Recording] in the top menu asks for the recording folder first. A folder with a recording session opens it, an empty folder becomes the new session's folder, and any other folder gets a new ‘레코딩_date’ folder for it; Session &gt; New session does the same. Automatic backup: while the recording window is open, every 3 minutes, when something changed, a backup goes to ‘Session File Backups’ in the session folder; past 15 the oldest are removed. Open a backup with Session &gt; Open and save it to put it into the original session file; only looking at it leaves that file as it was. R starts a take in the recording window only (not in other windows or programs); change the key under ‘Recording’ in the settings; Space still stops. Import audio, next to Session in the recording window: WAV, MP3, FLAC and more, converted to the session's sample rate as 24-bit WAV in the session folder, one file per track from the chosen track down, at the playhead. The loop button under Play: on (blue) = playback that stops goes back to where it started, off = it stays where it stopped. G and H zoom out and in, the wave buttons in the bottom bar (or Ctrl+Alt+[ ]) make the waveforms smaller or bigger, and dragging the line between tracks up or down changes a track's height (saved with the session).</li>
+  <li><b>日本語.</b> 録音フォルダー: 上のメニューの[レコーディング]で、まず録音フォルダーを選びます。レコーディングセッションのあるフォルダーはそのセッションを開き、空のフォルダーはそこが新しいセッションのフォルダーになり、ほかのものがあるフォルダーにはその中に「레코딩_日付」フォルダーを作ります。「セッション > 新規セッション」も同じです。自動バックアップ: レコーディングウィンドウが開いている間、3分ごとに変更があればセッションフォルダーの「Session File Backups」に残し、15個を超えると古いものから消します。バックアップは「セッション > 開く」で開いて保存すると元のセッションファイルに入ります。開いて見るだけなら元のファイルはそのままです。レコーディングウィンドウでRを押すと録音開始(ほかのウィンドウ・ほかのプログラムでは効きません)。キーは設定の「レコーディング」で変えます。停止はそのままスペースキー。レコーディングウィンドウのメニュー[セッション]の隣の[オーディオを読み込む]で、WAV・MP3・FLACなどをセッションのサンプルレートの24ビットWAVに変えてセッションフォルダーに入れ、選んだトラックから1ファイル1トラックずつ再生位置に置きます。再生ボタンの下のループボタン: オン(青) = 停止すると再生を始めた位置へ、オフ = 止めた位置に残ります。G・Hで横の縮小・拡大、下のバーの波ボタン(またはCtrl+Alt+[ ])で波形の大きさ、トラックの境目を上下にドラッグでトラックの高さ(セッションに保存)。</li>
+</ul></article>
   <article class="notes"><h2>LiveMix 0.27.0</h2>
 <ul>
   <li><b>레코딩.</b> 위 메뉴 ‘도움말’ 옆 [레코딩]을 누르면 따로 된 레코딩 창이 열립니다(크기 조절 가능). 마이크 채널마다 트랙 하나(최대 8개)로, 플러그인과 상관없이 원음을 LiveMix 샘플레이트·24비트 WAV로 녹음합니다. 트랙 머리의 ● I S M = 녹음 대기·그 마이크의 ON/OFF·솔로·뮤트.</li>
