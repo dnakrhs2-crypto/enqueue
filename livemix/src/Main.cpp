@@ -372,6 +372,7 @@ public:
         {
             settings->setWindowState (mainWindow->getWindowStateAsString());
             mainWindow->getMainComponent().saveIfDirty();
+            mainWindow->getMainComponent().saveRecordingIfDirty();
         }
 
         if (controlServer != nullptr)
@@ -412,7 +413,7 @@ public:
         if (document->isDirty())
             showWindow();   // the question below must be seen, also from the tray
 
-        mainWindow->getMainComponent().withSessionSecured ([restarting]
+        mainWindow->getMainComponent().secureBeforeQuit ([restarting]
         {
             // This continuation runs only after any save/quit question has succeeded. Cancellation leaves
             // control live. No remote edit can slip between confirmed quit and shutdown's final save.

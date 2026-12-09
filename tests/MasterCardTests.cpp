@@ -143,7 +143,9 @@ public:
         {
             const bool wide = width == 1400, narrow = width == 428;
             // The middle tier's latency row drops below the chain at 960: the record button joined LUFS (approved A, 10/26).
-            const int recordSlot = juce::jmax (76, juce::GlyphArrangement::getStringWidthInt (titleFont (15), "00:00:00") + 46);
+            // The slot fits its longest text: the elapsed time or its name, 간단 레코딩 since 12/9 (was 녹음, shorter).
+            const int recordSlot = juce::jmax (76, juce::GlyphArrangement::getStringWidthInt (titleFont (15), "00:00:00") + 46,
+                                               juce::GlyphArrangement::getStringWidthInt (titleFont (15), ko ("간단 레코딩")) + 46);
             expectEquals (card.getPreferredHeight (width), wide ? 192 : narrow ? 346 : 276);   // + the plugin groups row (11/14)
             card.setSize (width, card.getPreferredHeight (width));
             rect (withText ("M"), { 14, 14, 32, 30 });

@@ -185,7 +185,8 @@ public:
             expectEquals (MainComponent::firstMasterPluginGroupHotkeyId, 28);
             expectEquals (TrackHotkeys::idFor (Kind::aux, 1), 33);
             expectEquals (TrackHotkeys::idFor (Kind::aux, MixSession::maxAux), 36);
-            expectEquals (MainComponent::lastHotkeyId, 36);
+            expectEquals (MainComponent::studioRecordHotkeyId, 37);   // 레코딩 녹음 시작 (12/9), after every earlier number
+            expectEquals (MainComponent::lastHotkeyId, 37);
 
             Kind kind = Kind::mic;
             int number = 0;
@@ -489,6 +490,7 @@ public:
                     auto y = [&content] (const juce::String& text) { auto* l = labelWithText (*content, text); return l != nullptr ? l->getY() : -1; };
                     expect (y (ko ("마이크 전체 뮤트")) >= 0 && y (ko ("FX 전체 뮤트")) >= 0);
                     expect (y (ko ("마이크 전체 뮤트")) < y (ko ("마이크 뮤트그룹")));
+                    expect (y (ko ("레코딩 녹음 시작")) >= 0 && y (ko ("레코딩 녹음 시작")) < y (ko ("마이크 전체 뮤트")));   // the first row
                     expect (y (ko ("마이크 2 ON/OFF")) < y (ko ("FX 전체 뮤트")));
                     expect (y (ko ("FX 전체 뮤트")) < y (ko ("FX 뮤트그룹")));
                     expect (y (ko ("마이크 뮤트그룹")) < y (ko ("메인 마이크 ON/OFF")));

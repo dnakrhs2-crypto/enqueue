@@ -20,6 +20,7 @@
 #include "TrackHotkeys.h"
 #include "WebDavBackup.h"
 #include "ui/PluginWindows.h"
+#include "studio/StudioMenuItem.h"
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
@@ -29,6 +30,7 @@
 namespace gocue::livemix
 {
 namespace collab { class CollabSession; }
+namespace studio { class StudioWindow; }
 
 /** Injectable boundaries keep UI installer tests on temporary roots and avoid an actual UAC prompt. */
 struct ObsPluginActions
@@ -69,6 +71,13 @@ public:
     /** Message thread: ask once before the installer runs; discarding waits for its shutdown request. */
     void askSaveBeforeUpdate (std::function<void (bool proceed)> reply);
     void applyUpdateDecisionBeforeQuit();
+    /** Quitting: the LiveMix session secured (withSessionSecured), then the recording session (its window asks when
+        it has unsaved changes, a take running stopped first) - then 'action'. A cancel anywhere stops there. */
+    void secureBeforeQuit (std::function<void()> action);
+    /** Shutdown's last save of the recording session, as saveIfDirty for the LiveMix one: only one with a file. */
+    void saveRecordingIfDirty();
+    /** The 레코딩 window (made on first use, kept hidden when closed). */
+    studio::StudioWindow& getStudioWindow();
     /** A backup job (an upload, a listing, a download) is running: a quit would cut it. */
     bool isUploadingBackup() const noexcept { return backup.isBusy(); }
     /** Safe mode (Shift / --safe-mode): a session's device is not opened and plugins are not loaded. */
@@ -92,7 +101,8 @@ public:
     static constexpr int firstPluginGroupWindowHotkeyId = allFxHotkeyId + 1;
     static constexpr int firstMasterPluginGroupHotkeyId = firstPluginGroupWindowHotkeyId + MixSession::maxPluginGroups;
     static_assert (TrackHotkeys::firstAuxId == firstMasterPluginGroupHotkeyId + MixSession::maxPluginGroups);
-    static constexpr int lastHotkeyId = TrackHotkeys::lastId;
+    static constexpr int studioRecordHotkeyId = TrackHotkeys::lastId + 1;   // 레코딩 녹음 시작 (gom 2026-12-09)
+    static constexpr int lastHotkeyId = studioRecordHotkeyId;
     /** The app owns the server. Detach stops it before this component's mute groups can be destroyed. */
     void attachControlServer (ControlServer*);
     void detachControlServer();
@@ -183,7 +193,11 @@ private:
     void showPluginManager();
     void showLoudnessWindow();   // the LUFS meter (the master card's button, the 설정 menu)
     void showCollabWindow();
-    void showRecordingWindow();
+    void showRecordingWindow();   // 간단 레코딩 (the master card's button)
+    void showStudioWindow();      // 레코딩 (the menu bar, right of 도움말)
+    void startStudioRecording();  // the 레코딩 녹음 시작 hotkey: the window shown (when closed), a take started
+    /** The update installer's question about the recording session, after the LiveMix one; as askSaveBeforeUpdate. */
+    void askSaveRecordingBeforeUpdate (std::function<void (bool proceed)> reply);
     void showPluginGroups (const juce::Uuid& channelId);   // a mic channel's plugin groups (the card's button)
     void chooseDevice (const juce::String& name);
     void reopenIfStopped (const juce::String& name);
@@ -217,12 +231,14 @@ private:
     std::unique_ptr<LoudnessWindow> loudnessWindow;             // the same
     std::unique_ptr<CollabWindow> collabWindow;
     std::unique_ptr<RecordingWindow> recordingWindow;
+    std::unique_ptr<studio::StudioWindow> studioWindow;          // made on first use, hidden on close
     std::unique_ptr<PluginGroupsWindow> pluginGroupsWindow;     // the same, showing one channel at a time
     bool safeMode = false;
     juce::StringArray faultedPlugins, stalledPlugins;   // told once each, kept in the notice until the session changes
 
     TopBar topBar;
     juce::MenuBarComponent menuBar;
+    studio::StudioMenuItem studioMenuItem { menuBar };   // [레코딩], right after the bar's last menu
     static constexpr int minCardsRoom = 250;   // the mics' viewport keeps at least this much height; the master folds to its strip before that
     int masterUnfoldedH = 0;                   // the master's full height at the last layout: a chain that grew or shrank lays out again, folded or not
     juce::Viewport viewport;
@@ -266,7 +282,7 @@ private:
     bool obsInstallError = false;
     std::unique_ptr<juce::FileChooser> chooser;
     juce::Component::SafePointer<juce::AlertWindow> updateSaveDialog;
-    bool updateSavePending = false, discardForUpdate = false;
+    bool updateSavePending = false, discardForUpdate = false, discardRecordingForUpdate = false;
     // LiveMix has no app-wide TooltipWindow: each window owns one (it shows only its own window's tips), so every
     // setTooltip() of the main window - top bar, cards, drawers - shows through this
     juce::TooltipWindow tooltips { this, 700 };

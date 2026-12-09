@@ -232,11 +232,11 @@ public:
     }
 
     /** What it reads while muted: by its group, or by the top bar's switch for all of its kind. */
-    void setMutedText (const juce::String& text)
+    void setMutedText (const juce::String& reading)
     {
-        if (textMuted != text)
+        if (textMuted != reading)
         {
-            textMuted = text;
+            textMuted = reading;
             repaint();
         }
     }

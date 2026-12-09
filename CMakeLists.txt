@@ -277,6 +277,12 @@ target_sources(LiveMixCore INTERFACE
     ${CMAKE_CURRENT_SOURCE_DIR}/livemix/shared/lm_asrc.c
     ${CMAKE_CURRENT_SOURCE_DIR}/livemix/src/MixModel.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/livemix/src/MixEngine.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/livemix/src/studio/StudioModel.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/livemix/src/studio/StudioAudio.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/livemix/src/studio/StudioPeaks.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/livemix/src/studio/StudioEngine.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/livemix/src/studio/StudioExport.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/livemix/src/studio/StudioController.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/livemix/src/HostTransport.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/livemix/src/AudioBackends.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/livemix/src/MonitorOutput.cpp
@@ -316,7 +322,7 @@ if(WIN32)
 endif()
 target_sources(LiveMixCore INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/livemix/src/WebDavBackup.cpp)
 
-set(LIVEMIX_VERSION "0.26.0")   # LiveMix version (the Enqueue version is the project version); not a cache variable: a bump must reach existing build trees
+set(LIVEMIX_VERSION "0.27.0")   # LiveMix version (the Enqueue version is the project version); not a cache variable: a bump must reach existing build trees
 set(LIVEMIX_APPCAST_URL "" CACHE STRING "LiveMix WinSparkle appcast URL (empty disables update checks)")
 
 # The online backup's server account is built into the app from a JSON file that lives outside the repository
@@ -380,6 +386,11 @@ target_sources(LiveMixUI INTERFACE
     ${CMAKE_CURRENT_SOURCE_DIR}/livemix/src/ui/CollabWindow.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/livemix/src/ui/PluginGroupsWindow.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/livemix/src/ui/BackupDialog.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/livemix/src/ui/studio/StudioTimeline.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/livemix/src/ui/studio/StudioTrackHeaders.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/livemix/src/ui/studio/StudioToolbar.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/livemix/src/ui/studio/StudioExportWindow.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/livemix/src/ui/studio/StudioWindow.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/app/Updater.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ui/PluginWindows.cpp)
 target_link_libraries(LiveMixUI INTERFACE LiveMixCore)

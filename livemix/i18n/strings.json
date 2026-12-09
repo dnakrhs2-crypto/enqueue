@@ -1,5 +1,125 @@
 [
   {
+    "ko": "테이크 쓰기 스레드를 시작할 수 없습니다.",
+    "en": "Could not start the take writer thread.",
+    "ja": "テイクの書き込みスレッドを開始できません。",
+    "where": "livemix/src/studio/StudioEngine.cpp"
+  },
+  {
+    "ko": "레코딩 세션을 저장할 수 없습니다. {0}",
+    "en": "Could not save the recording session. {0}",
+    "ja": "レコーディングセッションを保存できません。{0}",
+    "where": "livemix/src/studio/StudioModel.cpp"
+  },
+  {
+    "ko": "지원하지 않는 레코딩 세션 버전입니다.",
+    "en": "This recording session version is unsupported.",
+    "ja": "このレコーディングセッションのバージョンには対応していません。",
+    "where": "livemix/src/studio/StudioModel.cpp"
+  },
+  {
+    "ko": "레코딩 세션을 읽을 수 없습니다. {0}",
+    "en": "Could not read the recording session. {0}",
+    "ja": "レコーディングセッションを読み込めません。{0}",
+    "where": "livemix/src/studio/StudioModel.cpp"
+  },
+  {
+    "ko": "이전 테이크를 먼저 정지해 주세요.",
+    "en": "Stop the previous take first.",
+    "ja": "先に前のテイクを停止してください。",
+    "where": "livemix/src/studio/StudioEngine.cpp"
+  },
+  {
+    "ko": "오디오 장치가 멈춰 있습니다.",
+    "en": "The audio device is stopped.",
+    "ja": "オーディオデバイスが停止しています。",
+    "where": "livemix/src/studio/StudioEngine.cpp"
+  },
+  {
+    "ko": "장치 레이트({0} Hz)가 세션 레이트({1} Hz)와 다릅니다.",
+    "en": "The device rate ({0} Hz) differs from the session rate ({1} Hz).",
+    "ja": "デバイスのサンプルレート（{0} Hz）がセッション（{1} Hz）と異なります。",
+    "where": "livemix/src/studio/StudioEngine.cpp"
+  },
+  {
+    "ko": "녹음 대기 중인 마이크 트랙이 없습니다.",
+    "en": "No mic track is armed for recording.",
+    "ja": "録音待機中のマイクトラックがありません。",
+    "where": "livemix/src/studio/StudioEngine.cpp"
+  },
+  {
+    "ko": "오디오 장치가 멈춰 테이크를 종료했습니다.",
+    "en": "The take ended because the audio device stopped.",
+    "ja": "オーディオデバイスが停止したため、テイクを終了しました。",
+    "where": "livemix/src/studio/StudioEngine.cpp"
+  },
+  {
+    "ko": "디스크 쓰기가 입력을 따라가지 못해 테이크를 종료했습니다.",
+    "en": "The take ended because the disk could not keep up with the input.",
+    "ja": "ディスクへの書き込みが入力に追いつかず、テイクを終了しました。",
+    "where": "livemix/src/studio/StudioEngine.cpp"
+  },
+  {
+    "ko": "오디오 파일 쓰기에 실패해 테이크를 종료했습니다.",
+    "en": "The take ended because the audio file could not be written.",
+    "ja": "オーディオファイルに書き込めなかったため、テイクを終了しました。",
+    "where": "livemix/src/studio/StudioEngine.cpp"
+  },
+  {
+    "ko": "녹음 폴더에 쓸 수 없습니다. {0}",
+    "en": "Could not write to the recording folder. {0}",
+    "ja": "録音フォルダーに書き込めません。{0}",
+    "where": "livemix/src/studio/StudioEngine.cpp"
+  },
+  {
+    "ko": "녹음 준비 중 오디오 장치가 바뀌었습니다.",
+    "en": "The audio device changed while preparing to record.",
+    "ja": "録音準備中にオーディオデバイスが変わりました。",
+    "where": "livemix/src/studio/StudioEngine.cpp"
+  },
+  {
+    "ko": "내보내기를 취소했습니다.",
+    "en": "Export cancelled.",
+    "ja": "書き出しをキャンセルしました。",
+    "where": "livemix/src/studio/StudioExport.cpp"
+  },
+  {
+    "ko": "오디오를 내보낼 수 없습니다. {0}",
+    "en": "Could not export audio. {0}",
+    "ja": "オーディオを書き出せません。{0}",
+    "where": "livemix/src/studio/StudioExport.cpp"
+  },
+  {
+    "ko": "내보낼 오디오 리전이 없습니다.",
+    "en": "There are no audio regions to export.",
+    "ja": "書き出すオーディオリージョンがありません。",
+    "where": "livemix/src/studio/StudioExport.cpp"
+  },
+  {
+    "ko": "레코딩 세션을 저장할 파일을 선택해 주세요.",
+    "en": "Choose a file for the recording session.",
+    "ja": "レコーディングセッションの保存先ファイルを選んでください。",
+    "where": "livemix/src/studio/StudioController.cpp"
+  },
+  {
+    "ko": "테이크 파일을 복사할 수 없습니다. {0}",
+    "en": "Could not copy the take file. {0}",
+    "ja": "テイクファイルをコピーできません。{0}",
+    "where": "livemix/src/studio/StudioController.cpp"
+  },
+  {
+    "ko": "테이크 파일을 옮길 수 없습니다. {0}",
+    "en": "Could not move the take file. {0}",
+    "ja": "テイクファイルを移動できません。{0}",
+    "where": "livemix/src/studio/StudioController.cpp"
+  },
+  {
+    "ko": "테이크 파일을 원래 위치로 되돌릴 수 없습니다. {0}",
+    "en": "Could not return the take file to its original location. {0}",
+    "ja": "テイクファイルを元の場所に戻せません。{0}",
+    "where": "livemix/src/studio/StudioController.cpp"
+  },
+  {
     "ko": "윈도우 오디오",
     "en": "Windows audio",
     "ja": "Windowsオーディオ",
@@ -1969,9 +2089,9 @@
   },
   {
     "ko": "내보내기",
-    "en": "Remove",
-    "ja": "退出させる",
-    "where": "livemix/src/ui/CollabWindow.cpp:316"
+    "en": "Export",
+    "ja": "書き出し",
+    "where": "livemix/src/ui/studio/StudioToolbar.cpp"
   },
   {
     "ko": "웹 초대",
@@ -2943,7 +3063,7 @@
     "ko": "녹음",
     "en": "Record",
     "ja": "録音",
-    "where": "livemix/src/ui/MasterCard.cpp:46"
+    "where": "livemix/src/ui/RecordingWindow.cpp"
   },
   {
     "ko": "메인 출력",
@@ -4623,6 +4743,90 @@
     "ko": "모니터링 켜짐",
     "en": "Monitoring on",
     "ja": "モニタリングオン",
+    "where": "livemix/src/ui/MainComponent.cpp"
+  },
+  {
+    "ko": "레코딩",
+    "en": "Recording",
+    "ja": "レコーディング",
+    "where": "livemix/src/ui/studio/StudioWindow.cpp"
+  },
+  {
+    "ko": "합방으로 보낼 소리",
+    "en": "Sound to Collab",
+    "ja": "コラボに送る音",
+    "where": "livemix/src/ui/studio/StudioToolbar.cpp"
+  },
+  {
+    "ko": "플러그인 소리",
+    "en": "Plugin sound",
+    "ja": "プラグインの音",
+    "where": "livemix/src/ui/studio/StudioToolbar.cpp"
+  },
+  {
+    "ko": "정지",
+    "en": "Stop",
+    "ja": "停止",
+    "where": "livemix/src/ui/studio/StudioToolbar.cpp"
+  },
+  {
+    "ko": "재생",
+    "en": "Play",
+    "ja": "再生",
+    "where": "livemix/src/ui/studio/StudioToolbar.cpp"
+  },
+  {
+    "ko": "원음",
+    "en": "Raw sound",
+    "ja": "原音",
+    "where": "livemix/src/ui/studio/StudioToolbar.cpp"
+  },
+  {
+    "ko": "간단 레코딩",
+    "en": "Quick Rec",
+    "ja": "簡易録音",
+    "where": "livemix/src/ui/MasterCard.cpp"
+  },
+  {
+    "ko": "레코딩 녹음 시작",
+    "en": "Start Recording",
+    "ja": "レコーディング録音開始",
+    "where": "livemix/src/ui/SettingsDialog.cpp"
+  },
+  {
+    "ko": "강퇴",
+    "en": "Remove",
+    "ja": "退出させる",
+    "where": "livemix/src/ui/CollabWindow.cpp"
+  },
+  {
+    "ko": "저장하지 않은 레코딩 세션",
+    "en": "Unsaved recording session",
+    "ja": "未保存のレコーディングセッション",
+    "where": "livemix/src/ui/studio/StudioWindow.cpp"
+  },
+  {
+    "ko": "이 레코딩 세션은 아직 파일로 저장되지 않았습니다.\n저장할까요?",
+    "en": "This recording session has not been saved to a file.\nSave it?",
+    "ja": "このレコーディングセッションはまだファイルに保存されていません。\n保存しますか?",
+    "where": "livemix/src/ui/studio/StudioWindow.cpp"
+  },
+  {
+    "ko": "레코딩 세션을 저장하지 못했습니다:\n{0}\n\n저장하지 않은 변경을 버리고 계속할까요?",
+    "en": "Could not save the recording session:\n{0}\n\nDiscard unsaved changes and continue?",
+    "ja": "レコーディングセッションを保存できませんでした:\n{0}\n\n未保存の変更を破棄して続けますか?",
+    "where": "livemix/src/ui/studio/StudioWindow.cpp"
+  },
+  {
+    "ko": "레코딩 세션 \"{0}\"에 저장하지 않은 변경이 있습니다.\n저장하시겠습니까?",
+    "en": "Recording session \"{0}\" has unsaved changes.\nSave them?",
+    "ja": "レコーディングセッション「{0}」に未保存の変更があります。\n保存しますか?",
+    "where": "livemix/src/ui/MainComponent.cpp"
+  },
+  {
+    "ko": "이 레코딩 세션은 아직 파일로 저장되지 않았습니다.\n저장하시겠습니까?",
+    "en": "This recording session has not been saved to a file.\nSave it?",
+    "ja": "このレコーディングセッションはまだファイルに保存されていません。\n保存しますか?",
     "where": "livemix/src/ui/MainComponent.cpp"
   }
 ]

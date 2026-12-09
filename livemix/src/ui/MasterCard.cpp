@@ -6,10 +6,12 @@
 namespace gocue::livemix
 {
 
-// The record button's slot beside LUFS fits the longest elapsed time, so LUFS stays put when a recording starts.
+// The record button's slot beside LUFS fits its longest text - the elapsed time or its name - so LUFS stays put when a
+// recording starts.
 static int recordSlotWidth()
 {
-    return juce::jmax (76, juce::GlyphArrangement::getStringWidthInt (titleFont (15), "00:00:00") + 46);
+    return juce::jmax (76, juce::GlyphArrangement::getStringWidthInt (titleFont (15), "00:00:00") + 46,
+                       juce::GlyphArrangement::getStringWidthInt (titleFont (15), tr ("간단 레코딩")) + 46);
 }
 
 MasterCard::MasterCard (MixDocument& doc) : document (doc)
@@ -65,7 +67,7 @@ MasterCard::MasterCard (MixDocument& doc) : document (doc)
     lufsButton.onClick = [this] { if (onOpenLoudness) onOpenLoudness(); };
     addAndMakeVisible (lufsButton);
     recordingButton.setComponentID ("recording");
-    recordingButton.setButtonText (tr ("녹음"));
+    recordingButton.setButtonText (tr ("간단 레코딩"));   // (gom 12/9: the two-track recording, beside the 레코딩 window)
     recordingButton.setWantsKeyboardFocus (false);
     recordingButton.onClick = [this] { if (onOpenRecording) onOpenRecording(); };
     addAndMakeVisible (recordingButton);
@@ -156,7 +158,7 @@ void MasterCard::setStrip (bool folded)
 void MasterCard::setRecordingSnapshot (const recording::Snapshot& snapshot)
 {
     const bool live = snapshot.state == recording::State::recording || snapshot.state == recording::State::stopping;
-    const auto text = live ? recordingElapsedText (snapshot.elapsedSeconds) : tr ("녹음");
+    const auto text = live ? recordingElapsedText (snapshot.elapsedSeconds) : tr ("간단 레코딩");
     if (recordingButton.red == live && recordingButton.getButtonText() == text) return;
     recordingButton.red = live;
     recordingButton.setButtonText (text);

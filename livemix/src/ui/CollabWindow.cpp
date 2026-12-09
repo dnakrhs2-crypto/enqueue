@@ -336,7 +336,7 @@ CollabPanel::CollabPanel (LiveMixSettings& prefs, Actions callbacks) : settings 
     button (rebufferButton, "rebuffer", tr ("다시 맞추기"), actions.rebuffer);
     for (size_t i = 0; i < 2; ++i)
     {
-        button (kickButtons[i], "", tr ("내보내기"), [this, i]
+        button (kickButtons[i], "", tr ("강퇴"), [this, i]   // ('내보내기' is the 레코딩 window's export)
         {
             if (kickButtons[i].isEnabled() && actions.kickWebGuest) actions.kickWebGuest (people[i].participantId);
         });

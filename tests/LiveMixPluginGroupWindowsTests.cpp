@@ -224,7 +224,8 @@ public:
             expectEquals (MainComponent::allFxHotkeyId, 22);
             expectEquals (MainComponent::firstPluginGroupWindowHotkeyId, 23);
             expectEquals (MainComponent::firstMasterPluginGroupHotkeyId, 28);
-            expectEquals (MainComponent::lastHotkeyId, 36);
+            expectEquals (MainComponent::studioRecordHotkeyId, 37);   // 레코딩 녹음 시작 (12/9) after them
+            expectEquals (MainComponent::lastHotkeyId, 37);
             expectEquals (MainComponent::firstMasterPluginGroupHotkeyId - MainComponent::firstPluginGroupWindowHotkeyId, MixSession::maxPluginGroups);
             Rig rig;
             for (int group = 1; group <= 5; ++group)

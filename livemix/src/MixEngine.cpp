@@ -147,7 +147,9 @@ MixEngine::MixEngine (const juce::String& obsMappingName)
       collab (peerRingNames[0], peerRingNames[1])
 {
     master.chain->setTimingHook (&transport);
+    studioEngine.useGraphLock (lock);
     prepare (48000.0, 256);
+    studioEngine.deviceStopped(); // the constructor sizes the graph before a device has opened
 }
 
 MixEngine::~MixEngine()
@@ -519,6 +521,7 @@ void MixEngine::shutdown()
     stopTimer();
     recorder.requestStop(); // stop accepting new recording input before joining the device callback
     removeCallback();
+    studioEngine.deviceStopped();
     recorder.finish();
     setObsEnabled (false);
     deviceManager.closeAudioDevice();
@@ -584,6 +587,7 @@ void MixEngine::prepare (double newSampleRate, int newBlockSize)
     const juce::ScopedLock sl (lock);
     if (sampleRate.load() != newSampleRate) ++recordingFormatEpoch;
     recorder.prepareFormat ({ newSampleRate, newBlockSize, recordingFormatEpoch });
+    studioEngine.prepare (newSampleRate, newBlockSize);
     transport.prepare (newSampleRate);
     sampleRate.store (newSampleRate, std::memory_order_relaxed);
     blockSize.store (newBlockSize, std::memory_order_relaxed);
@@ -591,6 +595,8 @@ void MixEngine::prepare (double newSampleRate, int newBlockSize)
     preBuf.setSize (2, newBlockSize, false, true, true);
     masterBus.setSize (2, newBlockSize, false, true, true);
     monitorStage.setSize (2, newBlockSize, false, true, true);
+    studioPlayback.setSize (2, newBlockSize, false, true, true);
+    studioSend.setSize (2, newBlockSize, false, true, true);
     monitorGain = monitorTarget = isMonitorMuted() ? 0.0f : 1.0f;
     monitorRampRemaining = 0;
 
@@ -721,6 +727,10 @@ void MixEngine::renderBlock (const float* const* inputs, int numInputs, float* c
         const int routedCount = split ? 2 : numOutputs;
         const int routedOffset = split ? 0 : offset;
         masterBus.clear (0, n);
+        const auto studioSource = studioEngine.collabSource();
+        const bool sendRaw = studioSource == studio::StudioEngine::CollabSource::raw;
+        if (sendRaw) studioSend.clear (0, n);
+        studioEngine.beginChunk (n);
         const int numFx = juce::jmin (maxFx, (int) fxNodes.size());
 
         for (int f = 0; f < numFx; ++f)
@@ -733,6 +743,9 @@ void MixEngine::renderBlock (const float* const* inputs, int numInputs, float* c
         {
             const bool stereo = node->stereo.load (std::memory_order_relaxed);
             copyDeviceInput (chBuf, inputs, numInputs, node->inputFirst.load (std::memory_order_relaxed), stereo, offset, n);
+            studioEngine.captureRaw (node->id, chBuf);
+            if (studioSource)
+                node->rawInputMeter.push (chBuf.getMagnitude (0, 0, n), chBuf.getMagnitude (1, 0, n));
 
             // mic ON/OFF: a short linear ramp (applied below, to the sends as well). Worked out first: a mic that is
             // fully off skips its chain when asked to - no plugin CPU for a mic nobody hears, like an archived track
@@ -741,6 +754,9 @@ void MixEngine::renderBlock (const float* const* inputs, int numInputs, float* c
             const float start = node->onGain;
             const float end = rampEnd (start, target, rampStepPerSample * (float) n);
 
+            if (sendRaw && (start > 0 || end > 0))
+                for (int side = 0; side < 2; ++side)
+                    studioSend.addFromWithRamp (side, 0, chBuf.getReadPointer (side), n, start, end);
             node->onGain = end;
             const bool fullyOff = start <= 0.0f && end <= 0.0f;
 
@@ -994,7 +1010,18 @@ void MixEngine::renderBlock (const float* const* inputs, int numInputs, float* c
         master.meter.push (masterBus.getMagnitude (0, 0, n), masterBus.getMagnitude (1, 0, n));
         loudness.process (masterBus.getReadPointer (0), masterBus.getReadPointer (1), n);
         obsSender.write (masterBus.getReadPointer (0), masterBus.getReadPointer (1), n);
-        collab.pushLocal (masterBus.getReadPointer (0), masterBus.getReadPointer (1), n);
+        const bool hasPlayback = studioEngine.finishChunk (studioPlayback, n);
+        const auto* send = &masterBus;
+        if (sendRaw || (studioSource && hasPlayback))
+        {
+            for (int side = 0; side < 2; ++side)
+            {
+                if (! sendRaw) studioSend.copyFrom (side, 0, masterBus, side, 0, n);
+                if (hasPlayback) studioSend.addFrom (side, 0, studioPlayback, side, 0, n);
+            }
+            send = &studioSend;
+        }
+        collab.pushLocal (send->getReadPointer (0), send->getReadPointer (1), n);
         const float monitorWanted = isMonitorMuted() ? 0.0f : 1.0f;
         if (monitorWanted != monitorTarget)
         {
@@ -1028,6 +1055,8 @@ void MixEngine::renderBlock (const float* const* inputs, int numInputs, float* c
             monitorGain = monitorEnd;
             monitorRampRemaining -= rampSamples;
         }
+        if (hasPlayback)
+            addToOutputs (routedOutputs, routedCount, mainFirst, studioPlayback, routedOffset, n);
         finishOutput (outputs, numOutputs, offset, n, split ? monitorStage.getArrayOfWritePointers() : nullptr, monitorOutput,
                       { masterBus.getReadPointer (0), masterBus.getReadPointer (1) });
     }
@@ -1072,10 +1101,12 @@ void MixEngine::audioDeviceAboutToStart (juce::AudioIODevice* device)
     numDeviceInputs.store (device->getActiveInputChannels().countNumberOfSetBits(), std::memory_order_relaxed);
     numDeviceOutputs.store (isSplitMonitor() ? 2 : device->getActiveOutputChannels().countNumberOfSetBits(), std::memory_order_relaxed);
     deviceRunning.store (device->isOpen(), std::memory_order_release);   // JUCE's ASIO reset starts the callback even when the reopen failed
+    if (! device->isOpen()) studioEngine.deviceStopped();
 }
 
 void MixEngine::audioDeviceStopped()
 {
+    studioEngine.deviceStopped();
     deviceRunning.store (false, std::memory_order_release);
     const MonitorAccess monitorAccess (*this);
     if (isSplitMonitor())
@@ -1088,6 +1119,7 @@ void MixEngine::audioDeviceStopped()
 
 void MixEngine::audioDeviceError (const juce::String&)
 {
+    studioEngine.deviceStopped();
     deviceRunning.store (false, std::memory_order_release);   // the status line says "오디오 멈춤" instead of pretending
     const MonitorAccess monitorAccess (*this);
     if (isSplitMonitor())

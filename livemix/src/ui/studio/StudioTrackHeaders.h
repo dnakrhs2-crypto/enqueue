@@ -1,0 +1,58 @@
+#pragma once
+
+#include "StudioTimeline.h"
+
+#include <vector>
+
+namespace gocue::livemix::studio
+{
+
+/** The track headers beside the lanes (190 px, scrolled with them; the 18 px corner above them sits beside the ruler):
+    each track's colour, its name (a click selects the track for the edits, Ctrl+click adds or removes it, Shift+click
+    takes the tracks between; a name too long for its box keeps its start and last word, the tooltip has it whole),
+    ● record arm, I the mic's own ON/OFF, S solo, M mute, and the mic's raw input meter. */
+class StudioTrackHeaders : public juce::Component, public juce::TooltipClient
+{
+public:
+    StudioTrackHeaders (StudioController&, StudioTimeline&);
+
+    /** The window's timer (30 Hz): the meters, and an I switched in the main window meanwhile. */
+    void tick();
+
+    /** The whole name under the mouse when its box shows it shortened; nothing elsewhere. */
+    juce::String getTooltip() override;
+
+    void paint (juce::Graphics&) override;
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
+    void mouseMagnify (const juce::MouseEvent&, float scaleFactor) override;
+
+private:
+    enum class Part { none, name, record, input, solo, mute };
+    struct Meter
+    {
+        juce::Uuid id;
+        float db[2] { -100.0f, -100.0f };
+        juce::uint32 clipUntil[2] { 0, 0 };
+        int shown[2] { 0, 0 };                  // the painted heights
+        bool clipShown[2] { false, false };
+        bool on = false;                        // I as painted
+    };
+
+    int laneTop (int row) const noexcept;
+    int rowAt (int y) const noexcept;
+    static Part partAt (juce::Point<int>, int top) noexcept;
+    static juce::String shownName (const juce::String& name);
+    const Meter* meterFor (const juce::Uuid&) const noexcept;
+    void selectTrack (int row, const juce::ModifierKeys&);
+    void paintTrack (juce::Graphics&, const Track&, int row, int top, bool chosen);
+
+    StudioController& controller;
+    StudioTimeline& timeline;
+    std::vector<Meter> meters;
+    double lastTick = 0.0;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (StudioTrackHeaders)
+};
+
+} // namespace gocue::livemix::studio

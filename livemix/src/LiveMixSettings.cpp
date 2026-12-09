@@ -51,6 +51,7 @@ namespace Keys
     constexpr const char* windowHotkey = "windowHotkey";
     constexpr const char* micAllMuteHotkey = "micAllMuteHotkey";
     constexpr const char* fxAllMuteHotkey = "fxAllMuteHotkey";
+    constexpr const char* studioRecordHotkey = "studioRecordHotkey";
     constexpr const char* pluginGroupHotkey = "pluginGroupHotkey";   // + the group number (1..5)
     constexpr const char* pluginGroupWindowHotkey = "pluginGroupWindowHotkey";   // + the group number (1..5)
     constexpr const char* micOnHotkey = "micOnHotkey";               // + the mic number (1..8)
@@ -255,6 +256,11 @@ void LiveMixSettings::setCollabPersonVolume (const juce::String& nickname, float
     settings->setValue (Keys::collabPersonVolumes, juce::JSON::toString (entries, true));
 }
 
+bool LiveMixSettings::getStudioCollabRaw() const { return settings->getBoolValue ("studioCollabRaw", false); }
+void LiveMixSettings::setStudioCollabRaw (bool raw) { settings->setValue ("studioCollabRaw", raw); }
+juce::String LiveMixSettings::getStudioExportDirectory() const { return settings->getValue ("studioExportDirectory"); }
+void LiveMixSettings::setStudioExportDirectory (const juce::String& path) { settings->setValue ("studioExportDirectory", path); }
+
 recording::Options LiveMixSettings::getRecordingOptions() const
 {
     recording::Options result;
@@ -284,6 +290,8 @@ juce::String LiveMixSettings::getMicAllMuteHotkey() const { return settings->get
 void LiveMixSettings::setMicAllMuteHotkey (const juce::String& description) { settings->setValue (Keys::micAllMuteHotkey, description.trim()); }
 juce::String LiveMixSettings::getFxAllMuteHotkey() const { return settings->getValue (Keys::fxAllMuteHotkey); }
 void LiveMixSettings::setFxAllMuteHotkey (const juce::String& description) { settings->setValue (Keys::fxAllMuteHotkey, description.trim()); }
+juce::String LiveMixSettings::getStudioRecordHotkey() const { return settings->getValue (Keys::studioRecordHotkey); }
+void LiveMixSettings::setStudioRecordHotkey (const juce::String& description) { settings->setValue (Keys::studioRecordHotkey, description.trim()); }
 
 juce::String LiveMixSettings::getPluginGroupHotkey (int group) const
 {

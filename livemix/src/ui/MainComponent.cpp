@@ -3,6 +3,8 @@
 
 #include "BackupDialog.h"
 #include "SettingsDialog.h"
+#include "studio/StudioController.h"
+#include "studio/StudioWindow.h"
 #include "AudioBackends.h"
 #include "app/Links.h"
 #include "app/Updater.h"
@@ -33,6 +35,8 @@ MainComponent::MainComponent (MixDocument& doc, LiveMixSettings& s, ObsPluginAct
 {
     setOpaque (true);
     addAndMakeVisible (menuBar);
+    addAndMakeVisible (studioMenuItem);   // over the bar, after its menus
+    studioMenuItem.onClick = [this] { showStudioWindow(); };
     addAndMakeVisible (topBar);
 
     viewport.setViewedComponent (&cardsHolder, false);
@@ -172,6 +176,8 @@ MainComponent::MainComponent (MixDocument& doc, LiveMixSettings& s, ObsPluginAct
     {
         engine.forEachChain ([this] (PluginChain& chain) { chain.setListener (&windows); });
         rebuildCards();
+        if (studioWindow != nullptr)
+            studioWindow->mixChannelsChanged();   // a mic came, went or turned stereo: its track with it
         if (sessionGeneration != document.getSessionGeneration())
         {
             sessionGeneration = document.getSessionGeneration();
@@ -192,6 +198,8 @@ MainComponent::MainComponent (MixDocument& doc, LiveMixSettings& s, ObsPluginAct
     document.onValueChanged = [this]
     {
         refreshValues();
+        if (studioWindow != nullptr)
+            studioWindow->mixChannelsChanged();   // a renamed mic: its track's name
         SettingsDialog::tracksChanged();   // a renamed mic / FX: its ON/OFF row says so
         if (controlServer != nullptr)
             controlServer->documentChanged (ControlServer::ChangeKind::values);
@@ -224,6 +232,7 @@ MainComponent::~MainComponent()
     loudnessWindow.reset();
     collabWindow.reset();
     recordingWindow.reset();
+    studioWindow.reset();   // stops a take and waits for an export
     pluginGroupsWindow.reset();
     juce::ModalComponentManager::getInstance()->cancelAllModalComponents();   // open alerts refer to this window and its document
     windows.closeAll();
@@ -573,6 +582,7 @@ void MainComponent::resized()
 {
     auto area = getLocalBounds();
     menuBar.setBounds (area.removeFromTop (30));
+    studioMenuItem.placeAfter (getMenuBarNames());
     topBar.setBounds (area.removeFromTop (topBar.preferredHeight (getWidth())));   // two or three rows in a narrow window
 
     if (noticeVisible)
@@ -1344,11 +1354,29 @@ void MainComponent::askSaveBeforeUpdate (std::function<void (bool)> reply)
     }
 
     discardForUpdate = false;
+    discardRecordingForUpdate = false;
     if (isUploadingBackup())
     {
         reply (false);
         return;
     }
+
+    // once this session lets the update go on, the recording session is asked about (over its window)
+    juce::Component::SafePointer<MainComponent> self (this);
+    reply = [self, next = std::move (reply)] (bool proceed)
+    {
+        if (self == nullptr || ! proceed)
+        {
+            next (false);
+            return;
+        }
+        self->askSaveRecordingBeforeUpdate ([self, next] (bool go)
+        {
+            if (! go && self != nullptr)
+                self->discardForUpdate = false;   // the update does not go on: LiveMix's 아니오 is taken back with it
+            next (go);
+        });
+    };
 
     document.pollPluginEdits();
     document.checkPluginStates();
@@ -1425,6 +1453,114 @@ void MainComponent::applyUpdateDecisionBeforeQuit()
     // A failed installer launch must leave the ordinary save/quit path intact.
     if (std::exchange (discardForUpdate, false))
         document.discardUnsavedChanges();
+    if (std::exchange (discardRecordingForUpdate, false) && studioWindow != nullptr)
+        studioWindow->discardChanges();
+}
+
+void MainComponent::askSaveRecordingBeforeUpdate (std::function<void (bool)> reply)
+{
+    if (studioWindow == nullptr)
+    {
+        reply (true);
+        return;
+    }
+
+    auto& studio = studioWindow->getController();
+    studio.stop();   // a take running becomes a region before anything is asked
+    if (! studio.isDirty())
+    {
+        reply (true);
+        return;
+    }
+
+    studioWindow->open (this);   // the question shows over the recording window, as LiveMix's over its own
+    // one sentence a line, as the recording window's own question: the box would break a word in two
+    const auto message = studio.hasFile()
+        ? trf ("레코딩 세션 \"{0}\"에 저장하지 않은 변경이 있습니다.\n저장하시겠습니까?", studio.getDisplayName())
+        : tr ("이 레코딩 세션은 아직 파일로 저장되지 않았습니다.\n저장하시겠습니까?");
+    auto* alert = new juce::AlertWindow (tr ("업데이트 설치"), message,
+        juce::MessageBoxIconType::QuestionIcon, studioWindow.get());
+    alert->addButton (tr ("예"), 1, juce::KeyPress (juce::KeyPress::returnKey));
+    alert->addButton (tr ("아니오"), 2);
+    alert->setVisible (true);
+    updateSaveDialog = alert;
+    updateSavePending = true;
+
+    juce::Component::SafePointer<MainComponent> safeThis (this);
+    auto finish = [safeThis, done = std::move (reply)] (bool proceed)
+    {
+        if (safeThis != nullptr)
+            safeThis->updateSavePending = false;
+        done (safeThis != nullptr && proceed);
+    };
+    alert->enterModalState (true, juce::ModalCallbackFunction::create ([safeThis, finish] (int result)
+    {
+        if (safeThis == nullptr || safeThis->studioWindow == nullptr)
+        {
+            finish (false);
+            return;
+        }
+
+        safeThis->updateSaveDialog = nullptr;
+        if (result != 1)
+        {
+            safeThis->discardRecordingForUpdate = result == 2;   // dropped only when the installer asks to quit
+            finish (result == 2);
+            return;
+        }
+
+        safeThis->studioWindow->saveSession (finish);   // never saved: the save dialog; a failure shows in its window
+    }), true);
+    alert->toFront (true);
+}
+
+void MainComponent::secureBeforeQuit (std::function<void()> action)
+{
+    juce::Component::SafePointer<MainComponent> safeThis (this);
+    withSessionSecured ([safeThis, action]
+    {
+        if (safeThis == nullptr)
+            return;
+        if (safeThis->studioWindow == nullptr)
+        {
+            action();
+            return;
+        }
+        safeThis->studioWindow->secureSession ([action] (bool proceed)
+        {
+            if (proceed)
+                action();
+        });
+    });
+}
+
+void MainComponent::saveRecordingIfDirty()
+{
+    if (studioWindow == nullptr)
+        return;
+    auto& studio = studioWindow->getController();
+    studio.stop();
+    if (studio.isDirty() && studio.hasFile())
+        studio.save();   // shutting down: a failure has nowhere left to show
+}
+
+studio::StudioWindow& MainComponent::getStudioWindow()
+{
+    if (studioWindow == nullptr)
+        studioWindow = std::make_unique<studio::StudioWindow> (document, settings);
+    return *studioWindow;
+}
+
+void MainComponent::showStudioWindow()
+{
+    getStudioWindow().open (this);
+}
+
+void MainComponent::startStudioRecording()
+{
+    auto& window = getStudioWindow();
+    window.open (this);                 // in front with the keyboard: Space stops the take
+    window.getController().record();   // a refusal shows in the window's top bar
 }
 
 void MainComponent::withSessionSecured (std::function<void()> action)
@@ -1909,6 +2045,7 @@ void MainComponent::registerHotkeys()
     setHotkey (fixedKeyFailures, 3, settings.getWindowHotkey(), tr ("창 숨기기/불러오기"));
     setHotkey (fixedKeyFailures, allMicsHotkeyId, settings.getMicAllMuteHotkey(), tr ("마이크 전체 뮤트"));
     setHotkey (fixedKeyFailures, allFxHotkeyId, settings.getFxAllMuteHotkey(), tr ("FX 전체 뮤트"));
+    setHotkey (fixedKeyFailures, studioRecordHotkeyId, settings.getStudioRecordHotkey(), tr ("레코딩 녹음 시작"));
 
     for (int group = 1; group <= MixSession::maxPluginGroups; ++group)
     {
@@ -2151,6 +2288,7 @@ void MainComponent::hotkeyPressed (int id)
         case 3: if (onToggleWindow) onToggleWindow(); break;
         case allMicsHotkeyId: toggleMuteAll (MuteGroups::Group::mic); break;
         case allFxHotkeyId: toggleMuteAll (MuteGroups::Group::fx); break;
+        case studioRecordHotkeyId: startStudioRecording(); break;
 
         default:
             // 4 .. 3 + maxPluginGroups: plugin group 1 .. 5 on every mic channel at once

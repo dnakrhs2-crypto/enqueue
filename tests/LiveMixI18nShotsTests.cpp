@@ -825,7 +825,7 @@ void captureRecording (Capture& shots, Fixture& f)
     for (const auto& state : states)
     {
         lm::RecordingPanel panel (f.settings, {});
-        panel.setVisible (true); panel.setName (lm::tr ("녹음"));
+        panel.setVisible (true); panel.setName (lm::tr ("간단 레코딩"));
         lm::recording::Snapshot snapshot; snapshot.state = state.first; snapshot.options = options;
         snapshot.elapsedSeconds = 3661; snapshot.fileCount = 4; snapshot.collabAtStart = true;
         snapshot.files[0].pathUtf8 = f.scratch.directory.getChildFile ("2026-11-11 14-30-00")

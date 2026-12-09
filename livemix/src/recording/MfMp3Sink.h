@@ -10,10 +10,11 @@ class MfMp3Sink
 {
 public:
     MfMp3Sink();
+    explicit MfMp3Sink(int channels);
     ~MfMp3Sink();
     bool open(const juce::File&, double deviceRate, unsigned kbps,
               std::uint64_t failAfterBytes = RecordingRecovery::unlimited, bool unavailableForTest = false);
-    bool write(const float* stereo, int frames);
+    bool write(const float* interleaved, int frames);
     bool checkpoint();
     bool close(); // EOS -> drain -> all complete MP3 frames -> file flush/close
     unsigned sampleRate() const noexcept;

@@ -241,7 +241,7 @@ private:
         {
             recording::Snapshot s; s.state = live ? recording::State::recording : recording::State::idle; s.elapsedSeconds = 5025;
             master.setRecordingSnapshot (s); expect (button.red == live);
-            expectEquals (button.getButtonText(), live ? juce::String ("01:23:45") : ko ("녹음"));
+            expectEquals (button.getButtonText(), live ? juce::String ("01:23:45") : ko ("간단 레코딩"));
             for (int width : { 364, 428, 960, 1400 })
                 for (bool folded : { false, true })
                 {
@@ -500,7 +500,7 @@ private:
             if (auto* w = dynamic_cast<RecordingWindow*> (juce::TopLevelWindow::getTopLevelWindow (i))) opened = w;
         expect (opened != nullptr); if (opened == nullptr) return;
         auto& window = *opened;
-        expect (window.isUsingNativeTitleBar()); expectEquals (window.getName(), ko ("녹음"));
+        expect (window.isUsingNativeTitleBar()); expectEquals (window.getName(), ko ("간단 레코딩"));
         auto* panel = dynamic_cast<RecordingPanel*> (window.getContentComponent()); expect (panel != nullptr);
         if (panel == nullptr) return;
         open.onClick(); expect (window.getContentComponent() == panel);

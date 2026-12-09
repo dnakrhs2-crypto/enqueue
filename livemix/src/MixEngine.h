@@ -6,6 +6,7 @@
 #include "ObsSender.h"
 #include "CollabAudio.h"
 #include "recording/Recorder.h"
+#include "studio/StudioEngine.h"
 #include "audio/PluginChain.h"
 #include "audio/PluginHost.h"
 
@@ -22,6 +23,7 @@ namespace gocue::livemix
 {
 
 class MonitorOutput;
+namespace studio { class StudioController; }
 
 /** The live graph driven by one capture device, with an optional independent monitor:
 
@@ -47,6 +49,7 @@ public:
     explicit MixEngine (const juce::String& obsMappingName = {});
     ~MixEngine() override;
     recording::Recorder& getRecorder() noexcept { return recorder; }
+    studio::StudioEngine& getStudio() noexcept { return studioEngine; }
     // Message thread. Freezes the current room/seat identities at the start of a take.
     bool startRecording (const recording::Options&);
     void setRecordingContext (bool collabOpen, const std::array<recording::TrackIdentity, 3>&);
@@ -179,6 +182,7 @@ public:
     Meter readCollabMeter (unsigned slotIndex) noexcept { return slotIndex < 2 ? collabMeters[slotIndex].take() : Meter {}; }
 
 private:
+    friend class studio::StudioController;
     friend struct MixEngineTestAccess;
     friend struct MixTransportTestAccess;
     friend struct CollabEngineTestAccess;
@@ -245,6 +249,7 @@ private:
         std::unique_ptr<PluginChain> chain = std::make_unique<PluginChain>();
         std::array<Send, (size_t) maxFx> sends;
         std::array<AuxSend, (size_t) maxAux> auxSends;
+        MeterCell rawInputMeter;
         float onGain = 1.0f;   // audio thread
         std::array<float, 2> panCurrent { 1.0f, 1.0f }, panTarget { 1.0f, 1.0f };   // audio thread: gain ramps continue across blocks
         int panRemaining = 0;   // samples left in the 10 ms ramp
@@ -315,6 +320,7 @@ private:
     std::atomic<bool> splitMonitor { false }, stereoOutputsOnly { false };
 
     juce::CriticalSection lock;   // the node lists and the buffers: held by the callback, taken briefly by edits
+    studio::StudioEngine studioEngine;
     HostTransport transport;     // outlives every chain's optional timing hook
     std::vector<std::unique_ptr<ChannelNode>> channels;
     std::vector<std::unique_ptr<AuxNode>> auxNodes;
@@ -323,6 +329,7 @@ private:
     LoudnessMeter loudness;   // the master output, K-weighted: what the LUFS window shows
 
     juce::AudioBuffer<float> chBuf, preBuf, masterBus, monitorStage;
+    juce::AudioBuffer<float> studioPlayback, studioSend;
     std::array<juce::AudioBuffer<float>, (size_t) maxFx> fxBus;
 
     std::atomic<double> sampleRate { 48000.0 };

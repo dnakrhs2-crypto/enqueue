@@ -1,0 +1,500 @@
+#include "StudioController.h"
+#include "../LiveMixSettings.h"
+#include "../Localisation.h"
+#include "../MixDocument.h"
+
+#include <map>
+#include <set>
+#include <thread>
+#include <tuple>
+
+namespace gocue::livemix::studio
+{
+namespace
+{
+auto fields (const Clip& c)
+{
+    return std::tie (c.id, c.file, c.fileChannels, c.fileLength, c.sourceStart, c.length, c.position, c.fadeIn, c.fadeOut, c.name);
+}
+auto fields (const Track& t) { return std::tie (t.channelId, t.name, t.stereo, t.hasChannel, t.recArm, t.solo, t.mute); }
+bool sameContents (const Session& a, const Session& b)
+{
+    if (a.rateEstablished != b.rateEstablished || (a.rateEstablished && a.sampleRate != b.sampleRate)) return false;
+    return std::equal (a.tracks.begin(), a.tracks.end(), b.tracks.begin(), b.tracks.end(), [] (const Track& x, const Track& y)
+    {
+        return fields (x) == fields (y) && std::equal (x.clips.begin(), x.clips.end(), y.clips.begin(), y.clips.end(),
+            [] (const Clip& l, const Clip& r) { return fields (l) == fields (r); });
+    });
+}
+
+using TakePaths = std::map<juce::File, juce::File>;
+const auto workingPrefix = juce::String::fromUTF8 ("레코딩_");
+
+bool moveTakeFile (const juce::File& from, const juce::File& to)
+{
+    if (! from.moveFileTo (to)) return false;
+    // On Windows a cross-volume move may finish copying but leave the source if deletion was denied.
+    return ! from.existsAsFile() || from.deleteFile();
+}
+
+bool isWorkFolderTake (const juce::File& file)
+{
+    const auto folder = file.getParentDirectory();
+    if (folder.getFileName() != "Audio Files") return false;
+    const auto name = folder.getParentDirectory().getFileName().upToFirstOccurrenceOf ("(", false, false);
+    return name.startsWith (workingPrefix)
+        && name.substring (workingPrefix.length()).replaceCharacters ("123456789", "000000000") == "0000-00-00_00-00-00";
+}
+
+juce::Result transferTakes (const std::set<juce::File>& files, const juce::File& source, const juce::File& destination,
+                            bool move, TakePaths& transferred)
+{
+    for (const auto& file : files)
+    {
+        // Deleted outside LiveMix: nothing to carry. Its regions keep the path and stay silent, as when the session opens.
+        if (! file.existsAsFile()) continue;
+        const bool inDestination = file.isAChildOf (destination);
+        if (inDestination && file.existsAsFile()) continue;
+        // Earlier session files can refer back to a take restored from the original recording work folder.
+        if (! inDestination && ! file.isAChildOf (source) && (move || ! isWorkFolderTake (file))) continue;
+
+        const auto target = destination.getNonexistentChildFile (file.getFileNameWithoutExtension(), file.getFileExtension(), true);
+        if (! file.existsAsFile() || destination.createDirectory().failed()
+            || ! (move ? moveTakeFile (file, target) : file.copyFileTo (target)))
+        {
+            if (file.existsAsFile()) target.deleteFile();
+            return juce::Result::fail (move ? trf ("테이크 파일을 옮길 수 없습니다. {0}", file.getFullPathName())
+                                            : trf ("테이크 파일을 복사할 수 없습니다. {0}", file.getFullPathName()));
+        }
+        transferred.emplace (file, target);
+    }
+    return juce::Result::ok();
+}
+
+void removeEmptyDirectory (const juce::File& directory)
+{
+    if (directory.isDirectory()) directory.deleteFile(); // Non-recursive, including for hidden files.
+}
+}
+
+struct StudioController::Impl : private juce::ChangeListener
+{
+    Impl (StudioController& c, StudioEngine& e, MixDocument& d, LiveMixSettings& prefs)
+        : owner (c), engine (e), doc (d), settings (prefs) { engine.deviceRateChanges.addChangeListener (this); }
+    ~Impl() override { engine.deviceRateChanges.removeChangeListener (this); }
+    void changed() { if (owner.onChanged) owner.onChanged(); }
+    void publish() { engine.setSession (session); changed(); }
+    bool followDeviceRate()
+    {
+        if (takeStarted || session.rateEstablished) return false;
+        const auto rate = engine.deviceRate();
+        if (rate <= 0 || rate == session.sampleRate) return false;
+        const auto convert = [ratio = rate / session.sampleRate] (Frames frames)
+        {
+            const auto scaled = static_cast<double> (frames) * ratio;
+            return scaled >= static_cast<double> (std::numeric_limits<Frames>::max())
+                ? std::numeric_limits<Frames>::max() : static_cast<Frames> (std::llround (scaled));
+        };
+        session.playhead = convert (session.playhead);
+        selection.start = convert (selection.start);
+        selection.end = convert (selection.end);
+        if (transportStarted) origin = convert (origin);
+        session.sampleRate = rate;
+        return true;
+    }
+    void changeListenerCallback (juce::ChangeBroadcaster*) override
+    {
+        if (followDeviceRate()) publish();
+    }
+    bool sync()
+    {
+        const bool rateChanged = followDeviceRate();
+        std::vector<ChannelInfo> info;
+        for (const auto& c : doc.getSession().channels) info.push_back ({ c.id, c.name, c.stereo });
+        return syncTracks (session, info) || rateChanged;
+    }
+    void reset (Session next, const juce::File& path)
+    {
+        session = std::move (next);
+        file = path;
+        working = {};
+        gesture.reset();
+        history.clear();
+        clipboard = {};
+        selection = { session.playhead, session.playhead, {} };
+        sync();
+        if (! session.tracks.empty()) selection.tracks.push_back (session.tracks.front().channelId);
+        saved = session;
+        publish();
+    }
+    template <typename F> bool edit (F&& operation)
+    {
+        if (engine.isRecording()) return false;
+        auto next = session;
+        if (! operation (next)) return false;
+        history.push (session);
+        session = std::move (next);
+        publish();
+        return true;
+    }
+    template <typename F> bool drag (F&& operation)
+    {
+        if (! gesture) return edit (operation);
+        if (engine.isRecording()) return false;
+        // Preview the drop against mouse-down. Passing over another take must not erase it.
+        auto next = *gesture;
+        operation (next);
+        if (sameContents (next, session)) return false;
+        session = std::move (next);
+        publish();
+        return true;
+    }
+    void button (const juce::Uuid& id, bool Track::* member, bool on)
+    {
+        auto* track = session.findTrack (id);
+        if (! track || track->*member == on) return;
+        history.push (session);
+        track->*member = on;
+        publish();
+    }
+    juce::File recordingDirectory() const
+    {
+        const auto dir = settings.getRecordingOptions().directoryUtf8;
+        return dir.empty() ? defaultRecordingDirectory() : juce::File (juce::String::fromUTF8 (dir.c_str()));
+    }
+    StudioController& owner;
+    StudioEngine& engine;
+    MixDocument& doc;
+    LiveMixSettings& settings;
+    Session session, saved;
+    Selection selection;
+    Clipboard clipboard;
+    History history;
+    std::optional<Session> gesture;
+    juce::File file, working;
+    bool open = false, transportStarted = false, takeStarted = false;
+    Frames origin = 0;
+    std::shared_ptr<int> lifetime = std::make_shared<int> (0);
+    std::thread exporter;
+    std::atomic<bool> cancelling { false };
+    bool exporting = false;
+};
+
+StudioController::StudioController (StudioEngine& e, MixDocument& d, LiveMixSettings& settings)
+    : impl (std::make_unique<Impl> (*this, e, d, settings))
+{
+    e.onTakeInterrupted = [this] (const juce::String& reason)
+    {
+        stop();
+        if (onMessage) onMessage (reason);
+    };
+    impl->reset ({}, {});
+}
+StudioController::~StudioController()
+{
+    impl->lifetime.reset();
+    impl->cancelling = true;
+    if (impl->exporter.joinable()) impl->exporter.join();
+    impl->engine.onTakeInterrupted = {};
+    onChanged = {};
+    windowClosed();
+}
+const Session& StudioController::getSession() const noexcept { return impl->session; }
+const Selection& StudioController::getSelection() const noexcept { return impl->selection; }
+void StudioController::setSelection (const Selection& sel)
+{
+    impl->selection = sel;
+    impl->selection.start = std::max<Frames> (0, sel.start);
+    impl->selection.end = std::max (impl->selection.start, sel.end);
+    if (! isPlaying()) impl->session.playhead = impl->selection.start;
+    impl->changed();
+}
+Frames StudioController::getPlayhead() const noexcept { return isPlaying() ? impl->engine.getPosition() : impl->session.playhead; }
+void StudioController::setPlayhead (Frames at)
+{
+    if (isPlaying()) return;
+    impl->session.playhead = impl->selection.start = impl->selection.end = std::max<Frames> (0, at);
+    impl->changed();
+}
+juce::File StudioController::getFile() const { return impl->file; }
+bool StudioController::hasFile() const noexcept { return impl->file != juce::File(); }
+juce::String StudioController::getDisplayName() const { return hasFile() ? impl->file.getFileNameWithoutExtension() : tr ("새 세션"); }
+bool StudioController::isDirty() const noexcept { return isRecording() || ! sameContents (impl->session, impl->saved); }
+void StudioController::newSession() { stop(); impl->reset ({}, {}); }
+juce::Result StudioController::open (const juce::File& file)
+{
+    Session next;
+    auto result = SessionFile::load (file, next);
+    if (result.wasOk()) { stop(); impl->reset (std::move (next), file); }
+    return result;
+}
+juce::Result StudioController::save()
+{
+    if (! hasFile()) return juce::Result::fail (tr ("레코딩 세션을 저장할 파일을 선택해 주세요."));
+    return saveAs (impl->file);
+}
+juce::Result StudioController::saveAs (const juce::File& file)
+{
+    if (file == juce::File()) return juce::Result::fail (tr ("레코딩 세션을 저장할 파일을 선택해 주세요."));
+    stop();
+    endGesture();
+    const bool move = ! hasFile();
+    const auto working = move ? impl->working : impl->file.getParentDirectory();
+    const bool changeFolder = working != juce::File() && working != file.getParentDirectory();
+    const auto dest = file.getParentDirectory().getChildFile ("Audio Files");
+    const bool destExisted = dest.exists();
+    const auto visitHistoryAndClipboard = [&] (auto visit)
+    {
+        for (auto* stack : { &impl->history.undoStack, &impl->history.redoStack })
+            for (auto& snapshot : *stack)
+                for (auto& t : snapshot.tracks) visit (t.clips);
+        for (auto& row : impl->clipboard.tracks) visit (row);
+    };
+    std::set<juce::File> files;
+    const auto collect = [&] (const auto& clips) { for (const auto& clip : clips) files.insert (clip.file); };
+    for (const auto& t : impl->session.tracks) collect (t.clips);
+    visitHistoryAndClipboard (collect);
+    TakePaths transferred;
+    const auto source = working == juce::File() ? juce::File() : working.getChildFile ("Audio Files");
+    auto result = transferTakes (files, source, dest, move, transferred);
+    auto next = impl->session;
+    const auto remap = [&] (auto& clips)
+    {
+        for (auto& c : clips)
+            if (const auto it = transferred.find (c.file); it != transferred.end()) c.file = it->second;
+    };
+    if (result.wasOk())
+    {
+        for (auto& t : next.tracks) remap (t.clips);
+        result = SessionFile::save (next, file);
+    }
+    if (result.failed())
+    {
+        for (const auto& [original, target] : transferred)
+        {
+            if (! move) target.deleteFile();
+            else if (! moveTakeFile (target, original))
+                result = juce::Result::fail (result.getErrorMessage() + "\n"
+                    + trf ("테이크 파일을 원래 위치로 되돌릴 수 없습니다. {0}", target.getFullPathName()));
+        }
+        if (! destExisted) removeEmptyDirectory (dest);
+        return result;
+    }
+    impl->session = std::move (next);
+    visitHistoryAndClipboard (remap);
+    impl->file = file;
+    impl->saved = impl->session;
+    if (move && changeFolder)
+    {
+        removeEmptyDirectory (working.getChildFile ("Audio Files"));
+        removeEmptyDirectory (working);
+    }
+    impl->working = {};
+    impl->publish();
+    return result;
+}
+juce::File StudioController::getWorkingFolder() const
+{
+    if (hasFile()) return impl->file.getParentDirectory();
+    if (impl->working != juce::File()) return impl->working;
+    return impl->recordingDirectory().getNonexistentChildFile (
+        workingPrefix + juce::Time::getCurrentTime().formatted ("%Y-%m-%d_%H-%M-%S"), {}, true);
+}
+void StudioController::togglePlay()
+{
+    if (isPlaying()) { stop(); return; }
+    if (impl->transportStarted) stop();
+    if (impl->followDeviceRate()) impl->publish();
+    impl->origin = impl->session.playhead;
+    impl->transportStarted = impl->engine.play (impl->origin);
+    impl->changed();
+}
+juce::String StudioController::record()
+{
+    if (isRecording()) return {};
+    if (impl->transportStarted && ! isPlaying()) stop();
+    endGesture();
+    syncChannels();
+    const auto from = getPlayhead();
+    const auto working = getWorkingFolder();
+    const auto reason = impl->engine.record (from, working.getChildFile ("Audio Files"));
+    if (reason.isNotEmpty())
+    {
+        if (onMessage) onMessage (reason);
+        return reason;
+    }
+    impl->origin = from;
+    impl->takeStarted = impl->transportStarted = true;
+    if (! hasFile()) impl->working = working;
+    impl->changed();
+    return {};
+}
+void StudioController::stop()
+{
+    const auto takes = impl->engine.stop();
+    if (! impl->transportStarted && takes.empty()) return;
+    endGesture();
+    auto& s = impl->session;
+    s.playhead = impl->origin;
+    if (! takes.empty())
+    {
+        impl->history.push (s);
+        s.sampleRate = impl->engine.takeRate();
+        for (const auto& take : takes)
+            if (Edit::placeTake (s, take.first, take.second)) s.playhead = std::max (s.playhead, take.second.end());
+    }
+    impl->takeStarted = impl->transportStarted = false;
+    impl->selection.start = impl->selection.end = s.playhead;
+    impl->followDeviceRate();
+    impl->publish();
+}
+bool StudioController::isPlaying() const noexcept { return impl->engine.isPlaying(); }
+bool StudioController::isRecording() const noexcept { return impl->engine.isRecording(); }
+
+bool StudioController::split() { return impl->edit ([&] (Session& s) { return Edit::split (s, impl->selection); }); }
+bool StudioController::cut() { return impl->edit ([&] (Session& s) { return Edit::cut (s, impl->selection, impl->clipboard); }); }
+bool StudioController::copy()
+{
+    if (! impl->selection.isRange()) return false;
+    impl->clipboard = Edit::copy (impl->session, impl->selection);
+    return ! impl->clipboard.isEmpty();
+}
+bool StudioController::paste() { return impl->edit ([&] (Session& s) { return Edit::paste (s, impl->clipboard, impl->selection); }); }
+bool StudioController::remove() { return impl->edit ([&] (Session& s) { return Edit::remove (s, impl->selection); }); }
+bool StudioController::undo()
+{
+    if (isRecording()) return false;
+    endGesture();
+    if (! impl->history.undo (impl->session)) return false;
+    impl->selection.start = impl->selection.end = impl->session.playhead;
+    impl->sync(); impl->publish();
+    return true;
+}
+bool StudioController::redo()
+{
+    if (isRecording()) return false;
+    endGesture();
+    if (! impl->history.redo (impl->session)) return false;
+    impl->selection.start = impl->selection.end = impl->session.playhead;
+    impl->sync(); impl->publish();
+    return true;
+}
+bool StudioController::canUndo() const noexcept { return ! isRecording() && impl->history.canUndo(); }
+bool StudioController::canRedo() const noexcept { return ! isRecording() && impl->history.canRedo(); }
+bool StudioController::beginGesture()
+{
+    if (isRecording() || impl->gesture) return false;
+    impl->gesture = impl->session;
+    return true;
+}
+void StudioController::endGesture()
+{
+    if (! impl->gesture) return;
+    const bool changed = ! sameContents (*impl->gesture, impl->session);
+    if (changed) impl->history.push (*impl->gesture);
+    impl->gesture.reset();
+    if (changed) impl->changed();
+}
+bool StudioController::moveClip (const juce::Uuid& id, Frames pos)
+{
+    return impl->drag ([&] (Session& s) { return Edit::moveClip (s, id, pos); });
+}
+bool StudioController::trimStart (const juce::Uuid& id, Frames pos)
+{
+    return impl->drag ([&] (Session& s) { return Edit::trimStart (s, id, pos); });
+}
+bool StudioController::trimEnd (const juce::Uuid& id, Frames pos)
+{
+    return impl->drag ([&] (Session& s) { return Edit::trimEnd (s, id, pos); });
+}
+bool StudioController::setFades (const juce::Uuid& id, Frames in, Frames out)
+{
+    return impl->drag ([&] (Session& s) { return Edit::setFades (s, id, in, out); });
+}
+void StudioController::setRecArm (const juce::Uuid& id, bool on) { impl->button (id, &Track::recArm, on); }
+void StudioController::setSolo (const juce::Uuid& id, bool on) { impl->button (id, &Track::solo, on); }
+void StudioController::setMute (const juce::Uuid& id, bool on) { impl->button (id, &Track::mute, on); }
+void StudioController::toggleChannelOn (const juce::Uuid& id)
+{
+    if (auto* c = impl->doc.getSession().findChannel (id))
+    {
+        impl->doc.setChannelOn (id, ! c->on);
+        impl->changed();
+    }
+}
+bool StudioController::isChannelOn (const juce::Uuid& id) const
+{
+    const auto* c = impl->doc.getSession().findChannel (id);
+    return c && c->on;
+}
+float StudioController::readInputLevel (const juce::Uuid& id, int side)
+{
+    if (auto* c = impl->doc.getEngine().findChannel (id))
+        return std::min (1.0f, (side == 0 ? c->rawInputMeter.left : c->rawInputMeter.right).exchange (0));
+    return 0;
+}
+StudioEngine::CollabSource StudioController::getCollabSource() const noexcept
+{
+    return impl->settings.getStudioCollabRaw() ? StudioEngine::CollabSource::raw : StudioEngine::CollabSource::plugin;
+}
+void StudioController::setCollabSource (StudioEngine::CollabSource source)
+{
+    impl->settings.setStudioCollabRaw (source == StudioEngine::CollabSource::raw);
+    if (impl->open) impl->engine.setCollabSource (source);
+    impl->changed();
+}
+void StudioController::windowOpened()
+{
+    impl->open = true;
+    syncChannels();
+    impl->engine.setCollabSource (getCollabSource());
+}
+void StudioController::windowClosed()
+{
+    stop();
+    impl->open = false;
+    impl->engine.setCollabSource (std::nullopt);
+}
+void StudioController::syncChannels()
+{
+    if (impl->sync()) impl->publish();
+}
+juce::File StudioController::getExportFolder() const
+{
+    const auto dir = impl->settings.getStudioExportDirectory();
+    return dir.isEmpty() ? impl->recordingDirectory() : juce::File (dir);
+}
+bool StudioController::isExporting() const noexcept { return impl->exporting; }
+void StudioController::exportAsync (const ExportOptions& options, std::function<void (double)> progress,
+                                    std::function<void (const ExportResult&)> done)
+{
+    if (impl->exporting) return;
+    if (impl->exporter.joinable()) impl->exporter.join();
+    impl->exporting = true;
+    impl->exporter = std::thread ([this, session = impl->session, options, weak = std::weak_ptr<int> (impl->lifetime),
+                                   progress = std::move (progress), done = std::move (done)]
+    {
+        int lastPercent = -1;
+        const auto result = exportTracks (session, options, [this, weak, progress, &lastPercent] (double p)
+        {
+            const int percent = static_cast<int> (p * 100);
+            if (progress && percent != lastPercent)
+            {
+                lastPercent = percent;
+                juce::MessageManager::callAsync ([weak, progress, p] { if (! weak.expired()) progress (p); });
+            }
+            return ! impl->cancelling.load();
+        });
+        juce::MessageManager::callAsync ([this, weak, done, result, options]
+        {
+            if (weak.expired()) return;
+            impl->exporting = false;
+            if (result.result.wasOk()) impl->settings.setStudioExportDirectory (options.folder.getFullPathName());
+            else if (onMessage) onMessage (result.result.getErrorMessage());
+            if (! weak.expired()) impl->changed();
+            if (! weak.expired() && done) done (result);
+        });
+    });
+    impl->changed();
+}
+}

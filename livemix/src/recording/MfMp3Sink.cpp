@@ -20,6 +20,8 @@ namespace gocue::livemix::recording
 using Microsoft::WRL::ComPtr;
 struct MfMp3Sink::Impl
 {
+    explicit Impl(int numChannels) : channels(numChannels) {}
+    const int channels;
     ComPtr<IMFTransform> encoder;
     std::unique_ptr<RecordingRecovery::Stream> stream;
     RecordingRecovery recovery;
@@ -117,7 +119,7 @@ struct MfMp3Sink::Impl
         if (n == 0) return true;
         ComPtr<IMFSample> sample;
         ComPtr<IMFMediaBuffer> buffer;
-        const auto bytes = static_cast<DWORD>(n * 4);
+        const auto bytes = static_cast<DWORD>(n * channels * sizeof(std::int16_t));
         if (!check(MFCreateSample(&sample), "create input sample")
             || !check(MFCreateAlignedMemoryBuffer(std::max(bytes, inputInfo.cbSize),
                        inputInfo.cbAlignment ? inputInfo.cbAlignment - 1 : 0, &buffer), "input buffer")) return false;
@@ -127,9 +129,10 @@ struct MfMp3Sink::Impl
         for (int i = 0; i < n; ++i)
         {
             const float noise = uniform() - uniform(); // TPDF, +/- one PCM16 LSB
-            dest[2*i] = pcm(data[2*i], noise);
-            // Preserve dual mono exactly through quantisation (web seats).
-            dest[2*i+1] = pcm(data[2*i+1], data[2*i] == data[2*i+1] ? noise : uniform() - uniform());
+            const auto first = channels * i;
+            dest[first] = pcm(data[first], noise);
+            if (channels == 2) // Preserve dual mono exactly through quantisation (web seats).
+                dest[first+1] = pcm(data[first+1], data[first] == data[first+1] ? noise : uniform() - uniform());
         }
         buffer->Unlock();
         if (!check(buffer->SetCurrentLength(bytes), "input length")
@@ -156,13 +159,13 @@ struct MfMp3Sink::Impl
         do
         {
             int consumed = 0;
-            const int made = lm_asrc_process(asrc, data + used * 2, n - used, &consumed,
+            const int made = lm_asrc_process(asrc, data + used * channels, n - used, &consumed,
                                              resampled.data(), 4096);
             used += consumed;
             const int discard = std::min(skip, made);
             skip -= discard;
             const auto count = static_cast<int>(std::min<std::uint64_t>(made - discard, target - pcmFrames));
-            if (!submit(resampled.data() + discard * 2, count)) return false;
+            if (!submit(resampled.data() + discard * channels, count)) return false;
             if (!consumed && !made) break;
         } while (used < n);
         return true;
@@ -198,12 +201,13 @@ struct MfMp3Sink::Impl
         return failure == Error::none;
     }
 };
-MfMp3Sink::MfMp3Sink() : impl(std::make_unique<Impl>()) {}
+MfMp3Sink::MfMp3Sink() : MfMp3Sink(2) {}
+MfMp3Sink::MfMp3Sink(int channels) : impl(std::make_unique<Impl>(channels)) {}
 MfMp3Sink::~MfMp3Sink() { impl->close(); }
 bool MfMp3Sink::open(const juce::File& file, double sourceRate, unsigned kbps, std::uint64_t failBytes, bool unavailable)
 {
     auto& p = *impl;
-    if (p.encoder || p.closed || !std::isfinite(sourceRate) || sourceRate <= 0
+    if (p.encoder || p.closed || (p.channels != 1 && p.channels != 2) || !std::isfinite(sourceRate) || sourceRate <= 0
         || std::find(mp3BitratesKbps.begin(), mp3BitratesKbps.end(), kbps) == mp3BitratesKbps.end())
         return p.fail(Error::invalidOptions, "invalid MP3 format");
     p.sourceRate = sourceRate;
@@ -220,6 +224,8 @@ bool MfMp3Sink::open(const juce::File& file, double sourceRate, unsigned kbps, s
                                IID_PPV_ARGS(&p.encoder))))
         return p.fail(Error::encoderUnavailable, "MP3 ACM encoder is unavailable");
     ComPtr<IMFMediaType> output;
+    const auto requestedBytes = kbps * 125;
+    UINT32 bestBytes = 0;
     for (DWORD index = 0;; ++index)
     {
         ComPtr<IMFMediaType> candidate;
@@ -230,20 +236,28 @@ bool MfMp3Sink::open(const juce::File& file, double sourceRate, unsigned kbps, s
         candidate->GetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, &hz);
         candidate->GetUINT32(MF_MT_AUDIO_NUM_CHANNELS, &channels);
         candidate->GetUINT32(MF_MT_AUDIO_AVG_BYTES_PER_SECOND, &bytes);
-        if (hz == p.rate && channels == 2 && bytes == kbps * 125) { output = candidate; break; }
+        if (hz == p.rate && channels == static_cast<UINT32>(p.channels) && bytes <= requestedBytes && bytes > bestBytes)
+        {
+            output = candidate;
+            bestBytes = bytes;
+            if (bytes == requestedBytes) break;
+        }
     }
-    if (!output) return p.fail(Error::encoderUnavailable, "requested stereo MP3 bitrate/rate is unavailable");
-    // Microsoft MP3 MFT requires output first, then matching stereo PCM16 input.
+    // The Windows encoder offers fewer mono bitrates. Use its highest mono bitrate up to the request.
+    if (!output || (p.channels == 2 && bestBytes != requestedBytes))
+        return p.fail(Error::encoderUnavailable, p.channels == 2 ? "requested stereo MP3 bitrate/rate is unavailable"
+                                                                 : "requested mono MP3 bitrate/rate is unavailable");
+    // Microsoft MP3 MFT requires output first, then matching PCM16 input.
     if (!p.check(p.encoder->SetOutputType(0, output.Get(), 0), "set MP3 output")) return false;
     ComPtr<IMFMediaType> input;
     if (!p.check(MFCreateMediaType(&input), "create PCM type")) return false;
     if (!p.check(input->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Audio), "PCM major type")
         || !p.check(input->SetGUID(MF_MT_SUBTYPE, MFAudioFormat_PCM), "PCM subtype")
-        || !p.check(input->SetUINT32(MF_MT_AUDIO_NUM_CHANNELS, 2), "PCM channels")
+        || !p.check(input->SetUINT32(MF_MT_AUDIO_NUM_CHANNELS, static_cast<UINT32>(p.channels)), "PCM channels")
         || !p.check(input->SetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, p.rate), "PCM rate")
         || !p.check(input->SetUINT32(MF_MT_AUDIO_BITS_PER_SAMPLE, 16), "PCM bits")
-        || !p.check(input->SetUINT32(MF_MT_AUDIO_BLOCK_ALIGNMENT, 4), "PCM alignment")
-        || !p.check(input->SetUINT32(MF_MT_AUDIO_AVG_BYTES_PER_SECOND, p.rate * 4), "PCM bytes")
+        || !p.check(input->SetUINT32(MF_MT_AUDIO_BLOCK_ALIGNMENT, 2u * p.channels), "PCM alignment")
+        || !p.check(input->SetUINT32(MF_MT_AUDIO_AVG_BYTES_PER_SECOND, p.rate * 2u * p.channels), "PCM bytes")
         || !p.check(p.encoder->SetInputType(0, input.Get(), 0), "set PCM input")
         || !p.check(p.encoder->GetOutputStreamInfo(0, &p.outputInfo), "output stream info")
         || !p.check(p.encoder->GetInputStreamInfo(0, &p.inputInfo), "input stream info")) return false;
@@ -252,9 +266,9 @@ bool MfMp3Sink::open(const juce::File& file, double sourceRate, unsigned kbps, s
     if (!p.stream->ok()) return p.fail(Error::openFailed, p.stream->error());
     if (p.rate != sourceRate)
     {
-        p.asrcMemory.resize((lm_asrc_size(2) + sizeof(double) - 1) / sizeof(double));
+        p.asrcMemory.resize((lm_asrc_size(p.channels) + sizeof(double) - 1) / sizeof(double));
         p.asrc = reinterpret_cast<lm_asrc*>(p.asrcMemory.data());
-        lm_asrc_init(p.asrc, 2, sourceRate, p.rate);
+        lm_asrc_init(p.asrc, p.channels, sourceRate, p.rate);
         p.skip = static_cast<int>(std::llround(lm_asrc_latency_input_frames(p.asrc) * p.rate / sourceRate));
     }
     return p.check(p.encoder->ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0), "begin streaming")

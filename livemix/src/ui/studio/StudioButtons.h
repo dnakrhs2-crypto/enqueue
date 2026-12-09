@@ -1,0 +1,148 @@
+#pragma once
+
+#include "StudioStyle.h"
+
+namespace gocue::livemix::studio
+{
+
+/** The mock's pt-button with a word (the 합방 choices, 내보내기): grey with a 1 px bevel, blue when it is the one chosen
+    (setOn), dimmed while it cannot be used. It never takes the keyboard: Space stays the transport's. */
+class PtTextButton : public juce::Button
+{
+public:
+    explicit PtTextButton (const juce::String& text) : juce::Button (text) { setWantsKeyboardFocus (false); }
+
+    void setOn (bool shouldBeOn)
+    {
+        if (on != shouldBeOn)
+        {
+            on = shouldBeOn;
+            repaint();
+        }
+    }
+
+    bool isOn() const noexcept { return on; }
+
+    static juce::Font font() { return look::words (12.0f); }
+
+    /** The width its word needs with 'padding' on each side, frame included. */
+    int widthFor (int padding) const
+    {
+        return juce::GlyphArrangement::getStringWidthInt (font(), getButtonText()) + 2 * padding + 2;
+    }
+
+    void paintButton (juce::Graphics& g, bool, bool down) override
+    {
+        using namespace look;
+        const auto r = getLocalBounds();
+        const bool off = ! isEnabled();
+        const bool pressed = down && ! on && ! off;
+
+        g.setColour (on ? ptOnFace : off ? ptOffFace : pressed ? ptFace.darker (0.18f) : ptFace);
+        g.fillRect (r);
+
+        if (on)
+            bevel (g, r, ptOnTop, ptOnDark, ptOnDark, ptOnLeft);
+        else if (pressed)
+            bevel (g, r, ptDark, ptTop, ptTop, ptDark);
+        else
+            bevel (g, r, ptTop, ptDark, ptDark, ptLeft);
+
+        g.setColour (on ? ptOnText : off ? ptOffText : ptText);
+        g.setFont (font());
+        g.drawText (getButtonText(), r.translated (0, pressed ? 1 : 0), juce::Justification::centred, false);
+    }
+
+private:
+    bool on = false;
+};
+
+/** ■ ▶ ●: the mock's transport buttons. ▶ shows sunk while playing, ● red while recording. */
+class TransportButton : public juce::Button
+{
+public:
+    enum class Kind { stop, play, record };
+
+    explicit TransportButton (Kind k)
+        : juce::Button ({}), kind (k),
+          glyph (look::icon::path (k == Kind::stop ? look::icon::stop : k == Kind::play ? look::icon::play : look::icon::record))
+    {
+        setWantsKeyboardFocus (false);
+    }
+
+    void setLit (bool shouldBeLit)
+    {
+        if (lit != shouldBeLit)
+        {
+            lit = shouldBeLit;
+            repaint();
+        }
+    }
+
+    void paintButton (juce::Graphics& g, bool, bool down) override
+    {
+        using namespace look;
+        const auto r = getLocalBounds();
+        auto colour = kind == Kind::stop ? stopIcon : kind == Kind::play ? playIcon : recordIcon;
+
+        if (lit && kind == Kind::record)
+        {
+            g.setGradientFill (juce::ColourGradient (recordOnTop, 0.0f, (float) r.getY(),
+                                                     recordOnBottom, 0.0f, (float) r.getY() + (float) r.getHeight() * 0.55f, false));
+            g.fillRect (r);
+            bevel (g, r, recordOnLight, recordOnDark, recordOnDark, recordOnLight);
+            colour = recordOnIcon;
+        }
+        else if ((lit && kind == Kind::play) || down)
+        {
+            g.setColour (playOnFace);
+            g.fillRect (r);
+            bevel (g, r, playOnDark, playOnLight, playOnLight, playOnDark);
+        }
+        else
+        {
+            g.setColour (transportFace);
+            g.fillRect (r);
+            bevel (g, r, ptTop, ptDark, ptDark, ptLeft);
+        }
+
+        icon::draw (g, glyph, r.toFloat().withSizeKeepingCentre (18.0f, 18.0f), colour, false);
+    }
+
+private:
+    Kind kind;
+    juce::Path glyph;
+    bool lit = false;
+};
+
+/** ◀ ▶ − + in the bottom bar (19 x 17). */
+class BarIconButton : public juce::Button
+{
+public:
+    BarIconButton (const char* svg, bool filledIcon)
+        : juce::Button ({}), glyph (look::icon::path (svg)), filled (filledIcon)
+    {
+        setWantsKeyboardFocus (false);
+    }
+
+    void paintButton (juce::Graphics& g, bool, bool down) override
+    {
+        using namespace look;
+        const auto r = getLocalBounds();
+        g.setColour (down ? bottomButton.darker (0.3f) : bottomButton);
+        g.fillRect (r);
+
+        if (down)
+            bevel (g, r, bottomDark, bottomLight, bottomLight, bottomDark);
+        else
+            bevel (g, r, bottomLight, bottomDark, bottomDark, bottomLight);
+
+        icon::draw (g, glyph, r.toFloat().withSizeKeepingCentre (11.0f, 11.0f), bottomIcon, filled);
+    }
+
+private:
+    juce::Path glyph;
+    bool filled;
+};
+
+} // namespace gocue::livemix::studio

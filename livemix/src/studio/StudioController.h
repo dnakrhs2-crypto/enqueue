@@ -1,0 +1,130 @@
+#pragma once
+
+#include "StudioEngine.h"
+#include "StudioExport.h"
+#include "StudioModel.h"
+
+#include <functional>
+#include <memory>
+
+namespace gocue::livemix
+{
+class MixDocument;
+class LiveMixSettings;
+}
+
+namespace gocue::livemix::studio
+{
+
+/** The 레코딩 window's state and commands, message thread only: the session and its file, the selection, the
+    clipboard, undo, the transport and the LiveMix mic channels it follows. The window draws from it and calls it;
+    it never shows a dialog itself (the window asks about saving, picks files and folders).
+
+    Transport (Pro Tools like): Space = play / stop from the playhead (stops a recording too); after playing, the
+    playhead goes back to where playing started; after a take, it goes to the take's end (the next take follows on,
+    it never records over the last one by accident). */
+class StudioController
+{
+public:
+    StudioController (StudioEngine&, MixDocument&, LiveMixSettings&);
+    ~StudioController();
+
+    const Session& getSession() const noexcept;
+    const Selection& getSelection() const noexcept;
+    /** The selector: a range on some tracks, or a click (an insertion point: start == end), which also moves the
+        playhead there. */
+    void setSelection (const Selection&);
+    Frames getPlayhead() const noexcept;      // the transport position while playing, the edit cursor otherwise
+    void setPlayhead (Frames);                // a click on the ruler / an empty part of a track (stopped only)
+
+    //==============================================================================
+    // 세션 menu (the window asks to save a dirty session first, and picks the files)
+    juce::File getFile() const;               // the session file, or juce::File() for a new one never saved
+    bool hasFile() const noexcept;
+    /** The window title's name: the file name without '.lmrec', or 새 세션. */
+    juce::String getDisplayName() const;
+    bool isDirty() const noexcept;
+    void newSession();
+    juce::Result open (const juce::File& sessionFile);
+    juce::Result save();                       // needs hasFile()
+    juce::Result saveAs (const juce::File& sessionFile);
+    /** Where a new session's takes go until it is saved: '<간단 레코딩 저장 위치>/레코딩_<yyyy-MM-dd_HH-mm-ss>',
+        made on the first take; also the folder the save-as chooser opens in. */
+    juce::File getWorkingFolder() const;
+
+    //==============================================================================
+    // Transport
+    void togglePlay();                         // Space
+    /** The record button / the '레코딩 녹음 시작' hotkey: a take on the armed tracks from the playhead. "" or why not
+        (also sent to onMessage). Already recording: nothing. */
+    juce::String record();
+    void stop();
+    bool isPlaying() const noexcept;
+    bool isRecording() const noexcept;
+
+    //==============================================================================
+    // Edits: each one is one undo step, marks the session dirty and replays it to the engine.
+    bool split();                              // Ctrl+E
+    bool cut();                                // Ctrl+X
+    bool copy();                               // Ctrl+C (no change, no undo step)
+    bool paste();                              // Ctrl+V at the selection
+    bool remove();                             // Delete / Backspace
+    bool undo();                               // Ctrl+Z
+    bool redo();                               // Ctrl+Shift+Z / Ctrl+Y
+    bool canUndo() const noexcept;
+    bool canRedo() const noexcept;
+
+    /** Begins a grab, trim or fade on mouse down. Returns false while recording or if a gesture is already open.
+        endGesture() on mouse up adds one undo step if the drag changed the session. */
+    bool beginGesture();
+    void endGesture();
+    bool moveClip (const juce::Uuid& clip, Frames newPosition);
+    bool trimStart (const juce::Uuid& clip, Frames newStart);
+    bool trimEnd (const juce::Uuid& clip, Frames newEnd);
+    bool setFades (const juce::Uuid& clip, Frames fadeIn, Frames fadeOut);
+
+    //==============================================================================
+    // Track header buttons
+    void setRecArm (const juce::Uuid& channelId, bool);   // ●
+    void setSolo (const juce::Uuid& channelId, bool);     // S
+    void setMute (const juce::Uuid& channelId, bool);     // M
+    /** I: the LiveMix mic's own ON/OFF (the live sound in the mix, the partner and OBS - exactly the channel card's
+        switch); the takes record the raw input either way. */
+    void toggleChannelOn (const juce::Uuid& channelId);
+    bool isChannelOn (const juce::Uuid& channelId) const;
+
+    /** The input level of a track's mic for its meter (the raw input, 0..1 peak since the last read). */
+    float readInputLevel (const juce::Uuid& channelId, int side);
+
+    //==============================================================================
+    // 합방으로 보낼 소리 (remembered in the settings; applies only while the window is open)
+    StudioEngine::CollabSource getCollabSource() const noexcept;
+    void setCollabSource (StudioEngine::CollabSource);
+    void windowOpened();
+    void windowClosed();                       // stops playing / recording first
+
+    //==============================================================================
+    // 내보내기, on a background thread: progress (0..1) and done come back on the message thread.
+    void exportAsync (const ExportOptions&, std::function<void (double)> progress,
+                      std::function<void (const ExportResult&)> done);
+    bool isExporting() const noexcept;
+    /** The 저장 위치 the export window starts with (the last one used, else the 간단 레코딩 저장 위치). */
+    juce::File getExportFolder() const;
+
+    //==============================================================================
+    /** The LiveMix session's mic channels changed (added, removed, renamed, stereo): the tracks follow. */
+    void syncChannels();
+
+    /** Anything the window shows changed (the session, the selection, the transport, a track button). */
+    std::function<void()> onChanged;
+    /** A line for the window's status text (why a take did not start, a take interrupted, an export failed). */
+    std::function<void (const juce::String&)> onMessage;
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (StudioController)
+};
+
+} // namespace gocue::livemix::studio

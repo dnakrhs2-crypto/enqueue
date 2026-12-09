@@ -248,7 +248,7 @@ bool RecordingPanel::keyPressed (const juce::KeyPress& key)
 }
 
 RecordingWindow::RecordingWindow (MixEngine& mixer, LiveMixSettings& settings)
-    : DocumentWindow (tr ("녹음"), Palette::background, DocumentWindow::closeButton | DocumentWindow::minimiseButton), engine (mixer)
+    : DocumentWindow (tr ("간단 레코딩"), Palette::background, DocumentWindow::closeButton | DocumentWindow::minimiseButton), engine (mixer)
 {
     setUsingNativeTitleBar (true);
     RecordingPanel::Actions actions;

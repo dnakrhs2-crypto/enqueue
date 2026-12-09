@@ -5,6 +5,8 @@
 #include "ui/GoCueLookAndFeel.h"
 #include "ui/UiUtils.h"
 #include "../livemix/src/ui/MainComponent.h"
+#include "../livemix/src/ui/studio/StudioWindow.h"
+#include "../livemix/src/studio/StudioController.h"
 #include "../livemix/src/ui/LiveMixLookAndFeel.h"
 
 #if JUCE_WINDOWS
@@ -511,6 +513,71 @@ private:
             checkReply (retry, false);
             f.main->applyUpdateDecisionBeforeQuit();
             expect (f.document.isDirty());
+        }
+
+        beginTest ("LiveMix: the 레코딩 session is asked after the LiveMix one, dropped only at installer shutdown");
+        {
+            LiveMixFixture f;
+            auto& studio = f.main->getStudioWindow().getController();
+            studio.syncChannels();
+            expect (! studio.getSession().tracks.empty());
+            if (studio.getSession().tracks.empty()) return;
+            const auto track = studio.getSession().tracks.front().channelId;
+            studio.setMute (track, true);   // an edit: the session differs from its last state
+            expect (studio.isDirty() && ! studio.hasFile());
+
+            // both sessions changed: LiveMix's question first, then the recording session's, over its window
+            f.document.setSessionName (ko ("편집 중"));
+            auto reply = ask (*f.main);
+            checkPrompt (ko ("이 세션은 아직 파일로 저장되지 않았습니다. 저장하시겠습니까?"));
+            auto* first = currentAlert();
+            dismiss (2);
+            expectEquals (reply->calls, 0);
+            expect (currentAlert() != nullptr && currentAlert() != first);
+            checkPrompt (ko ("이 레코딩 세션은 아직 파일로 저장되지 않았습니다.\n저장하시겠습니까?"));
+            expect (f.main->getStudioWindow().isVisible());
+            checkReply (ask (*f.main), false);   // asked again meanwhile: the open question stays
+            dismiss (0);
+            checkReply (reply, false);
+            f.main->applyUpdateDecisionBeforeQuit();   // a cancel takes LiveMix's 아니오 back with it
+            expect (f.document.isDirty() && studio.isDirty());
+
+            // 아니오 to both: kept until the installer asks to quit, then dropped
+            reply = ask (*f.main);
+            dismiss (2);
+            dismiss (2);
+            checkReply (reply, true);
+            expect (f.document.isDirty() && studio.isDirty());
+            f.main->applyUpdateDecisionBeforeQuit();
+            expect (! f.document.isDirty() && ! studio.isDirty());
+
+            // 예 on a recording session with a file: saved there, the update goes on
+            const auto file = f.scratch.folder.getChildFile (juce::String ("take") + livemix::studio::Session::fileExtension);
+            expect (studio.saveAs (file).wasOk() && ! studio.isDirty());
+            studio.setMute (track, true);
+            expect (studio.isDirty());
+            reply = ask (*f.main);
+            checkPrompt (ko ("레코딩 세션 \"") + studio.getDisplayName() + ko ("\"에 저장하지 않은 변경이 있습니다.\n저장하시겠습니까?"));
+            dismiss (1);
+            checkReply (reply, true);
+            expect (! studio.isDirty() && file.existsAsFile());
+
+            // quitting: an unsaved recording session asks in its window; 취소 keeps it, 저장 안 함 drops it
+            studio.newSession();   // (a new session: never saved)
+            studio.syncChannels();
+            studio.setMute (studio.getSession().tracks.front().channelId, true);
+            expect (studio.isDirty() && ! studio.hasFile());
+            bool quit = false;
+            f.main->secureBeforeQuit ([&] { quit = true; });
+            expect (currentAlert() != nullptr);
+            if (auto* alert = currentAlert())   // not LiveMix's own question: both unsaved ask twice
+                expectEquals (alert->getDescription(),
+                              ko ("저장하지 않은 레코딩 세션") + ". " + ko ("이 레코딩 세션은 아직 파일로 저장되지 않았습니다.\n저장할까요?"));
+            dismiss (0);
+            expect (! quit && studio.isDirty());
+            f.main->secureBeforeQuit ([&] { quit = true; });
+            dismiss (2);
+            expect (quit && ! studio.isDirty());
         }
     }
 };

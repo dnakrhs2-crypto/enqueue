@@ -39,6 +39,8 @@ endif()
 
 target_sources(EnqueueTests PRIVATE
     TestMain.cpp
+    LiveMixStudioTests.cpp
+    LiveMixStudioTimelineTests.cpp
     LiveMixLocalisationTests.cpp
     LiveMixI18nShotsTests.cpp
     LiveMixI18nShotsBackup.cpp

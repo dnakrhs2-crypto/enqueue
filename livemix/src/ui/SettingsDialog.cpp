@@ -261,6 +261,12 @@ namespace
             micAllHotkey.setComponentID ("hotkey-mic-all");
             fxAllHotkey.setComponentID ("hotkey-fx-all");
 
+            // 레코딩 (2026-12-09): the recording window's take started from anywhere - the list's first row
+            addFixedRow (studioRecordHotkeyLabel, tr ("레코딩 녹음 시작"), studioRecordHotkey, studioRecordHotkeyClear,
+                         [&prefs] { return prefs.getStudioRecordHotkey(); }, [&prefs] (const juce::String& d) { prefs.setStudioRecordHotkey (d); });
+            studioRecordRow = fixedRows.back().get();
+            studioRecordHotkey.setComponentID ("hotkey-studio-record");
+
             rebuildTrackRows();
             arrangeRows();
 
@@ -890,6 +896,7 @@ namespace
         std::vector<std::unique_ptr<Row>> fixedRows;           // the mute groups, the window, plugin groups 1..5, their windows 1..5, all mics / FX
         Row* micAllRow = nullptr;   // among fixedRows, drawn first of the mics
         Row* fxAllRow = nullptr;    // first of the FX
+        Row* studioRecordRow = nullptr;   // 레코딩 녹음 시작: first of all
         std::vector<std::unique_ptr<TrackRow>> trackRows;      // the session's mics, then its FX
         std::vector<Row*> order;   // every row in the order drawn: what the layout and the clash check walk
 
@@ -1009,6 +1016,7 @@ namespace
                         order.push_back (&r->row);
             };
 
+            order.push_back (studioRecordRow);      // 레코딩 녹음 시작
             order.push_back (micAllRow);            // 마이크 전체 뮤트
             order.push_back (fixedRows[0].get());   // 마이크 뮤트그룹
             tracksOf (TrackHotkeys::Kind::mic);
@@ -1018,13 +1026,13 @@ namespace
             tracksOf (TrackHotkeys::Kind::aux);
 
             for (size_t i = 2; i < fixedRows.size(); ++i)
-                if (fixedRows[i].get() != micAllRow && fixedRows[i].get() != fxAllRow)
+                if (fixedRows[i].get() != micAllRow && fixedRows[i].get() != fxAllRow && fixedRows[i].get() != studioRecordRow)
                     order.push_back (fixedRows[i].get());
         }
 
         int hotkeyNoteHeight() const { return juce::jmax (90, textHeight (hotkeyNote)); }
         juce::Label deviceCaption, bufferCaption, deviceNote, backupCaption, backupNote, hotkeyCaption, hotkeyNote, micHotkeyLabel, fxHotkeyLabel, windowHotkeyLabel;
-        juce::Label micAllHotkeyLabel, fxAllHotkeyLabel;
+        juce::Label micAllHotkeyLabel, fxAllHotkeyLabel, studioRecordHotkeyLabel;
         juce::Label languageCaption, typeCaption, outputCaption, rateCaption, sharedBufferNote;
         juce::Label bitDepthCaption, bitDepthDetail, bitDepthHint, bitDepthWarning;
         juce::Label groupHotkeyLabel[MixSession::maxPluginGroups];
@@ -1032,11 +1040,12 @@ namespace
         juce::Label masterGroupHotkeyLabel[MixSession::maxPluginGroups];
         juce::Label controlCaption, controlNote, controlAddress, controlState;
         juce::HyperlinkButton controlHelp;
-        HotkeyButton micHotkey, fxHotkey, windowHotkey, micAllHotkey, fxAllHotkey;
+        HotkeyButton micHotkey, fxHotkey, windowHotkey, micAllHotkey, fxAllHotkey, studioRecordHotkey;
         HotkeyButton groupHotkey[MixSession::maxPluginGroups];
         HotkeyButton groupWindowHotkey[MixSession::maxPluginGroups];
         HotkeyButton masterGroupHotkey[MixSession::maxPluginGroups];
         juce::TextButton micHotkeyClear { "x" }, fxHotkeyClear { "x" }, windowHotkeyClear { "x" }, micAllHotkeyClear { "x" }, fxAllHotkeyClear { "x" };
+        juce::TextButton studioRecordHotkeyClear { "x" };
         juce::TextButton groupHotkeyClear[MixSession::maxPluginGroups];
         juce::TextButton groupWindowHotkeyClear[MixSession::maxPluginGroups];
         juce::TextButton masterGroupHotkeyClear[MixSession::maxPluginGroups];
