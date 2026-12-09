@@ -32,12 +32,14 @@ struct Clip
 
 struct Track
 {
+    static constexpr int defaultHeight = 92, minHeight = 56, maxHeight = 368;
     juce::Uuid channelId;       // the LiveMix mic channel it records (also the track's identity)
     juce::String name;          // the channel's name (kept when the channel is gone)
     bool stereo = false;        // the channel's width when last synced: what the next take records
     bool hasChannel = true;     // false: the channel is gone from the LiveMix session - plays and exports, cannot record
     bool recArm = true, solo = false, mute = false;
     std::vector<Clip> clips;    // sorted by position, never overlapping
+    int height = defaultHeight;
 };
 
 struct Session
@@ -127,7 +129,10 @@ private:
 namespace SessionFile
 {
     juce::Result save (const Session&, const juce::File& file);
-    juce::Result load (const juce::File& file, Session& out);
+    /** Writes a dated snapshot beside the session's Audio Files and retains its newest 15 backups. */
+    juce::Result backup (const Session&, const juce::File& sessionFile, juce::Time);
+    /** For a backup, sessionFile receives the original file in the enclosing session folder. */
+    juce::Result load (const juce::File& file, Session& out, juce::File* sessionFile = nullptr);
 }
 
 /** One LiveMix mic channel, as the window's tracks follow them. */

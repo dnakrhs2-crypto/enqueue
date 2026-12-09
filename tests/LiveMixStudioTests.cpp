@@ -1,10 +1,12 @@
 #include "studio/StudioController.h"
 #include "MixDocument.h"
 #include "LiveMixSettings.h"
+#include "Localisation.h"
 #include "CollabTransport.h"
 #include "TestGainPlugin.h"
 #include "livemix017/r5/RecorderChecks.h"
 #include "lm_obs_protocol.h"
+#include <cstring>
 #include <set>
 #include <windows.h>
 
@@ -315,6 +317,10 @@ public:
     void recordingEdits();
     void deviceRate();
     void punchIn();
+    void folders();
+    void backups();
+    void heightsAndStop();
+    void imports();
 private:
     Group group;
 };
@@ -1062,6 +1068,351 @@ void StudioTests::punchIn()
     expect (rig.clips().size() == 3 && rig.clips()[1].position == punch && c.getPlayhead() == punch + 64);
 }
 
+void StudioTests::folders()
+{
+    RecordingSession rig;
+    auto& c = rig.control;
+    const auto parent = rig.temp.path.getChildFile ("Sessions");
+    const auto folder = parent.getChildFile ("  First session");
+    beginTest ("empty folder immediately owns a clean v1 session with a sanitised name and the current mics");
+    expect (c.getSessionChooserDirectory() == rig.temp.path);
+    expect (folder.createDirectory().wasOk());
+    rig.doc.addChannel();
+    rig.mix.prepare (44100, 64);
+    expect (c.useFolder (folder).wasOk() && c.getFile() == folder.getChildFile ("First session.lmrec"));
+    Session disk;
+    expect (SessionFile::load (c.getFile(), disk).wasOk() && disk.sampleRate == 44100 && disk.tracks.size() == 2);
+    expect (! c.isDirty() && c.getSessionChooserDirectory() == parent);
+    rig.settings.saveIfNeeded();
+    LiveMixSettings again (rig.temp.path.getChildFile ("settings"));
+    expectEquals (again.getStudioSessionDirectory(), folder.getFullPathName());
+
+    beginTest ("direct session files take priority, newest first; a failed open preserves the active session");
+    const auto newer = folder.getChildFile ("Second.lmrec");
+    disk.playhead = 190;
+    expect (SessionFile::save (disk, newer).wasOk());
+    expect (c.getFile().setLastModificationTime (juce::Time::getCurrentTime() - juce::RelativeTime::days (1)));
+    expect (c.useFolder (folder).wasOk() && c.getFile() == newer && c.getPlayhead() == 190 && ! c.isDirty());
+    const auto broken = folder.getChildFile ("Broken.lmrec");
+    expect (broken.replaceWithText ("{") && broken.setLastModificationTime (juce::Time::getCurrentTime() + juce::RelativeTime::days (1)));
+    expect (c.useFolder (folder).failed() && c.getFile() == newer && c.getPlayhead() == 190);
+    expect (c.useFolder (broken).failed() && c.getFile() == newer);
+
+    beginTest ("a nonempty parent gets distinct dated child sessions; missing remembered folders use the recording default's nearest parent");
+    expect (c.useFolder (parent).wasOk());
+    const auto first = c.getWorkingFolder();
+    expect (first.getParentDirectory() == parent && first.getFileName().startsWith (juce::String::fromUTF8 ("레코딩_")));
+    expect (c.getFile() == first.getChildFile (first.getFileName() + ".lmrec") && c.getFile().existsAsFile());
+    expect (c.useFolder (parent).wasOk() && c.getWorkingFolder() != first && first.isDirectory());
+    expect (c.getSessionChooserDirectory() == parent && c.getFile().existsAsFile());
+    rig.settings.setStudioSessionDirectory (parent.getChildFile ("gone").getFullPathName());
+    expect (c.getSessionChooserDirectory() == rig.temp.path);
+}
+
+void StudioTests::backups()
+{
+    beginTest ("only persisted session contents trigger backup, including edits during a take; failed writes retry after a normal save");
+    RecordingSession rig;
+    auto& c = rig.control;
+    const auto folder = rig.temp.path.getChildFile ("Voice");
+    expect (folder.createDirectory().wasOk() && c.useFolder (folder).wasOk());
+    const auto backups = folder.getChildFile ("Session File Backups");
+    const juce::Time start (2026, 11, 9, 10, 0);
+    const auto tick = [&] (int step) { c.backupIfChanged (start + juce::RelativeTime::minutes (3 * step)); };
+    const auto fileAt = [&] (int step) {
+        return backups.getChildFile ("Voice.bak." + (start + juce::RelativeTime::minutes (3 * step)).formatted ("%Y-%m-%d_%H-%M-%S") + ".lmrec");
+    };
+    const auto id = c.getSession().tracks.front().channelId;
+    c.windowOpened();
+    tick (0);
+    expect (! backups.exists());
+    expect (c.record().isEmpty());
+    rig.render();
+    tick (1);
+    expect (! backups.exists());
+    c.setTrackHeight (id, 100);
+    tick (2);
+    Session snapshot;
+    expect (SessionFile::load (fileAt (2), snapshot).wasOk() && snapshot.length() == 0 && snapshot.tracks[0].height == 100);
+    c.stop();
+    expect (c.save().wasOk() && ! c.isDirty());
+    const auto held = folder.getChildFile ("held");
+    expect (backups.moveFileTo (held) && backups.create().wasOk());
+    juce::String warning;
+    c.onMessage = [&] (const auto& line) { warning = line; };
+    tick (3);
+    expect (warning.contains (backups.getFullPathName()));
+    expect (backups.deleteFile() && held.moveFileTo (backups));
+    tick (4);
+    tick (5);
+    expect (fileAt (4).existsAsFile() && ! fileAt (5).exists() && ! c.isDirty());
+
+    beginTest ("the 16th snapshot removes the oldest matching filename and leaves other files intact");
+    const juce::StringArray others { "Other.bak.2001-01-01_00-00-00.lmrec", "Voice.bak.2001-02-30_00-00-00.lmrec",
+                                    "Voice.bak.2001-01-01_00-00-00.copy.lmrec", "Voice.bak.2001-01-01_00-00-00.txt" };
+    for (const auto& other : others) expect (backups.getChildFile (other).replaceWithText ("keep"));
+    for (int step = 6; step < 20; ++step)
+    {
+        c.setTrackHeight (id, 100 + step);
+        tick (step);
+    }
+    expect (! fileAt (2).exists() && fileAt (4).existsAsFile() && fileAt (19).existsAsFile());
+    expectEquals (backups.getNumberOfChildFiles (juce::File::findFiles), 15 + others.size());
+    for (const auto& other : others) expectEquals (backups.getChildFile (other).loadFileAsString(), juce::String ("keep"));
+    c.windowClosed();
+    c.setTrackHeight (id, 300);
+    tick (20);
+    expect (! fileAt (20).exists());
+    expect (c.useFolder (folder).wasOk());
+    c.windowOpened();
+    tick (21);   // reopening the original compares against the most recent backup in this run
+    expect (fileAt (21).existsAsFile());
+
+    beginTest ("opening a backup in a moved session resolves Audio Files and saves recovered changes to the original");
+    const auto oldFile = c.getFile();
+    const auto relativeTake = rig.clips().front().file.getRelativePathFrom (folder);
+    const auto json = juce::JSON::parse (fileAt (19));
+    expect (json["version"] == juce::var (1) && json["originalSessionFile"].toString() == oldFile.getFileName()
+            && json["tracks"][0]["clips"][0]["file"].toString() == relativeTake.replaceCharacter ('\\', '/'));
+    c.newSession();
+    const auto moved = rig.temp.path.getChildFile ("Moved");
+    expect (folder.moveFileTo (moved));
+    const auto original = moved.getChildFile (oldFile.getFileName());
+    const auto backup = moved.getChildFile (fileAt (19).getRelativePathFrom (folder));
+    const auto unchanged = backup.loadFileAsString();
+    expect (c.open (backup).wasOk() && c.getFile() == original && c.isFromBackup() && ! c.isDirty());
+    expect (c.getSession().tracks.front().height == 119 && ! rig.clips().empty()
+            && rig.clips().front().file == moved.getChildFile (relativeTake) && rig.clips().front().file.existsAsFile());
+    expect (c.save().wasOk() && ! c.isDirty() && ! c.isFromBackup() && unchanged == backup.loadFileAsString());
+    expect (SessionFile::load (original, snapshot).wasOk() && snapshot.tracks[0].height == 119
+            && ! juce::JSON::parse (original).hasProperty ("originalSessionFile"));
+}
+
+void StudioTests::heightsAndStop()
+{
+    RecordingSession rig;
+    auto& c = rig.control;
+    const auto id = c.getSession().tracks.front().channelId;
+    const auto file = rig.temp.path.getChildFile ("Height/Height.lmrec");
+    beginTest ("track height is clamped, saved and independent of edit history and channel sync");
+    c.setTrackHeight (id, 10);
+    expect (c.getSession().findTrack (id)->height == 56 && c.isDirty() && ! c.canUndo());
+    expect (c.saveAs (file).wasOk());
+    c.setMute (id, true);
+    const auto added = rig.doc.addChannel();
+    c.syncChannels();
+    expect (c.getSession().findTrack (added)->height == 92);
+    c.setTrackHeight (added, 151);
+    c.setTrackHeight (id, 1000);
+    expect (c.undo() && ! c.canUndo() && c.getSession().findTrack (id)->height == 368 && c.getSession().findTrack (added)->height == 151);
+    expect (c.redo() && c.getSession().findTrack (id)->height == 368 && c.getSession().findTrack (added)->height == 151);
+    expect (c.save().wasOk() && c.open (file).wasOk() && c.getSession().findTrack (added)->height == 151);
+    auto json = juce::JSON::parse (file);
+    json["tracks"][0].getDynamicObject()->removeProperty ("height");
+    json["tracks"][1].getDynamicObject()->setProperty ("height", juce::int64 (1) << 40);
+    expect (file.replaceWithText (juce::JSON::toString (json)) && c.open (file).wasOk());
+    expect (c.getSession().findTrack (id)->height == 92 && c.getSession().findTrack (added)->height == 368);
+
+    beginTest ("local record key defaults to R, an explicit clear stays empty, and an earlier binding survives reopening");
+    const auto prefs = rig.temp.path.getChildFile ("settings");
+    expectEquals (rig.settings.getStudioRecordHotkey(), juce::String ("R"));
+    rig.settings.setStudioRecordHotkey ({});
+    rig.settings.saveIfNeeded();
+    expect (LiveMixSettings (prefs).getStudioRecordHotkey().isEmpty());
+    rig.settings.setStudioRecordHotkey ("ctrl + alt + F9");
+    rig.settings.saveIfNeeded();
+    expectEquals (LiveMixSettings (prefs).getStudioRecordHotkey(), juce::String ("ctrl + alt + F9"));
+
+    beginTest ("every playback stop updates the insertion point; both settings advance to the end of a take");
+    expect (c.getReturnToStart());
+    for (const bool back : { true, false })
+    {
+        c.windowOpened();
+        c.setReturnToStart (back);
+        c.setPlayhead (500);
+        for (int stop = 0; stop < 4; ++stop)
+        {
+            c.setPlayhead (500);
+            c.togglePlay();
+            rig.render();
+            if (stop == 0) c.stop();
+            if (stop == 1) c.togglePlay();
+            if (stop == 2) rig.mix.prepare (48000, 64);   // device reopen, even at the same rate
+            if (stop == 3) c.windowClosed();
+            const Frames expected = back ? 500 : 564;
+            expect (! c.isPlaying() && c.getPlayhead() == expected && c.getSelection().start == expected && c.getSelection().end == expected);
+        }
+        c.windowOpened();
+        c.setPlayhead (2000);
+        expect (rig.take() && c.getPlayhead() == 2064 && c.getSelection().start == 2064);
+    }
+    rig.settings.saveIfNeeded();
+    expect (! LiveMixSettings (prefs).getStudioReturnToStart());
+}
+
+void StudioTests::imports()
+{
+    beginTest ("44.1 kHz mono/stereo convert to 48 kHz PCM24 at the selected insertion point, sorted into successive tracks");
+    RecordingSession rig;
+    auto& c = rig.control;
+    const auto session = rig.temp.path.getChildFile ("Import");
+    const auto sources = rig.temp.path.getChildFile ("Sources");
+    const auto audio = session.getChildFile ("Audio Files");
+    const auto row1 = rig.doc.addChannel();
+    rig.doc.addChannel();
+    expect (session.createDirectory().wasOk() && sources.createDirectory().wasOk() && c.useFolder (session).wasOk());
+    const auto row0 = c.getSession().tracks.front().channelId;
+    const auto signal = [] (int channel, int frame, int rate) {
+        return static_cast<float> (0.3 * std::sin (juce::MathConstants<double>::twoPi * (channel + 1) * 440 * frame / rate));
+    };
+    const auto sine = [&] (const char* filename, int rate, int channels, int frames)
+    {
+        const auto file = sources.getChildFile (filename);
+        juce::WavAudioFormat wav;
+        std::unique_ptr<juce::OutputStream> out = file.createOutputStream();
+        auto writer = wav.createWriterFor (out, juce::AudioFormatWriterOptions().withNumChannels (channels)
+                                            .withBitsPerSample (24).withSampleRate (rate));
+        juce::AudioBuffer<float> samples (channels, frames);
+        for (int ch = 0; ch < channels; ++ch)
+            for (int i = 0; i < frames; ++i)
+                samples.setSample (ch, i, signal (ch, i, rate));
+        expect (writer && writer->writeFromAudioSampleBuffer (samples, 0, frames));
+        return file;
+    };
+    const auto mono = sine ("A.wav", 44100, 1, 44100), stereo = sine ("B.wav", 44100, 2, 88200);
+    const auto multi = sine ("Z.wav", 48000, 4, 12000);
+    expect (audio.createDirectory().wasOk());
+    const auto collision = audio.getChildFile ("A.wav");
+    expect (collision.replaceWithText ("keep"));
+    juce::String warning;
+    std::vector<int> progress;
+    bool warnedDuringImport = false;
+    juce::String finalWarnings;
+    c.onMessage = [&] (const auto& line) { warning = line; warnedDuringImport = c.isImporting(); };
+    c.onImportProgress = [&] (int value, const auto& warnings) { progress.push_back (value); finalWarnings = warnings; };
+    const auto finish = [&] { return dispatchUntil ([&] { return ! c.isImporting(); }); };
+    const auto& tracks = c.getSession().tracks;
+    expect (c.getImportFolder() == session && ! c.getSession().rateEstablished);
+    c.setSelection ({ 1500, 3200, { row1 } });
+    c.importAudio ({ multi, stereo, mono });
+    expect (c.isImporting() && c.record().isNotEmpty() && ! c.isRecording());
+    c.importAudio ({ mono });   // already importing
+    expect (finish() && c.isDirty() && c.getSession().rateEstablished && c.getSession().sampleRate == 48000);
+    expect (warning == trf ("트랙이 모자라 {0}개 파일은 불러오지 않았습니다.", "1"));
+    expect (c.getImportFolder() == sources && ! audio.getChildFile ("Z.wav").exists());
+    expect (progress.size() >= 3 && progress.front() == 0 && progress[progress.size() - 2] == 100 && progress.back() == -1
+            && std::adjacent_find (progress.begin(), progress.end() - 1, std::greater_equal<int>()) == progress.end() - 1);
+    expect (tracks[0].clips.empty() && tracks[1].clips.size() == 1 && tracks[2].clips.size() == 1);
+    if (tracks[1].clips.empty() || tracks[2].clips.empty()) return;
+    const auto monoCopy = tracks[1].clips[0], stereoCopy = tracks[2].clips[0];
+    for (int width : { 1, 2 })
+    {
+        const auto& clip = tracks[static_cast<size_t> (width)].clips[0];
+        auto reader = readWave (clip.file);
+        expect (clip.name == (width == 1 ? "A" : "B") && clip.position == 1500 && clip.length == 48000 * width);
+        expect (clip.file.getParentDirectory() == audio && clip.file != collision && clip.fileChannels == width);
+        expect (reader && reader->sampleRate == 48000 && reader->bitsPerSample == 24
+                && reader->numChannels == static_cast<unsigned> (width) && reader->lengthInSamples == clip.length);
+        if (! reader) return;
+        const auto samples = decoded (*reader);
+        for (int ch = 0; ch < width; ++ch)
+            expectWithinAbsoluteError (samples.getSample (ch, 12013), signal (ch, 12013, 48000), 0.0001f);
+    }
+    expect (collision.loadFileAsString() == "keep");
+    expect (c.undo() && ! c.canUndo() && ! c.isDirty() && ! c.getSession().rateEstablished && c.getSession().length() == 0);
+    expect (c.redo() && tracks[1].clips.front().id == monoCopy.id && tracks[2].clips.front().id == stereoCopy.id);
+
+    beginTest ("a broken file reports its path, the next file overwrites in place and keeps the first two channels at equal rate");
+    const auto broken = sources.getChildFile ("Bad.flac");
+    expect (broken.replaceWithText ("broken"));
+    c.setSelection ({ 9000, 9000, {} });
+    c.importAudio ({ multi, broken });
+    expect (finish() && warnedDuringImport && finalWarnings == warning
+            && warning == trf ("오디오를 불러올 수 없습니다. {0}", broken.getFullPathName()));
+    expect (tracks[0].clips.empty() && tracks[1].clips.size() == 3 && tracks[2].clips.front().id == stereoCopy.id);
+    if (tracks[1].clips.size() != 3) return;
+    const auto& punch = tracks[1].clips[1];
+    expect (punch.position == 9000 && punch.length == 12000 && punch.file == audio.getChildFile ("Z.wav") && punch.fileChannels == 2);
+    expect (tracks[1].clips[0].end() == 9000 && tracks[1].clips[2].position == 21000 && tracks[1].clips[2].end() == monoCopy.end());
+    auto reader = readWave (punch.file);
+    expect (reader && reader->numChannels == 2 && reader->bitsPerSample == 24 && reader->sampleRate == 48000);
+    if (! reader) return;
+    auto samples = decoded (*reader);
+    for (int ch = 0; ch < 2; ++ch)
+        expectWithinAbsoluteError (samples.getSample (ch, 5013), signal (ch, 5013, 48000), 1.0e-6f);
+    reader.reset();
+    expect (c.undo() && tracks[1].clips.size() == 1 && tracks[1].clips.front().id == monoCopy.id);
+
+    beginTest ("closing during import drops the entire batch, removes its new WAVs and preserves earlier files and undo history");
+    c.windowOpened();
+    c.setSelection ({ 0, 0, { row0 } });
+    const auto existing = audio.findChildFiles (juce::File::findFiles, false, "*");
+    bool closed = false;
+    c.onImportProgress = [&] (int percent, const juce::String&)
+    {
+        if (percent >= 50 && ! closed)
+        {
+            closed = true;
+            expect (audio.getNumberOfChildFiles (juce::File::findFiles) > existing.size());
+            c.windowClosed();
+        }
+    };
+    c.importAudio ({ stereo, mono });
+    expect (finish() && closed && tracks[0].clips.empty() && tracks[1].clips.size() == 1 && c.canRedo());
+    expectEquals (audio.getNumberOfChildFiles (juce::File::findFiles), existing.size());
+    for (const auto& old : existing) expect (old.existsAsFile());
+    expect (c.record().isEmpty());
+    c.importAudio ({ mono });
+    expect (c.isRecording() && ! c.isImporting());
+    c.stop();
+    rig.settings.saveIfNeeded();
+    expectEquals (LiveMixSettings (rig.temp.path.getChildFile ("settings")).getStudioImportDirectory(), sources.getFullPathName());
+
+    beginTest ("a WAV holds at most its own size: a stream's unset size (0xFFFFFFFF) and a copy cut short import only the audio they have");
+    juce::MemoryBlock bytes;
+    expect (stereo.loadFileAsData (bytes));   // 2 s at 44.1 kHz, stereo 24-bit
+    const auto* raw = static_cast<const char*> (bytes.getData());
+    const auto dataBytes = static_cast<juce::uint32> (88200 * 6);
+    size_t data = 0;
+    for (size_t p = 12; p + 8 <= bytes.getSize() && data == 0; ++p)
+        if (std::memcmp (raw + p, "data", 4) == 0 && juce::ByteOrder::littleEndianInt (raw + p + 4) == dataBytes) data = p;
+    expect (data > 0);
+    if (data == 0) return;
+    const auto cut = sources.getChildFile ("Cut.wav");
+    expect (cut.replaceWithData (raw, data + 8 + 44100 * 6));   // the first second; the header still says two
+    juce::MemoryBlock piped (bytes);   // as FFmpeg writes to a pipe: the RIFF and data sizes left at 0xFFFFFFFF
+    std::memset (static_cast<char*> (piped.getData()) + 4, 0xff, 4);
+    std::memset (static_cast<char*> (piped.getData()) + data + 4, 0xff, 4);
+    const auto stream = sources.getChildFile ("Stream.wav");
+    expect (stream.replaceWithData (piped.getData(), piped.getSize()));
+    c.setSelection ({ 960000, 960000, { row0 } });   // 20 s, past every clip
+    c.importAudio ({ cut, stream });
+    expect (finish());
+    for (const auto& [label, frames] : { std::pair<const char*, Frames> { "Cut", 48000 }, { "Stream", 96000 } })
+    {
+        bool found = false;
+        for (const auto& track : c.getSession().tracks)
+            for (const auto& clip : track.clips)
+                if (clip.name == label)
+                {
+                    found = true;
+                    // the header's few dozen bytes round up to a few frames at most, never the missing part as silence
+                    expect (clip.position == 960000 && clip.length >= frames && clip.length < frames + 64,
+                            juce::String (label) + ": " + juce::String (clip.length));
+                    auto copy = readWave (clip.file);
+                    expect (copy && copy->lengthInSamples == clip.length);
+                    if (copy)
+                        expectWithinAbsoluteError (decoded (*copy).getSample (1, static_cast<int> (frames) - 2000),
+                                                   signal (1, static_cast<int> (frames) - 2000, 48000), 0.0001f);
+                }
+        expect (found, label);
+    }
+}
+
+static StudioTests importGroup ("Audio import", &StudioTests::imports);
+static StudioTests folderGroup ("Session folders", &StudioTests::folders);
+static StudioTests backupGroup ("Automatic backups", &StudioTests::backups);
+static StudioTests heightGroup ("Heights and transport", &StudioTests::heightsAndStop);
 static StudioTests modelGroup ("Edit and History", &StudioTests::edits);
 static StudioTests fileGroup ("SessionFile", &StudioTests::files);
 static StudioTests channelGroup ("syncTracks", &StudioTests::channels);

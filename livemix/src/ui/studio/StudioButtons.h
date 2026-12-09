@@ -115,12 +115,57 @@ private:
     bool lit = false;
 };
 
-/** ◀ ▶ − + in the bottom bar (19 x 17). */
+/** Under ▶ (gom 2026-12-09, the B mock): where the playhead goes when playback stops. Lit blue, the default: back to
+    where playing started; grey: where it stopped. A take always leaves it at the take's end. */
+class ReturnButton : public juce::Button
+{
+public:
+    ReturnButton() : juce::Button ({}), glyph (look::icon::path (look::icon::repeat))
+    {
+        setClickingTogglesState (true);
+        setWantsKeyboardFocus (false);
+    }
+
+    void paintButton (juce::Graphics& g, bool, bool down) override
+    {
+        using namespace look;
+        const auto r = getLocalBounds();
+        const bool on = getToggleState();
+
+        if (down)
+        {
+            g.setColour (playOnFace);
+            g.fillRect (r);
+            bevel (g, r, playOnDark, playOnLight, playOnLight, playOnDark);
+        }
+        else if (on)
+        {
+            g.setColour (ptOnFace);
+            g.fillRect (r);
+            bevel (g, r, ptOnTop, ptOnDark, ptOnDark, ptOnLeft);
+        }
+        else
+        {
+            g.setColour (transportFace);
+            g.fillRect (r);
+            bevel (g, r, ptTop, ptDark, ptDark, ptLeft);
+        }
+
+        icon::draw (g, glyph, r.toFloat().withSizeKeepingCentre (18.0f, 18.0f), on ? ptOnText : ptOffText, false);
+    }
+
+private:
+    juce::Path glyph;
+};
+
+/** ◀ ▶ − + and the waveform's two sizes in the bottom bar (19 x 17); the icon dims when it can go no further. */
 class BarIconButton : public juce::Button
 {
 public:
-    BarIconButton (const char* svg, bool filledIcon)
-        : juce::Button ({}), glyph (look::icon::path (svg)), filled (filledIcon)
+    BarIconButton (const char* svg, bool filledIcon) : BarIconButton (look::icon::path (svg), filledIcon) {}
+
+    BarIconButton (juce::Path icon24, bool filledIcon)
+        : juce::Button ({}), glyph (std::move (icon24)), filled (filledIcon)
     {
         setWantsKeyboardFocus (false);
     }
@@ -137,7 +182,8 @@ public:
         else
             bevel (g, r, bottomLight, bottomDark, bottomDark, bottomLight);
 
-        icon::draw (g, glyph, r.toFloat().withSizeKeepingCentre (11.0f, 11.0f), bottomIcon, filled);
+        icon::draw (g, glyph, r.toFloat().withSizeKeepingCentre (11.0f, 11.0f),
+                    isEnabled() ? bottomIcon : bottomIcon.withAlpha (0.4f), filled);
     }
 
 private:

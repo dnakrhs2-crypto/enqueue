@@ -447,6 +447,9 @@ public:
                 containers->onRename = [&] (int i) { renamed = i; };
                 containers->mouseDown (mouse (at, 1));
                 dispatch();
+                // the main window's 30 Hz refresh puts the project's own counts back (no warnings) when it comes due in
+                // that dispatch - a slow, loaded run: the warnings set above come back before the count widens
+                status->setWarningCount (3);
                 status->setCueCount (100000);   // a much wider count between the clicks
                 if (containers->getTabBounds (k).getRight() <= (int) at.x)   // the edge did move past the pointer
                 {

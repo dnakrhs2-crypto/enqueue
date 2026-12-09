@@ -284,6 +284,9 @@ namespace
 bool restore (std::vector<Session>& from, std::vector<Session>& to, Session& current)
 {
     if (from.empty()) return false;
+    for (auto& track : from.back().tracks)
+        if (const auto* now = current.findTrack (track.channelId))
+            track.height = now->height;
     to.push_back (std::move (current));
     current = std::move (from.back());
     from.pop_back();
@@ -356,6 +359,7 @@ var encode (const Session& s, const juce::File& folder)
         track.setProperty ("recArm", t.recArm);
         track.setProperty ("solo", t.solo);
         track.setProperty ("mute", t.mute);
+        track.setProperty ("height", t.height);
         juce::Array<var> clips;
         for (const auto& c : t.clips)
         {
@@ -410,6 +414,11 @@ bool decode (const var& root, const juce::File& folder, Session& s)
         t.name = row["name"].toString();
         t.stereo = row["stereo"]; t.hasChannel = row["hasChannel"];
         t.recArm = row["recArm"]; t.solo = row["solo"]; t.mute = row["mute"];
+        if (row.hasProperty ("height"))
+        {
+            if (! integer (row["height"])) return false;
+            t.height = static_cast<int> (std::clamp<Frames> (row["height"], Track::minHeight, Track::maxHeight));
+        }
         if (t.hasChannel && ++live > Session::maxTracks) return false;
         Frames last = 0;
         for (const auto& item : *row["clips"].getArray())
@@ -437,14 +446,27 @@ bool decode (const var& root, const juce::File& folder, Session& s)
     }
     return true;
 }
+const juce::String backupDirectory ("Session File Backups");
+const juce::String stampFormat ("%Y-%m-%d_%H-%M-%S");
+
+bool isBackupStamp (const juce::String& stamp)
+{
+    if (stamp.replaceCharacters ("123456789", "000000000") != "0000-00-00_00-00-00") return false;
+    const int year = stamp.substring (0, 4).getIntValue(), month = stamp.substring (5, 7).getIntValue();
+    const int day = stamp.substring (8, 10).getIntValue();
+    const int days[] = { 31, (year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)) ? 29 : 28,
+                         31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
+    return year > 0 && month >= 1 && month <= 12 && day >= 1 && day <= days[month - 1]
+        && stamp.substring (11, 13).getIntValue() < 24 && stamp.substring (14, 16).getIntValue() < 60
+        && stamp.substring (17).getIntValue() < 60;
 }
 
-juce::Result save (const Session& s, const juce::File& file)
+juce::Result write (const var& root, const juce::File& file)
 {
     if (file != juce::File() && file.getParentDirectory().createDirectory().wasOk())
     {
         juce::TemporaryFile temp (file);
-        const auto json = juce::JSON::toString (encode (s, file.getParentDirectory()));
+        const auto json = juce::JSON::toString (root);
         auto out = temp.getFile().createOutputStream();
         if (out && out->write (json.toRawUTF8(), json.getNumBytesAsUTF8()))
         {
@@ -456,15 +478,58 @@ juce::Result save (const Session& s, const juce::File& file)
     }
     return juce::Result::fail (trf ("레코딩 세션을 저장할 수 없습니다. {0}", file.getFullPathName()));
 }
-juce::Result load (const juce::File& file, Session& out)
+}
+
+juce::Result save (const Session& s, const juce::File& file)
+{
+    return write (encode (s, file.getParentDirectory()), file);
+}
+
+juce::Result backup (const Session& s, const juce::File& file, juce::Time now)
+{
+    const auto folder = file.getParentDirectory();
+    const auto backups = folder.getChildFile (backupDirectory);
+    const auto prefix = file.getFileNameWithoutExtension() + ".bak.";
+    auto root = encode (s, folder);
+    root.getDynamicObject()->setProperty ("originalSessionFile", file.getFileName());
+    const auto result = write (root, backups.getChildFile (prefix + now.formatted (stampFormat) + Session::fileExtension));
+    if (result.failed()) return result;
+
+    std::vector<juce::File> matching;
+    for (const auto& entry : backups.findChildFiles (juce::File::findFiles, false, "*.lmrec"))
+    {
+        const auto name = entry.getFileNameWithoutExtension();
+        if (name.startsWithIgnoreCase (prefix) && isBackupStamp (name.substring (prefix.length())))
+            matching.push_back (entry);
+    }
+    std::sort (matching.begin(), matching.end(), [] (const auto& a, const auto& b) {
+        return a.getFileName().compareIgnoreCase (b.getFileName()) > 0;
+    });
+    for (size_t i = 15; i < matching.size(); ++i)
+        if (! matching[i].deleteFile())
+            return juce::Result::fail (matching[i].getFullPathName());
+    return result;
+}
+
+juce::Result load (const juce::File& file, Session& out, juce::File* sessionFile)
 {
     const auto root = juce::JSON::parse (file);
     if (integer (root["version"]) && static_cast<Frames> (root["version"]) != Session::version)
         return juce::Result::fail (tr ("지원하지 않는 레코딩 세션 버전입니다."));
     Session loaded;
-    if (! integer (root["version"]) || ! decode (root, file.getParentDirectory(), loaded))
+    auto original = file;
+    if (root.hasProperty ("originalSessionFile"))
+    {
+        const auto name = root["originalSessionFile"].toString();
+        if (! file.getParentDirectory().getFileName().equalsIgnoreCase (backupDirectory)
+            || ! name.endsWithIgnoreCase (Session::fileExtension) || name.containsAnyOf ("/\\:"))
+            return juce::Result::fail (trf ("레코딩 세션을 읽을 수 없습니다. {0}", file.getFullPathName()));
+        original = file.getParentDirectory().getParentDirectory().getChildFile (name);
+    }
+    if (! integer (root["version"]) || ! decode (root, original.getParentDirectory(), loaded))
         return juce::Result::fail (trf ("레코딩 세션을 읽을 수 없습니다. {0}", file.getFullPathName()));
     out = std::move (loaded);
+    if (sessionFile) *sessionFile = original;
     return juce::Result::ok();
 }
 }

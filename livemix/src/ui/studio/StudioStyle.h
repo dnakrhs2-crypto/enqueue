@@ -145,7 +145,7 @@ const C thumbGrip      { 0xff777777 };
 
 // sizes
 constexpr int menuHeight = 30, toolbarHeight = 82, bottomHeight = 26;
-constexpr int headerWidth = 190, scrollWidth = 11, rulerHeight = 18, laneHeight = 92;
+constexpr int headerWidth = 190, scrollWidth = 11, rulerHeight = 18;
 
 //==============================================================================
 /** Arial, the DVW edit window's face (names, the ruler, the I S M buttons); other letters from the app's typeface. */
@@ -196,8 +196,20 @@ namespace icon
     constexpr const char* caretRight = "M10 18l6 -6l-6 -6v12";
     constexpr const char* minus  = "M5 12l14 0";
     constexpr const char* plus   = "M12 5l0 14M5 12l14 0";
+    constexpr const char* repeat = "M4 12v-3a3 3 0 0 1 3 -3h13m-3 -3l3 3l-3 3M20 12v3a3 3 0 0 1 -3 3h-13m3 3l-3 -3l3 -3";
+    constexpr const char* waveSine = "M21 12h-2c-.894 0 -1.662 -.857 -1.761 -2c-.296 -3.45 -.749 -6 -2.749 -6s-2.5 3.582 -2.5 8"
+                                     "s-.5 8 -2.5 8s-2.452 -2.547 -2.749 -6c-.1 -1.147 -.867 -2 -1.763 -2h-2";
+    constexpr const char* separatorHorizontal = "M4 12l16 0M8 8l4 -4l4 4M16 16l-4 4l-4 -4";
 
     inline juce::Path path (const char* svg) { return juce::Drawable::parseSVGPath (svg); }
+
+    /** An icon pressed toward its middle line (the bottom bar's flat waveform). */
+    inline juce::Path squashed (const char* svg, float heightScale)
+    {
+        auto p = path (svg);
+        p.applyTransform (juce::AffineTransform::scale (1.0f, heightScale, 12.0f, 12.0f));
+        return p;
+    }
 
     /** Draws a 24 x 24 icon scaled evenly into the middle of 'box': filled (the carets) or stroked 2 units wide with round
         ends, as Tabler draws them. */
@@ -235,6 +247,12 @@ inline juce::MouseCursor makeCursor (std::initializer_list<const char*> svgPaths
         }
     }
     return juce::MouseCursor (juce::ScaledImage (image, scale), mirrored ? juce::Point<int> (size - hotSpot.x, hotSpot.y) : hotSpot);
+}
+
+/** Over a lane's bottom edge (the lanes and the headers): drag up or down for the track's height. */
+inline juce::MouseCursor heightCursor()
+{
+    return makeCursor ({ icon::separatorHorizontal }, { 12, 12 });
 }
 
 //==============================================================================

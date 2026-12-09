@@ -85,6 +85,12 @@ public:
     void setStudioCollabRaw (bool);
     juce::String getStudioExportDirectory() const;
     void setStudioExportDirectory (const juce::String&);
+    juce::String getStudioSessionDirectory() const;
+    void setStudioSessionDirectory (const juce::String&);
+    juce::String getStudioImportDirectory() const;
+    void setStudioImportDirectory (const juce::String&);
+    bool getStudioReturnToStart() const;
+    void setStudioReturnToStart (bool);
     void setRecordingOptions (const recording::Options&);
 
     /** The global hotkeys as KeyPress descriptions ("F9", "ctrl + alt + M"); empty = none. */
@@ -99,8 +105,7 @@ public:
     void setMicAllMuteHotkey (const juce::String& description);
     juce::String getFxAllMuteHotkey() const;
     void setFxAllMuteHotkey (const juce::String& description);
-    /** 레코딩 녹음 시작 (gom 2026-12-09): opens the recording window (when closed) and starts a take; none by default.
-        Space in that window stops it - never a global key. */
+    /** 레코딩 녹음 시작: local to the recording window. Defaults to R until explicitly set or cleared. */
     juce::String getStudioRecordHotkey() const;
     void setStudioRecordHotkey (const juce::String& description);
     /** The hotkey of plugin group 'group' (1..MixSession::maxPluginGroups): it switches that numbered group off and

@@ -579,6 +579,61 @@ private:
             dismiss (2);
             expect (quit && ! studio.isDirty());
         }
+
+        beginTest ("LiveMix: a 레코딩 backup only looked at leaves its session file alone; changed, closing asks before writing there");
+        {
+            LiveMixFixture f;
+            auto& window = f.main->getStudioWindow();
+            auto& studio = window.getController();
+            studio.syncChannels();
+            expect (! studio.getSession().tracks.empty());
+            if (studio.getSession().tracks.empty()) return;
+            const auto track = studio.getSession().tracks.front().channelId;
+            const auto ext = livemix::studio::Session::fileExtension;
+            const auto file = f.scratch.folder.getChildFile ("Voice").getChildFile (juce::String ("Voice") + ext);
+            expect (file.getParentDirectory().createDirectory().wasOk() && studio.saveAs (file).wasOk());
+            const juce::Time stamp (2026, 10, 10, 1, 2, 3);
+            expect (livemix::studio::SessionFile::backup (studio.getSession(), file, stamp).wasOk());
+            const auto backup = file.getSiblingFile ("Session File Backups")
+                                    .getChildFile ("Voice.bak." + stamp.formatted ("%Y-%m-%d_%H-%M-%S") + ext);
+            studio.setMute (track, true);
+            expect (backup.existsAsFile() && studio.save().wasOk());   // the session moves on past its backup
+            const auto newer = file.loadFileAsString();
+            int calls = 0;
+            bool proceed = false;
+            const auto secure = [&]
+            {
+                window.secureSession ([&] (bool go) { ++calls; proceed = go; });
+                dispatchMessages();
+            };
+
+            // looked at only: nothing to ask, the session file keeps the newer state
+            expect (studio.open (backup).wasOk() && studio.getFile() == file && studio.isFromBackup() && ! studio.isDirty());
+            secure();
+            expect (calls == 1 && proceed && currentAlert() == nullptr && file.loadFileAsString() == newer);
+
+            // changed: asked, named after the session file; 저장 안 함 leaves the file as it was
+            studio.setTrackHeight (track, 200);
+            secure();
+            auto* alert = currentAlert();
+            expect (alert != nullptr && calls == 1 && file.loadFileAsString() == newer);
+            if (alert != nullptr)
+                expectEquals (alert->getDescription(), ko ("저장하지 않은 레코딩 세션") + ". "
+                              + ko ("레코딩 세션 \"Voice\"에 저장하지 않은 변경이 있습니다.\n저장하시겠습니까?"));
+            dismiss (2);
+            expect (calls == 2 && proceed && file.loadFileAsString() == newer);
+
+            // 저장: the backup's state with the change goes into the session file, an ordinary session from then on
+            expect (studio.open (backup).wasOk() && studio.isFromBackup());
+            studio.setTrackHeight (track, 200);
+            secure();
+            dismiss (1);
+            livemix::studio::Session saved;
+            expect (calls == 3 && proceed && ! studio.isDirty() && ! studio.isFromBackup());
+            expect (livemix::studio::SessionFile::load (file, saved).wasOk() && ! saved.tracks.empty()
+                    && saved.tracks.front().height == 200 && ! saved.tracks.front().mute
+                    && ! juce::JSON::parse (file).hasProperty ("originalSessionFile"));
+        }
     }
 };
 static UpdateSavePromptTests updateSavePromptTests;

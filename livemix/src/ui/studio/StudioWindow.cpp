@@ -3,6 +3,10 @@
 #include "MixDocument.h"
 #include "MixEngine.h"
 #include "StudioExportWindow.h"
+#include "StudioMenuItem.h"
+#include "LiveMixSettings.h"
+#include "GlobalHotkeys.h"
+#include "studio/StudioImport.h"
 #include "StudioToolbar.h"
 #include "StudioTrackHeaders.h"
 
@@ -19,8 +23,8 @@ constexpr int firstWidth = 1200, firstHeight = 800, minWidth = 820, minHeight = 
 class StudioWindow::Content : public juce::Component, public juce::MenuBarModel, private juce::Timer
 {
 public:
-    Content (StudioWindow& w, StudioController& c, StudioEngine& e)
-        : owner (w), controller (c), engine (e), menuBar (this), timeline (c, e), headers (c, timeline), vscroll (timeline),
+    Content (StudioWindow& w, StudioController& c, StudioEngine& e, LiveMixSettings& prefs)
+        : owner (w), controller (c), engine (e), settings (prefs), menuBar (this), timeline (c, e), headers (c, timeline), vscroll (timeline),
           bottom (timeline)
     {
         for (auto* child : { static_cast<juce::Component*> (&menuBar), static_cast<juce::Component*> (&toolbar),
@@ -28,6 +32,13 @@ public:
                              static_cast<juce::Component*> (&vscroll), static_cast<juce::Component*> (&bottom) })
             addAndMakeVisible (child);
 
+        addAndMakeVisible (importMenu);
+        importMenu.onClick = [this] { importAudio(); };
+        controller.onImportProgress = [this] (int percent, const juce::String& warnings)
+        {
+            if (percent < 0) toolbar.showMessage (warnings, warnings.isNotEmpty());
+            else toolbar.showMessage (trf ("오디오 불러오는 중 {0}%", juce::String (percent)), false, true);
+        };
         toolbar.onStop = [this] { controller.stop(); };
         toolbar.onPlay = [this]
         {
@@ -40,6 +51,11 @@ public:
         {
             controller.setCollabSource (source);
             toolbar.setCollabSource (controller.getCollabSource());
+        };
+        toolbar.onReturnToStart = [this] (bool on)
+        {
+            controller.setReturnToStart (on);
+            toolbar.setReturnToStart (controller.getReturnToStart());
         };
         timeline.onViewChanged = [this]
         {
@@ -57,6 +73,7 @@ public:
     ~Content() override
     {
         stopTimer();
+        controller.onImportProgress = {};
         engine.getPeaks().onChange = {};
         menuBar.setModel (nullptr);
     }
@@ -80,6 +97,7 @@ public:
     {
         toolbar.setTransport (controller.isPlaying(), controller.isRecording());
         toolbar.setCollabSource (controller.getCollabSource());
+        toolbar.setReturnToStart (controller.getReturnToStart());
         timeline.contentChanged();   // the view stays inside the session; the headers and the bars follow
         headers.repaint();
         updateTitle();
@@ -106,11 +124,12 @@ public:
         {
             if (safe == nullptr)
                 return false;
-            safe->controller.newSession();
-            safe->refresh();
+            safe->owner.discardChanges();
             return true;
         };
-        if (controller.hasFile())
+        // A backup goes into its session file only on 저장: closing must not put an older state over the session.
+        const bool fromBackup = controller.isFromBackup();
+        if (controller.hasFile() && ! fromBackup)
         {
             const auto result = controller.save();
             refresh();
@@ -137,8 +156,10 @@ public:
 
         // '레코딩 세션' in the title and text: quitting with both unsaved asks twice, and the two must not look alike.
         // One sentence a line: the box balances its lines by width and broke a word in two ('않았습 / 니다').
-        auto* alert = new juce::AlertWindow (tr ("저장하지 않은 레코딩 세션"), tr ("이 레코딩 세션은 아직 파일로 저장되지 않았습니다.\n저장할까요?"),
-                                             juce::MessageBoxIconType::QuestionIcon, this);
+        const auto question = fromBackup
+            ? trf ("레코딩 세션 \"{0}\"에 저장하지 않은 변경이 있습니다.\n저장하시겠습니까?", controller.getDisplayName())
+            : tr ("이 레코딩 세션은 아직 파일로 저장되지 않았습니다.\n저장할까요?");
+        auto* alert = new juce::AlertWindow (tr ("저장하지 않은 레코딩 세션"), question, juce::MessageBoxIconType::QuestionIcon, this);
         alert->addButton (tr ("저장"), 1, juce::KeyPress (juce::KeyPress::returnKey));
         alert->addButton (tr ("저장 안 함"), 2);
         alert->addButton (tr ("취소"), 0, juce::KeyPress (juce::KeyPress::escapeKey));
@@ -156,13 +177,15 @@ public:
                     action();
                 return;
             }
-            safe->saveAs ([safe, action, cancelled] (bool saved)
+            const auto then = [safe, action, cancelled] (bool saved)
             {
                 if (safe != nullptr && saved)
                     action();
                 else if (cancelled)
                     cancelled();
-            });
+            };
+            if (safe->controller.isFromBackup()) safe->save (then);   // into its session file, as Ctrl+S
+            else safe->saveAs (then);
         }), true);
     }
 
@@ -176,6 +199,7 @@ public:
     {
         auto r = getLocalBounds();
         menuBar.setBounds (r.removeFromTop (look::menuHeight));
+        importMenu.placeAfter (getMenuBarNames());
         toolbar.setBounds (r.removeFromTop (look::toolbarHeight));
         bottom.setBounds (r.removeFromBottom (look::bottomHeight));
         headers.setBounds (r.removeFromLeft (look::headerWidth));
@@ -186,8 +210,12 @@ public:
     bool keyPressed (const juce::KeyPress& key) override
     {
         using Key = juce::KeyPress;
-        constexpr int ctrl = juce::ModifierKeys::commandModifier, shift = juce::ModifierKeys::shiftModifier;
+        constexpr int ctrl = juce::ModifierKeys::commandModifier, shift = juce::ModifierKeys::shiftModifier,
+                      alt = juce::ModifierKeys::altModifier;
 
+        auto* focus = juce::Component::getCurrentlyFocusedComponent();
+        if (dynamic_cast<juce::TextInputTarget*> (focus) || (focus && focus->findParentComponentOfClass<juce::TextEditor>()))
+            return false;
         if (key.getKeyCode() == Key::spaceKey && ! key.getModifiers().isAnyModifierKeyDown())
         {
             if (! std::exchange (spaceHeld, true))   // a held Space repeats: one toggle per press
@@ -195,7 +223,20 @@ public:
             return true;
         }
 
-        if (key == Key ('n', ctrl, 0)) { newSession(); return true; }
+        const auto recordKey = Key::createFromDescription (settings.getStudioRecordHotkey());
+        const Key pressed (key.getKeyCode(), key.getModifiers().withoutMouseButtons(), 0);
+        if (recordKey.isValid() && GlobalHotkeys::withNumberPad (pressed) == recordKey)
+        {
+            if (! controller.isRecording()) record();
+            return true;
+        }
+        // the view: G / H along the time (gom 2026-12-09), Ctrl+Alt+[ / ] the waveforms' height (Pro Tools' keys)
+        if (key == Key ('g', 0, 0)) { timeline.zoom (0.5); return true; }
+        if (key == Key ('h', 0, 0)) { timeline.zoom (2.0); return true; }
+        if (key == Key ('[', ctrl | alt, 0)) { bottom.scaleWaves (false); return true; }
+        if (key == Key (']', ctrl | alt, 0)) { bottom.scaleWaves (true); return true; }
+
+        if (key == Key ('n', ctrl, 0)) { owner.chooseSessionFolder (&owner); return true; }
         if (key == Key ('s', ctrl, 0)) { save(); return true; }
         if (key == Key ('s', ctrl | shift, 0)) { saveAs ({}); return true; }
 
@@ -258,7 +299,7 @@ public:
     {
         switch (id)
         {
-            case 1: newSession(); break;
+            case 1: owner.chooseSessionFolder (&owner); break;
             case 2: openSession(); break;
             case 3: save(); break;
             case 4: saveAs ({}); break;
@@ -297,16 +338,61 @@ private:
         controller.record();   // why not, if so, comes back through onMessage
     }
 
-    void newSession()
+    void sessionOpenFailed (const juce::Result& result, juce::Component* over)
     {
-        if (controller.isRecording())
-            return;
-        withSessionSecured ([this]
+        if (owner.isVisible()) showWarning (result.getErrorMessage());
+        else juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, tr ("레코딩"),
+                                                     result.getErrorMessage(), {}, over && over->isShowing() ? over : nullptr);
+    }
+
+public:
+    void chooseSessionFolder (juce::Component* over)
+    {
+        if (controller.isRecording()) return;
+        // JUCE passes an existing directory to IFileDialog::SetFolder, with an empty SetFileName.
+        chooser = std::make_unique<juce::FileChooser> (tr ("레코딩 저장 경로"), controller.getSessionChooserDirectory(),
+                                                        juce::String(), true, false, over);
+        juce::Component::SafePointer<Content> safe (this);
+        juce::Component::SafePointer<juce::Component> parent (over);
+        chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories,
+                              [safe, parent] (const juce::FileChooser& fc)
         {
-            controller.newSession();
-            timeline.setScrollY (0);
-            timeline.setStart (0.0);
-            refresh();
+            const auto folder = fc.getResult();
+            if (! safe) return;
+            if (folder == juce::File())
+            {
+                if (safe->owner.isVisible()) safe->owner.open (parent);
+                return;
+            }
+            const auto use = [safe, parent, folder]
+            {
+                if (! safe) return;
+                const auto result = safe->controller.useFolder (folder);
+                if (result.failed())
+                {
+                    safe->sessionOpenFailed (result, parent);
+                    return;
+                }
+                safe->timeline.setScrollY (0);
+                safe->timeline.setStart (0.0);
+                safe->owner.open (parent);
+                safe->timeline.revealPlayhead();
+            };
+            if (safe->owner.isVisible()) safe->withSessionSecured (use);
+            else use();
+        });
+    }
+
+private:
+    void importAudio()
+    {
+        if (controller.isRecording() || controller.isImporting()) return;
+        chooser = std::make_unique<juce::FileChooser> (tr ("오디오 불러오기"), controller.getImportFolder(), StudioImport::wildcard());
+        juce::Component::SafePointer<Content> safe (this);
+        chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles
+                                | juce::FileBrowserComponent::canSelectMultipleItems, [safe] (const juce::FileChooser& fc)
+        {
+            if (safe && safe->owner.isVisible()) safe->controller.importAudio (fc.getResults());
         });
     }
 
@@ -333,10 +419,11 @@ private:
                 const auto result = safe->controller.open (file);
                 if (result.failed())
                 {
-                    safe->showWarning (result.getErrorMessage());
+                    safe->sessionOpenFailed (result, nullptr);
                     return;
                 }
                 safe->timeline.setScrollY (0);
+                if (! safe->owner.isVisible()) safe->owner.open();
                 safe->refresh();
                 safe->timeline.revealPlayhead();
             });
@@ -424,7 +511,9 @@ private:
     StudioWindow& owner;
     StudioController& controller;
     StudioEngine& engine;
+    LiveMixSettings& settings;
     juce::MenuBarComponent menuBar;
+    StudioMenuItem importMenu { menuBar, tr ("오디오 불러오기"), "studio-menu-import" };
     StudioToolbar toolbar;
     StudioTimeline timeline;
     StudioTrackHeaders headers;
@@ -432,6 +521,7 @@ private:
     StudioBottomBar bottom;
     std::unique_ptr<juce::FileChooser> chooser;
     bool spaceHeld = false, peaksChanged = false;
+    juce::TooltipWindow tooltips { this, 700 };   // LiveMix has no app-wide one: this window's tips
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (Content)
 };
@@ -443,7 +533,7 @@ StudioWindow::StudioWindow (MixDocument& document, LiveMixSettings& settings)
       exportWindow (std::make_unique<StudioExportWindow> (*controller, settings))
 {
     setUsingNativeTitleBar (true);
-    content = new Content (*this, *controller, document.getEngine().getStudio());
+    content = new Content (*this, *controller, document.getEngine().getStudio(), settings);
     setContentOwned (content, false);
     setResizable (true, false);
     setResizeLimits (minWidth, minHeight, 32768, 32768);
@@ -495,13 +585,19 @@ void StudioWindow::open (juce::Component* over)
 
 void StudioWindow::closeButtonPressed()
 {
+    controller->cancelImport();
     controller->stop();   // a take running becomes a region before anything is asked
     juce::Component::SafePointer<StudioWindow> safe (this);
     content->withSessionSecured ([safe]
     {
-        if (safe != nullptr)
+        if (safe != nullptr && safe->isVisible())
             safe->hideWindow();
     });
+}
+
+void StudioWindow::chooseSessionFolder (juce::Component* over)
+{
+    content->chooseSessionFolder (over);
 }
 
 void StudioWindow::hideWindow()
@@ -520,6 +616,7 @@ void StudioWindow::mixChannelsChanged()
 
 void StudioWindow::secureSession (std::function<void (bool)> then)
 {
+    controller->cancelImport();
     controller->stop();   // a take running becomes a region first
     if (! controller->isDirty())
     {
@@ -538,6 +635,7 @@ void StudioWindow::saveSession (std::function<void (bool)> then)
 
 void StudioWindow::discardChanges()
 {
+    if (isVisible()) hideWindow();
     controller->newSession();
 }
 

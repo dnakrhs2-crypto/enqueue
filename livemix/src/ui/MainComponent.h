@@ -101,8 +101,7 @@ public:
     static constexpr int firstPluginGroupWindowHotkeyId = allFxHotkeyId + 1;
     static constexpr int firstMasterPluginGroupHotkeyId = firstPluginGroupWindowHotkeyId + MixSession::maxPluginGroups;
     static_assert (TrackHotkeys::firstAuxId == firstMasterPluginGroupHotkeyId + MixSession::maxPluginGroups);
-    static constexpr int studioRecordHotkeyId = TrackHotkeys::lastId + 1;   // 레코딩 녹음 시작 (gom 2026-12-09)
-    static constexpr int lastHotkeyId = studioRecordHotkeyId;
+    static constexpr int lastHotkeyId = TrackHotkeys::lastId;
     /** The app owns the server. Detach stops it before this component's mute groups can be destroyed. */
     void attachControlServer (ControlServer*);
     void detachControlServer();
@@ -195,7 +194,6 @@ private:
     void showCollabWindow();
     void showRecordingWindow();   // 간단 레코딩 (the master card's button)
     void showStudioWindow();      // 레코딩 (the menu bar, right of 도움말)
-    void startStudioRecording();  // the 레코딩 녹음 시작 hotkey: the window shown (when closed), a take started
     /** The update installer's question about the recording session, after the LiveMix one; as askSaveBeforeUpdate. */
     void askSaveRecordingBeforeUpdate (std::function<void (bool proceed)> reply);
     void showPluginGroups (const juce::Uuid& channelId);   // a mic channel's plugin groups (the card's button)
@@ -238,7 +236,7 @@ private:
 
     TopBar topBar;
     juce::MenuBarComponent menuBar;
-    studio::StudioMenuItem studioMenuItem { menuBar };   // [레코딩], right after the bar's last menu
+    studio::StudioMenuItem studioMenuItem { menuBar, tr ("레코딩"), "menu-recording" };
     static constexpr int minCardsRoom = 250;   // the mics' viewport keeps at least this much height; the master folds to its strip before that
     int masterUnfoldedH = 0;                   // the master's full height at the last layout: a chain that grew or shrank lays out again, folded or not
     juce::Viewport viewport;

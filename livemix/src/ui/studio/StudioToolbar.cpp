@@ -10,6 +10,7 @@ StudioToolbar::StudioToolbar()
     stop.onClick = [this] { if (onStop) onStop(); };
     play.onClick = [this] { if (onPlay) onPlay(); };
     record.onClick = [this] { if (onRecord) onRecord(); };
+    returnToStart.onClick = [this] { if (onReturnToStart) onReturnToStart (returnToStart.getToggleState()); };
     plugin.onClick = [this] { if (onCollabSource) onCollabSource (StudioEngine::CollabSource::plugin); };
     raw.onClick = [this] { if (onCollabSource) onCollabSource (StudioEngine::CollabSource::raw); };
     exportButton.onClick = [this] { if (onExport) onExport(); };
@@ -20,13 +21,17 @@ StudioToolbar::StudioToolbar()
     stop.setTitle (tr ("정지"));   // the icon buttons' names for screen readers and UI automation
     play.setTitle (tr ("재생"));
     record.setTitle (tr ("녹음"));
+    returnToStart.setComponentID ("studio-return-to-start");
+    returnToStart.setTitle (tr ("멈추면 처음 시점으로"));   // a toggle: lit = on
+    returnToStart.setTooltip (returnToStart.getTitle());
     plugin.setComponentID ("studio-collab-plugin");
     raw.setComponentID ("studio-collab-raw");
     exportButton.setComponentID ("studio-export");
     message.setComponentID ("studio-message");
 
     for (auto* button : { static_cast<juce::Component*> (&stop), static_cast<juce::Component*> (&play),
-                          static_cast<juce::Component*> (&record), static_cast<juce::Component*> (&plugin),
+                          static_cast<juce::Component*> (&record), static_cast<juce::Component*> (&returnToStart),
+                          static_cast<juce::Component*> (&plugin),
                           static_cast<juce::Component*> (&raw), static_cast<juce::Component*> (&exportButton) })
         addAndMakeVisible (button);
 
@@ -65,13 +70,18 @@ void StudioToolbar::setCollabSource (StudioEngine::CollabSource source)
     raw.setOn (source == StudioEngine::CollabSource::raw);
 }
 
-void StudioToolbar::showMessage (const juce::String& text, bool warning)
+void StudioToolbar::setReturnToStart (bool on)
+{
+    returnToStart.setToggleState (on, juce::dontSendNotification);
+}
+
+void StudioToolbar::showMessage (const juce::String& text, bool warning, bool persistent)
 {
     messageIsWarning = warning && text.isNotEmpty();
     message.setColour (juce::Label::textColourId, messageIsWarning ? look::warningText : look::messageText);
     setMessageText (text);
 
-    if (messageIsWarning || text.isEmpty())
+    if (persistent || messageIsWarning || text.isEmpty())
         stopTimer();
     else
         startTimer (4000);
@@ -100,11 +110,13 @@ void StudioToolbar::setMessageText (const juce::String& text)
 
 void StudioToolbar::resized()
 {
-    // the mock's absolute places, measured from the bar's top edge (its 1 px top line included)
+    // the mock's absolute places, measured from the bar's top edge (its 1 px top line included); ■ ▶ ● and the stop
+    // position under ▶ keep the bar's middle (the B mock, gom 2026-12-09 "추천으로가자")
     counterBox = { 10, 9, 170, 65 };
-    stop.setBounds (206, 27, 35, 24);
-    play.setBounds (246, 27, 35, 24);
-    record.setBounds (286, 27, 35, 24);
+    stop.setBounds (206, 14, 35, 24);
+    play.setBounds (246, 14, 35, 24);
+    record.setBounds (286, 14, 35, 24);
+    returnToStart.setBounds (246, 42, 35, 24);
 
     const int pluginWidth = plugin.widthFor (12), rawWidth = raw.widthFor (12);
     captionBox = { 350, 12, juce::GlyphArrangement::getStringWidthInt (look::words (11.0f), caption) + 4, 16 };

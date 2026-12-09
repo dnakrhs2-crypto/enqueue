@@ -309,17 +309,16 @@ PeakStore& StudioEngine::getPeaks() noexcept { return impl->peaks; }
 void StudioEngine::useGraphLock (juce::CriticalSection& lock) { impl->lock = &lock; }
 void StudioEngine::prepare (double rate, int block)
 {
-    bool rateChanged;
+    bool notifyController;
     {
         const juce::ScopedLock guard (*impl->lock);
         if (impl->capture) impl->capture->end (End::device);
-        impl->playing = false;
-        impl->cursor = impl->from;
-        rateChanged = rate > 0 && rate != impl->rate;
+        notifyController = (impl->playing && ! impl->capture) || (rate > 0 && rate != impl->rate);
+        impl->playing = false;   // keep the last rendered cursor until the controller handles the stop
         impl->rate = rate;
         impl->block = block;
     }
-    if (rateChanged)
+    if (notifyController)
     {
         auto* messages = juce::MessageManager::getInstanceWithoutCreating();
         if (messages && messages->isThisTheMessageThread()) deviceRateChanges.sendSynchronousChangeMessage();

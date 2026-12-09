@@ -31,6 +31,8 @@ public:
     double contentSeconds() const;
     int lanesHeight() const;                                   // the height below the ruler
     int contentHeight() const;                                 // the tracks' lanes
+    int laneTop (int row) const noexcept;                      // shared with the track headers
+    int rowAt (int y) const noexcept;                          // -1 over the ruler or below the last lane
     void setStart (double seconds);
     void setScrollY (int);
     /** By 'factor' about the x given (the mouse), else about the playhead when it shows, else the middle. */
@@ -40,6 +42,20 @@ public:
     /** Brings the playhead into sight (a session opened, a take stopped off screen). */
     void revealPlayhead();
     std::function<void()> onViewChanged;
+
+    /** The waveforms' height (gom 2026-12-09): the true peaks (1) up to 32 times, doubling or halving. Kept while the
+        window lives. */
+    static constexpr int maxWaveScale = 32;
+    int getWaveScale() const noexcept { return waveScale; }
+    void scaleWaves (bool bigger);
+
+    /** A track's height (gom 2026-12-09): its lane's bottom edge - the gap between two rows of regions - drags up or
+        down, here or in the headers. The row whose edge is at 'y' (this component's y, the headers' too), else -1. */
+    int heightRowAt (int y) const noexcept;
+    /** The edge lit in the lanes and the headers while the mouse is over it or drags it (-1: none). */
+    int getHeightHandle() const noexcept { return heightHandle; }
+    void setHeightHandle (int row);
+    std::function<void()> onHeightHandleChanged;
 
     /** The window's timer: the playhead (a page on when it runs off the right while playing), a take growing, peaks
         read since the last tick. */
@@ -57,11 +73,12 @@ public:
     void mouseDrag (const juce::MouseEvent&) override;
     void mouseUp (const juce::MouseEvent&) override;
     void mouseDoubleClick (const juce::MouseEvent&) override;
+    void mouseExit (const juce::MouseEvent&) override;
     void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
     void mouseMagnify (const juce::MouseEvent&, float scaleFactor) override;
 
 private:
-    enum class Zone { none, ruler, lane, select, grab, trimStart, trimEnd, fadeIn, fadeOut };
+    enum class Zone { none, ruler, lane, select, grab, trimStart, trimEnd, fadeIn, fadeOut, height };
     struct Hit
     {
         Zone zone = Zone::none;
@@ -76,6 +93,9 @@ private:
         Frames anchor = 0;   // the timeline frame under the mouse when it went down (may be < 0 left of zero)
         Frames clipPosition = 0, clipEnd = 0, fadeIn = 0, fadeOut = 0;
         bool gesture = false;
+        juce::Uuid track;          // a height drag's track, its height and the mouse's y when it went down
+        int height = 0;
+        float fromY = 0.0f;
     };
 
     double rate() const noexcept;
@@ -83,8 +103,6 @@ private:
     int xi (Frames) const noexcept;
     Frames frameAt (double x) const noexcept;
     Frames framesPerPixel() const noexcept;
-    int laneTop (int row) const noexcept;
-    int rowAt (int y) const noexcept;    // -1 over the ruler or below the last lane
     int rowFor (int y) const noexcept;   // the nearest row (-1 with no tracks)
     int rowOf (const juce::Uuid& channelId) const noexcept;
     Hit zoneAt (juce::Point<int>) const;
@@ -100,10 +118,10 @@ private:
 
     void paintRuler (juce::Graphics&, juce::Rectangle<int> area);
     void paintLane (juce::Graphics&, const Track&, int row, juce::Rectangle<int> area, const Clip* take);
-    void paintRegion (juce::Graphics&, const Clip&, Frames from, Frames to, int laneY, const look::RegionLook&, bool named,
+    void paintRegion (juce::Graphics&, const Clip&, Frames from, Frames to, int laneY, int clipHeight, const look::RegionLook&, bool named,
                       juce::Rectangle<int> area);
-    void paintFade (juce::Graphics&, double x0, double x1, int laneY, bool fadeIn);
-    void paintTake (juce::Graphics&, const Clip& take, int laneY, juce::Rectangle<int> area);
+    void paintFade (juce::Graphics&, double x0, double x1, int laneY, int clipHeight, bool fadeIn);
+    void paintTake (juce::Graphics&, const Clip& take, int laneY, int clipHeight, juce::Rectangle<int> area);
     void paintRange (juce::Graphics&, juce::Rectangle<int> area);
     void paintPlayhead (juce::Graphics&);
 
@@ -111,6 +129,7 @@ private:
     StudioEngine& engine;
     double pps = 10.0, start = 0.0;   // the mock's 10 px a second
     int scrollY = 0;
+    int waveScale = 1, heightHandle = -1;
     Drag drag;
     int lastPlayheadX = -100000;
     bool wasPlaying = false, wasRecording = false;
@@ -118,7 +137,7 @@ private:
     juce::uint32 lastFullRepaint = 0;
     std::vector<float> mins, maxs;
     juce::Path caret;
-    juce::MouseCursor selectCursor, grabCursor, trimStartCursor, trimEndCursor, fadeInCursor, fadeOutCursor;
+    juce::MouseCursor selectCursor, grabCursor, trimStartCursor, trimEndCursor, fadeInCursor, fadeOutCursor, heightCursor;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (StudioTimeline)
 };
@@ -144,11 +163,14 @@ private:
 };
 
 //==============================================================================
-/** The bottom bar: ◀ the horizontal scroll bar ▶ and − + (zoom). */
+/** The bottom bar: ◀ the horizontal scroll bar ▶, − + (zoom) and the waveforms smaller / bigger (the 가 mock, gom
+    2026-12-09 "추천으로가자"). */
 class StudioBottomBar : public juce::Component
 {
 public:
     explicit StudioBottomBar (StudioTimeline&);
+    /** The two wave buttons, and Ctrl+Alt+[ / ] in the window (Pro Tools' keys). */
+    void scaleWaves (bool bigger);
     void paint (juce::Graphics&) override;
     void resized() override;
     void mouseDown (const juce::MouseEvent&) override;
@@ -159,7 +181,9 @@ private:
     juce::Rectangle<int> thumbBounds() const;
     StudioTimeline& timeline;
     BarIconButton left { look::icon::caretLeft, true }, right { look::icon::caretRight, true },
-                  zoomOut { look::icon::minus, false }, zoomIn { look::icon::plus, false };
+                  zoomOut { look::icon::minus, false }, zoomIn { look::icon::plus, false },
+                  wavesSmaller { look::icon::squashed (look::icon::waveSine, 0.35f), false },
+                  wavesBigger { look::icon::waveSine, false };
     juce::Rectangle<int> track;
     float dragFrom = -1.0f;
     double startFrom = 0.0;

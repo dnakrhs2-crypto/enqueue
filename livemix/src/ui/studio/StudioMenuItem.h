@@ -16,16 +16,14 @@ namespace gocue::livemix::studio
 class StudioMenuItem : public juce::Component
 {
 public:
-    explicit StudioMenuItem (juce::MenuBarComponent& bar) : menuBar (bar)
+    StudioMenuItem (juce::MenuBarComponent& bar, const juce::String& label, const juce::String& id) : menuBar (bar)
     {
-        setComponentID ("menu-recording");
-        setTitle (text());
+        setComponentID (id);
+        setTitle (label);
         setMouseCursor (juce::MouseCursor::NormalCursor);
     }
 
     std::function<void()> onClick;
-
-    static juce::String text() { return tr ("레코딩"); }
 
     /** Right after the bar's menus ('names', the model's), as wide as the bar would make a sixth item. */
     void placeAfter (const juce::StringArray& names)
@@ -35,12 +33,12 @@ public:
         for (int i = 0; i < names.size(); ++i)
             x += lf.getMenuBarItemWidth (menuBar, i, names[i]);
         const auto bar = menuBar.getBounds();
-        setBounds (bar.getX() + x, bar.getY(), lf.getMenuBarItemWidth (menuBar, names.size(), text()), bar.getHeight());
+        setBounds (bar.getX() + x, bar.getY(), lf.getMenuBarItemWidth (menuBar, names.size(), getTitle()), bar.getHeight());
     }
 
     void paint (juce::Graphics& g) override
     {
-        getLookAndFeel().drawMenuBarItem (g, getWidth(), getHeight(), 0, text(), isMouseOver() || held, held,
+        getLookAndFeel().drawMenuBarItem (g, getWidth(), getHeight(), 0, getTitle(), isMouseOver() || held, held,
                                           isMouseOver(), menuBar);
     }
 

@@ -12,22 +12,23 @@ constexpr float wheelNotch = 0.46875f;   // JUCE's delta for one notch of a Wind
 
 // a region inside its 92 px lane (rec_window.html): 2 px down, 86 tall, a 1 px edge and a 1 px ring, the 16 px name
 // row, then the 68 px waveform (one band, or L over R)
-constexpr int clipTop = 2, clipHeight = 86, labelHeight = 16, bodyHeight = clipHeight - 2 - labelHeight;
-constexpr int fadeTop = 18, fadeBottom = 86;   // a fade's shade, from the lane's top
+constexpr int clipTop = 2, labelHeight = 16, fadeTop = 18;
+constexpr int regionHeight (const Track& track) { return track.height - 6; }
 constexpr int takeTop = clipTop + labelHeight;   // a take as it records: no frame, its waveform 16 px down
 
 // the smart tool's zones in a region (smart_tool.html, 1x): the top corners 14 x 20 fade, the ends below them 8 px trim,
 // the rest of the top 43 px selects, the lower part grabs
-constexpr int fadeCornerWidth = 14, fadeCornerHeight = 20, trimWidth = 8, selectHeight = 43;
+constexpr int fadeCornerWidth = 14, fadeCornerHeight = 20, trimWidth = 8;
 
 bool listed (const std::vector<juce::Uuid>& ids, const juce::Uuid& id)
 {
     return std::find (ids.begin(), ids.end(), id) != ids.end();
 }
 
-/** A clip's waveform in one band: min / max per pixel column, filled like the mock's SVG path. */
+/** A clip's waveform in one band: min / max per pixel column, filled like the mock's SVG path; 'gain' the window's
+    waveform size (what reaches the band's edge is cut there). */
 void fillWave (juce::Graphics& g, juce::Rectangle<int> band, int x0, const std::vector<float>& mins,
-               const std::vector<float>& maxs, juce::Colour colour)
+               const std::vector<float>& maxs, juce::Colour colour, float gain)
 {
     const auto n = (int) juce::jmin (mins.size(), maxs.size());
     if (n <= 0)
@@ -40,7 +41,7 @@ void fillWave (juce::Graphics& g, juce::Rectangle<int> band, int x0, const std::
         const auto lo = mins[(size_t) i], hi = maxs[(size_t) i];
         if (hi < lo)
             return mid;   // a column with no samples
-        return mid - juce::jlimit (-1.0f, 1.0f, top ? hi : lo) * half;
+        return mid - juce::jlimit (-1.0f, 1.0f, (top ? hi : lo) * gain) * half;
     };
 
     juce::Path p;
@@ -60,7 +61,7 @@ void fillWave (juce::Graphics& g, juce::Rectangle<int> band, int x0, const std::
 
 /** A take as it records: the mock's bars, one every 2 px, blend into one even shape at half strength. */
 void fillTake (juce::Graphics& g, juce::Rectangle<int> band, int x0, int n, const std::vector<float>& mins,
-               const std::vector<float>& maxs)
+               const std::vector<float>& maxs, float gain)
 {
     n = juce::jmin (n, (int) mins.size(), (int) maxs.size());
     if (n <= 0)
@@ -71,7 +72,7 @@ void fillTake (juce::Graphics& g, juce::Rectangle<int> band, int x0, int n, cons
     const auto a = [&] (int i)
     {
         const auto lo = mins[(size_t) i], hi = maxs[(size_t) i];
-        return hi < lo ? 0.0f : juce::jmin (1.0f, juce::jmax (std::abs (lo), std::abs (hi))) * reach;
+        return hi < lo ? 0.0f : juce::jmin (1.0f, juce::jmax (std::abs (lo), std::abs (hi)) * gain) * reach;
     };
 
     juce::Path p;
@@ -105,7 +106,8 @@ StudioTimeline::StudioTimeline (StudioController& c, StudioEngine& e)
       trimStartCursor (look::makeCursor ({ "M9 4h-4v16h4", "M18 16h-.01", "M14 16h-.01", "M10 16h-.01" }, { 5, 12 })),
       trimEndCursor (look::makeCursor ({ "M14 4h4v16h-4", "M5 16h.01", "M9 16h.01", "M13 16h.01" }, { 18, 12 })),
       fadeInCursor (look::makeCursor ({ "M3 20s10 -16 18 -16" }, { 12, 12 })),
-      fadeOutCursor (look::makeCursor ({ "M3 20s10 -16 18 -16" }, { 12, 12 }, true))
+      fadeOutCursor (look::makeCursor ({ "M3 20s10 -16 18 -16" }, { 12, 12 }, true)),
+      heightCursor (look::heightCursor())
 {
     setOpaque (true);
     setComponentID ("studio-timeline");
@@ -141,24 +143,31 @@ Frames StudioTimeline::framesPerPixel() const noexcept
 
 int StudioTimeline::laneTop (int row) const noexcept
 {
-    return look::rulerHeight + row * look::laneHeight - scrollY;
+    int y = look::rulerHeight - scrollY;
+    const auto& tracks = controller.getSession().tracks;
+    for (int i = 0; i < row && i < static_cast<int> (tracks.size()); ++i)
+        y += tracks[static_cast<size_t> (i)].height;
+    return y;
 }
 
 int StudioTimeline::rowAt (int y) const noexcept
 {
     if (y < look::rulerHeight)
         return -1;
-    const int row = (y - look::rulerHeight + scrollY) / look::laneHeight;
-    return row < (int) controller.getSession().tracks.size() ? row : -1;
+    const int row = rowFor (y);
+    return y < laneTop (row + 1) ? row : -1;
 }
 
 int StudioTimeline::rowFor (int y) const noexcept
 {
-    const int n = (int) controller.getSession().tracks.size();
-    if (n == 0)
-        return -1;
-    const auto row = std::floor ((double) (y - look::rulerHeight + scrollY) / (double) look::laneHeight);
-    return juce::jlimit (0, n - 1, (int) juce::jlimit (-1.0e6, 1.0e6, row));
+    const auto& tracks = controller.getSession().tracks;
+    int top = look::rulerHeight - scrollY;
+    for (int row = 0; row < static_cast<int> (tracks.size()); ++row)
+    {
+        top += tracks[static_cast<size_t> (row)].height;
+        if (y < top) return row;
+    }
+    return static_cast<int> (tracks.size()) - 1;
 }
 
 int StudioTimeline::rowOf (const juce::Uuid& channelId) const noexcept
@@ -195,7 +204,7 @@ int StudioTimeline::lanesHeight() const
 
 int StudioTimeline::contentHeight() const
 {
-    return (int) controller.getSession().tracks.size() * look::laneHeight;
+    return laneTop (static_cast<int> (controller.getSession().tracks.size())) - laneTop (0);
 }
 
 bool StudioTimeline::clampView()
@@ -265,6 +274,47 @@ void StudioTimeline::revealPlayhead()
     const auto x = xOf (controller.getPlayhead());
     if (x < 0.0 || x > (double) getWidth() - 1.0)
         setStart ((double) controller.getPlayhead() / rate() - visibleSeconds() * 0.1);
+}
+
+void StudioTimeline::scaleWaves (bool bigger)
+{
+    const int next = juce::jlimit (1, maxWaveScale, bigger ? waveScale * 2 : waveScale / 2);
+    if (next == waveScale)
+        return;
+    waveScale = next;
+    repaint();
+}
+
+int StudioTimeline::heightRowAt (int y) const noexcept
+{
+    // the gap between two rows of regions: a region ends 4 px above its lane's bottom, the next starts 2 px below it
+    if (y < look::rulerHeight || y >= getHeight())
+        return -1;
+    const auto& tracks = controller.getSession().tracks;
+    int bottom = look::rulerHeight - scrollY;
+    for (int row = 0; row < (int) tracks.size(); ++row)
+    {
+        bottom += tracks[(size_t) row].height;
+        if (y < bottom - 4)
+            return -1;
+        if (y < bottom + 2)
+            return row;
+    }
+    return -1;
+}
+
+void StudioTimeline::setHeightHandle (int row)
+{
+    if (row == heightHandle)
+        return;
+    const auto edge = [this] (int r) { return juce::Rectangle<int> (0, laneTop (r + 1) - 2, getWidth(), 2); };
+    if (heightHandle >= 0)
+        repaint (edge (heightHandle));
+    heightHandle = row;
+    if (heightHandle >= 0)
+        repaint (edge (heightHandle));
+    if (onHeightHandleChanged)
+        onHeightHandleChanged();
 }
 
 void StudioTimeline::resized()
@@ -430,6 +480,7 @@ void StudioTimeline::paintLane (juce::Graphics& g, const Track& track, int row, 
 {
     using namespace look;
     const int y = laneTop (row);
+    const int laneHeight = track.height, clipHeight = regionHeight (track);
 
     // the grid: the ruler's ticks, fainter at the unlabelled ones (none at zero, the lanes' left edge)
     const double major = majorStep (pps), minor = major * 0.5;
@@ -444,7 +495,7 @@ void StudioTimeline::paintLane (juce::Graphics& g, const Track& track, int row, 
         g.fillRect (x, y, 1, laneHeight - 2);
     }
 
-    g.setColour (columnEdge);
+    g.setColour (row == heightHandle ? rangeEdge : columnEdge);   // lit while the mouse is on it for the track's height
     g.fillRect (area.getX(), y + laneHeight - 2, area.getWidth(), 2);
 
     const auto& selection = controller.getSelection();
@@ -456,22 +507,22 @@ void StudioTimeline::paintLane (juce::Graphics& g, const Track& track, int row, 
         if (x1 <= area.getX() || x0 >= area.getRight())
             continue;
 
-        paintRegion (g, c, c.position, c.end(), y, region, true, area);
+        paintRegion (g, c, c.position, c.end(), y, clipHeight, region, true, area);
 
         if (selectedRow && selection.start < c.end() && selection.end > c.position)   // named: the name stays on it
-            paintRegion (g, c, juce::jmax (selection.start, c.position), juce::jmin (selection.end, c.end()), y, selected, true, area);
+            paintRegion (g, c, juce::jmax (selection.start, c.position), juce::jmin (selection.end, c.end()), y, clipHeight, selected, true, area);
 
         if (c.fadeIn > 0)
-            paintFade (g, xOf (c.position), xOf (c.position + c.fadeIn), y, true);
+            paintFade (g, xOf (c.position), xOf (c.position + c.fadeIn), y, clipHeight, true);
         if (c.fadeOut > 0)
-            paintFade (g, xOf (c.end() - c.fadeOut), xOf (c.end()), y, false);
+            paintFade (g, xOf (c.end() - c.fadeOut), xOf (c.end()), y, clipHeight, false);
     }
 
     if (take != nullptr)
-        paintTake (g, *take, y, area);
+        paintTake (g, *take, y, clipHeight, area);
 }
 
-void StudioTimeline::paintRegion (juce::Graphics& g, const Clip& c, Frames from, Frames to, int laneY,
+void StudioTimeline::paintRegion (juce::Graphics& g, const Clip& c, Frames from, Frames to, int laneY, int clipHeight,
                                   const look::RegionLook& style, bool named, juce::Rectangle<int> area)
 {
     using namespace look;
@@ -482,7 +533,8 @@ void StudioTimeline::paintRegion (juce::Graphics& g, const Clip& c, Frames from,
 
     const auto inner = box.reduced (1);
     const auto label = inner.withHeight (labelHeight);
-    const auto body = inner.withTrimmedTop (labelHeight);   // 68 px
+    const auto body = inner.withTrimmedTop (labelHeight);
+    const int bodyHeight = body.getHeight();
 
     g.setColour (style.fill);
     g.fillRect (box);
@@ -515,7 +567,7 @@ void StudioTimeline::paintRegion (juce::Graphics& g, const Clip& c, Frames from,
 
         if (cx1 > cx0 && f1 > f0
             && engine.getPeaks().get (c.file, c.sourceStart + (f0 - c.position), f1 - f0, cx1 - cx0, k, mins, maxs))
-            fillWave (g, band, cx0, mins, maxs, style.wave);
+            fillWave (g, band, cx0, mins, maxs, style.wave, (float) waveScale);
 
         if (cx1 > cx0)
         {
@@ -559,14 +611,14 @@ void StudioTimeline::paintRegion (juce::Graphics& g, const Clip& c, Frames from,
     g.drawRect (box, 1);
 }
 
-void StudioTimeline::paintFade (juce::Graphics& g, double x0, double x1, int laneY, bool fadeIn)
+void StudioTimeline::paintFade (juce::Graphics& g, double x0, double x1, int laneY, int clipHeight, bool fadeIn)
 {
     using namespace look;
     if (x1 - x0 < 0.5)
         return;
 
     // the gain the engine applies (look::fadeGain), and the part it takes away shaded above it
-    const float top = (float) (laneY + fadeTop), bottom = (float) (laneY + fadeBottom);
+    const float top = (float) (laneY + fadeTop), bottom = (float) (laneY + clipHeight);
     const int steps = juce::jlimit (1, 64, (int) ((x1 - x0) / 3.0));
     juce::Path line;
     for (int i = 0; i <= steps; ++i)
@@ -591,7 +643,7 @@ void StudioTimeline::paintFade (juce::Graphics& g, double x0, double x1, int lan
     g.strokePath (line, juce::PathStrokeType (1.0f));
 }
 
-void StudioTimeline::paintTake (juce::Graphics& g, const Clip& take, int laneY, juce::Rectangle<int> area)
+void StudioTimeline::paintTake (juce::Graphics& g, const Clip& take, int laneY, int clipHeight, juce::Rectangle<int> area)
 {
     using namespace look;
     const int x0 = xi (take.position), x1 = xi (take.end());
@@ -605,6 +657,7 @@ void StudioTimeline::paintTake (juce::Graphics& g, const Clip& take, int laneY, 
     const int cx0 = box.getX(), columns = box.getWidth();
     const auto f0 = juce::jlimit (take.position, take.end(), frameAt (cx0));
     const int bands = take.fileChannels == 2 ? 2 : 1;
+    const int bodyHeight = clipHeight - 2 - labelHeight;
 
     for (int k = 0; k < bands; ++k)
     {
@@ -645,7 +698,11 @@ void StudioTimeline::paintTake (juce::Graphics& g, const Clip& take, int laneY, 
         }
 
         if (good > 0)
-            fillTake (g, { x0, laneY + takeTop + k * (bodyHeight / bands), juce::jmax (0, x1 - x0), bodyHeight / bands }, cx0, good, mins, maxs);
+        {
+            const int bandTop = k * bodyHeight / bands, bandEnd = (k + 1) * bodyHeight / bands;
+            fillTake (g, { x0, laneY + takeTop + bandTop, juce::jmax (0, x1 - x0), bandEnd - bandTop }, cx0, good, mins, maxs,
+                      (float) waveScale);
+        }
     }
 }
 
@@ -678,6 +735,7 @@ void StudioTimeline::paintRange (juce::Graphics& g, juce::Rectangle<int> area)
         if (! listed (selection.tracks, tracks[(size_t) row].channelId))
             continue;
         const int y = laneTop (row);
+        const int laneHeight = tracks[(size_t) row].height;
         g.setColour (rangeLane);
         g.fillRect (a + 1, y, b - a - 1, laneHeight);
         g.setColour (rangeEdge);
@@ -707,16 +765,25 @@ StudioTimeline::Hit StudioTimeline::zoneAt (juce::Point<int> p) const
         return hit;
     }
 
+    if (const int edge = heightRowAt (p.y); edge >= 0)
+    {
+        hit.zone = Zone::height;
+        hit.row = edge;
+        return hit;
+    }
+
     hit.row = rowAt (p.y);
     if (hit.row < 0)
         return hit;   // below the last lane
 
     hit.zone = Zone::lane;
     const int top = laneTop (hit.row) + clipTop;
+    const auto& track = controller.getSession().tracks[(size_t) hit.row];
+    const int clipHeight = regionHeight (track);
     if (p.y < top || p.y >= top + clipHeight)
         return hit;
 
-    for (const auto& c : controller.getSession().tracks[(size_t) hit.row].clips)
+    for (const auto& c : track.clips)
     {
         const int x0 = xi (c.position), x1 = juce::jmax (x0 + 1, xi (c.end()));
         if (p.x < x0 || p.x >= x1)
@@ -741,7 +808,7 @@ StudioTimeline::Hit StudioTimeline::zoneAt (juce::Point<int> p) const
         else if (dy >= fadeCornerHeight && column >= w - edge)
             hit.zone = Zone::trimEnd;
         else
-            hit.zone = dy < selectHeight ? Zone::select : Zone::grab;
+            hit.zone = dy < clipHeight / 2 ? Zone::select : Zone::grab;
         return hit;
     }
 
@@ -759,6 +826,7 @@ juce::MouseCursor StudioTimeline::cursorFor (Zone zone) const
         case Zone::trimEnd:   return trimEndCursor;
         case Zone::fadeIn:    return fadeInCursor;
         case Zone::fadeOut:   return fadeOutCursor;
+        case Zone::height:    return heightCursor;
         case Zone::ruler:
         case Zone::none:      break;
     }
@@ -798,7 +866,15 @@ void StudioTimeline::selectClip (const juce::Uuid& id)
 
 void StudioTimeline::mouseMove (const juce::MouseEvent& e)
 {
-    setMouseCursor (cursorFor (zoneAt (e.getPosition()).zone));
+    const auto hit = zoneAt (e.getPosition());
+    setMouseCursor (cursorFor (hit.zone));
+    setHeightHandle (hit.zone == Zone::height ? hit.row : -1);
+}
+
+void StudioTimeline::mouseExit (const juce::MouseEvent&)
+{
+    if (drag.zone != Zone::height)
+        setHeightHandle (-1);
 }
 
 void StudioTimeline::mouseDown (const juce::MouseEvent& e)
@@ -819,6 +895,16 @@ void StudioTimeline::mouseDown (const juce::MouseEvent& e)
         case Zone::ruler:
             controller.setPlayhead (juce::jmax<Frames> (0, drag.anchor));
             break;
+
+        case Zone::height:
+        {
+            const auto& track = controller.getSession().tracks[(size_t) hit.row];
+            drag.track = track.channelId;
+            drag.height = track.height;
+            drag.fromY = e.position.y;
+            setHeightHandle (hit.row);
+            break;
+        }
 
         case Zone::lane:
         case Zone::select:
@@ -883,6 +969,8 @@ void StudioTimeline::mouseDrag (const juce::MouseEvent& e)
 
 void StudioTimeline::autoScroll (juce::Point<int> p)
 {
+    if (drag.zone == Zone::height)
+        return;   // the view stays put while a track's height changes
     const int w = getWidth();
     const int over = p.x < 0 ? p.x : (p.x >= w ? p.x - w + 1 : 0);
     if (over != 0)
@@ -905,6 +993,10 @@ void StudioTimeline::dragTo (juce::Point<float> p)
     {
         case Zone::ruler:
             controller.setPlayhead (juce::jmax<Frames> (0, at));
+            break;
+
+        case Zone::height:
+            controller.setTrackHeight (drag.track, drag.height + juce::roundToInt (p.y - drag.fromY));
             break;
 
         case Zone::lane:
@@ -950,7 +1042,9 @@ void StudioTimeline::mouseUp (const juce::MouseEvent& e)
             selectClip (drag.clip);
     }
     drag = {};
-    setMouseCursor (cursorFor (zoneAt (e.getPosition()).zone));
+    const auto hit = zoneAt (e.getPosition());
+    setMouseCursor (cursorFor (hit.zone));
+    setHeightHandle (hit.zone == Zone::height ? hit.row : -1);
 }
 
 void StudioTimeline::mouseDoubleClick (const juce::MouseEvent& e)
@@ -978,7 +1072,7 @@ void StudioTimeline::wheel (const juce::MouseEvent& e, const juce::MouseWheelDet
     }
     else
     {
-        setScrollY (scrollY - juce::roundToInt (w.deltaY / wheelNotch * (float) look::laneHeight));
+        setScrollY (scrollY - juce::roundToInt (w.deltaY / wheelNotch * (float) Track::defaultHeight));
     }
 }
 
@@ -1038,9 +1132,9 @@ void StudioVScroll::mouseDown (const juce::MouseEvent& e)
 
     const auto thumb = thumbBounds();
     if (y < look::rulerHeight + 14)
-        timeline.setScrollY (timeline.getScrollY() - look::laneHeight);
+        timeline.setScrollY (timeline.getScrollY() - Track::defaultHeight);
     else if (y >= getHeight() - 14)
-        timeline.setScrollY (timeline.getScrollY() + look::laneHeight);
+        timeline.setScrollY (timeline.getScrollY() + Track::defaultHeight);
     else if (thumb.isEmpty())
         return;
     else if (y < thumb.getY())
@@ -1072,7 +1166,7 @@ void StudioVScroll::mouseWheelMove (const juce::MouseEvent& e, const juce::Mouse
 //==============================================================================
 StudioBottomBar::StudioBottomBar (StudioTimeline& t) : timeline (t)
 {
-    for (auto* button : { &left, &right, &zoomOut, &zoomIn })
+    for (auto* button : { &left, &right, &zoomOut, &zoomIn, &wavesSmaller, &wavesBigger })
         addAndMakeVisible (button);
 
     left.setRepeatSpeed (300, 60);
@@ -1081,23 +1175,42 @@ StudioBottomBar::StudioBottomBar (StudioTimeline& t) : timeline (t)
     right.onClick = [this] { timeline.setStart (timeline.getStart() + timeline.visibleSeconds() * 0.1); };
     zoomOut.onClick = [this] { timeline.zoom (0.5); };
     zoomIn.onClick = [this] { timeline.zoom (2.0); };
+    wavesSmaller.onClick = [this] { scaleWaves (false); };
+    wavesBigger.onClick = [this] { scaleWaves (true); };
 
     left.setComponentID ("studio-scroll-left");
     right.setComponentID ("studio-scroll-right");
     zoomOut.setComponentID ("studio-zoom-out");
     zoomIn.setComponentID ("studio-zoom-in");
+    wavesSmaller.setComponentID ("studio-wave-smaller");
+    wavesBigger.setComponentID ("studio-wave-bigger");
+    wavesSmaller.setTitle (tr ("파형 작게"));
+    wavesBigger.setTitle (tr ("파형 크게"));
+    wavesSmaller.setTooltip (wavesSmaller.getTitle());
+    wavesBigger.setTooltip (wavesBigger.getTitle());
+    wavesSmaller.setEnabled (timeline.getWaveScale() > 1);
     setOpaque (true);
+}
+
+void StudioBottomBar::scaleWaves (bool bigger)
+{
+    timeline.scaleWaves (bigger);
+    wavesSmaller.setEnabled (timeline.getWaveScale() > 1);
+    wavesBigger.setEnabled (timeline.getWaveScale() < StudioTimeline::maxWaveScale);
 }
 
 void StudioBottomBar::resized()
 {
-    // the mock's row: 5 px in, a 180 px space, then ◀ [track] ▶ − + 2 px apart; buttons 19 x 17, the track 13 px tall
+    // the mock's row: 5 px in, a 180 px space, then ◀ [track] ▶ − + 2 px apart; buttons 19 x 17, the track 13 px tall;
+    // the waveform's smaller / bigger 6 px after + (the 가 mock)
     const int w = getWidth();
     left.setBounds (187, 6, 19, 17);
-    zoomIn.setBounds (w - 24, 6, 19, 17);
-    zoomOut.setBounds (w - 45, 6, 19, 17);
-    right.setBounds (w - 66, 6, 19, 17);
-    track = { 210, 8, juce::jmax (0, w - 70 - 210), 13 };
+    wavesBigger.setBounds (w - 24, 6, 19, 17);
+    wavesSmaller.setBounds (w - 45, 6, 19, 17);
+    zoomIn.setBounds (w - 70, 6, 19, 17);
+    zoomOut.setBounds (w - 91, 6, 19, 17);
+    right.setBounds (w - 112, 6, 19, 17);
+    track = { 210, 8, juce::jmax (0, w - 116 - 210), 13 };
 }
 
 juce::Rectangle<int> StudioBottomBar::thumbBounds() const

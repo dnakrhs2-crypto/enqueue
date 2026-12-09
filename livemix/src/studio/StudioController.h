@@ -21,7 +21,7 @@ namespace gocue::livemix::studio
     it never shows a dialog itself (the window asks about saving, picks files and folders).
 
     Transport (Pro Tools like): Space = play / stop from the playhead (stops a recording too); after playing, the
-    playhead goes back to where playing started; after a take, it goes to the take's end (the next take follows on,
+    playhead stays at the chosen start or stop position; after a take, it goes to the take's end (the next take follows on,
     it never records over the last one by accident). */
 class StudioController
 {
@@ -44,13 +44,21 @@ public:
     /** The window title's name: the file name without '.lmrec', or 새 세션. */
     juce::String getDisplayName() const;
     bool isDirty() const noexcept;
-    void newSession();
+    /** Opened from an automatic backup and not saved since. Its file is the original session file, which only 저장
+        writes (Ctrl+S, or 저장 when closing asks): looking at an older backup leaves the session as it was. */
+    bool isFromBackup() const noexcept;
+    void newSession();                         // clears the hidden window's session after discarding
+    /** The Windows folder picker opens in the last session's parent, or at the simple recording location. */
+    juce::File getSessionChooserDirectory() const;
+    /** Opens the newest direct .lmrec, or creates a file-backed session in an empty or a new dated folder. */
+    juce::Result useFolder (const juce::File&);
     juce::Result open (const juce::File& sessionFile);
     juce::Result save();                       // needs hasFile()
     juce::Result saveAs (const juce::File& sessionFile);
     /** Where a new session's takes go until it is saved: '<간단 레코딩 저장 위치>/레코딩_<yyyy-MM-dd_HH-mm-ss>',
         made on the first take; also the folder the save-as chooser opens in. */
     juce::File getWorkingFolder() const;
+    void backupIfChanged (juce::Time now);      // the visible window's three-minute timer
 
     //==============================================================================
     // Transport
@@ -59,6 +67,8 @@ public:
         (also sent to onMessage). Already recording: nothing. */
     juce::String record();
     void stop();
+    bool getReturnToStart() const;             // playback stops at its origin by default
+    void setReturnToStart (bool);
     bool isPlaying() const noexcept;
     bool isRecording() const noexcept;
 
@@ -82,6 +92,16 @@ public:
     bool trimStart (const juce::Uuid& clip, Frames newStart);
     bool trimEnd (const juce::Uuid& clip, Frames newEnd);
     bool setFades (const juce::Uuid& clip, Frames fadeIn, Frames fadeOut);
+    /** Saved with the track, clamped to its height limits, independent of undo/redo. */
+    void setTrackHeight (const juce::Uuid& channelId, int px);
+
+    // Audio import. The worker owns its converted files until the batch is placed in one edit.
+    juce::File getImportFolder() const;
+    void importAudio (juce::Array<juce::File> files);
+    bool isImporting() const noexcept;
+    void cancelImport();
+    /** Message thread, 0..100 while converting. At -1 clear progress and retain any reported warnings. */
+    std::function<void (int percent, const juce::String& warnings)> onImportProgress;
 
     //==============================================================================
     // Track header buttons

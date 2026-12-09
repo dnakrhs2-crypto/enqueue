@@ -6,6 +6,7 @@
 #include "../livemix/src/ui/studio/StudioText.h"
 #include "studio/StudioAudio.h"
 #include "livemix017/r5/RecorderChecks.h"
+#include <windows.h>
 
 namespace gocue::tests
 {
@@ -51,6 +52,39 @@ void gesture (juce::Component& target, Point down, std::initializer_list<Point> 
     target.mouseUp (mouse (target, last, down, modifiers, path.size() != 0));
 }
 
+juce::Component* findDeep (juce::Component& root, const juce::String& id)
+{
+    if (root.getComponentID() == id)
+        return &root;
+    for (auto* child : root.getChildren())
+        if (auto* found = findDeep (*child, id))
+            return found;
+    return nullptr;
+}
+
+bool cancelFolderChooser()
+{
+    const auto title = tr ("레코딩 저장 경로");
+    bool sent = false;
+    return recording::checks::waitFor ([&]
+    {
+        MSG msg {};
+        while (PeekMessageW (&msg, nullptr, 0, 0, PM_REMOVE))
+        {
+            TranslateMessage (&msg);
+            DispatchMessageW (&msg);
+        }
+        if (! sent)
+            if (const auto dialog = FindWindowW (L"#32770", title.toWideCharPointer()))
+            {
+                DWORD pid = 0;
+                GetWindowThreadProcessId (dialog, &pid);
+                if (pid == GetCurrentProcessId()) sent = PostMessageW (dialog, WM_CLOSE, 0, 0) != FALSE;
+            }
+        return sent && juce::Component::getCurrentlyModalComponent() == nullptr;
+    });
+}
+
 class StudioTimelineTests final : public juce::UnitTest
 {
 public:
@@ -69,9 +103,24 @@ public:
         livemix::MainComponent main (doc, settings);
         main.setLookAndFeel (&theme);
         auto& window = main.getStudioWindow();
-        window.open (&main);
         auto& c = window.getController();
+        beginTest ("the main recording menu prompts for the folder every time, the window open or not; cancelling leaves edits and disk alone");
+        auto* recordingMenu = dynamic_cast<StudioMenuItem*> (main.findChildWithID ("menu-recording"));
+        expect (recordingMenu && ! window.isVisible() && ! c.hasFile());
+        if (! recordingMenu) return;
+        recordingMenu->onClick();
+        expect (! window.isVisible() && cancelFolderChooser() && ! window.isVisible() && ! c.hasFile());
+        const auto initial = temp.path.getChildFile ("Initial");
+        expect (initial.createDirectory().wasOk() && c.useFolder (initial).wasOk());
+        window.open (&main);
+        recordingMenu->onClick();   // open too: the folder first (another session); cancelled, the open one stays
+        expect (cancelFolderChooser() && window.isVisible() && c.getFile().getParentDirectory() == initial);
         auto& content = *window.getContentComponent();
+        const auto onDisk = c.getFile().loadFileAsString();
+        c.setMute (c.getSession().tracks.front().channelId, true);
+        expect (content.keyPressed (juce::KeyPress ('N', ctrl, 0)) && cancelFolderChooser());
+        expect (c.isDirty() && c.getWorkingFolder() == initial && c.getFile().loadFileAsString() == onDisk);
+        expect (c.open (c.getFile()).wasOk());
         auto* timeline = dynamic_cast<StudioTimeline*> (content.findChildWithID ("studio-timeline"));
         auto* headers = dynamic_cast<StudioTrackHeaders*> (content.findChildWithID ("studio-headers"));
 
@@ -97,7 +146,7 @@ public:
         const auto point = [&] (double seconds, int row, int y)
         {
             return Point (static_cast<float> ((seconds - timeline->getStart()) * timeline->getPixelsPerSecond()),
-                          static_cast<float> (look::rulerHeight + row * look::laneHeight - timeline->getScrollY() + y));
+                          static_cast<float> (look::rulerHeight + row * Track::defaultHeight - timeline->getScrollY() + y));
         };
         const auto key = [&] (int code, int mods = ctrl) { expect (content.keyPressed (juce::KeyPress (code, mods, 0))); };
         const auto click = [&] (int seconds, int row = 0) { gesture (*timeline, point (seconds, row, 32)); };
@@ -140,7 +189,7 @@ public:
         beginTest ("Ctrl-click track names, cut and paste to non-adjacent tracks without touching the middle track");
         reset();
         range (4, 9);
-        gesture (*headers, { 60, static_cast<float> (look::rulerHeight + 2 * look::laneHeight + 12) }, {}, ctrl);
+        gesture (*headers, { 60, static_cast<float> (look::rulerHeight + 2 * Track::defaultHeight + 12) }, {}, ctrl);
         expect (c.getSelection().tracks == std::vector<juce::Uuid> { tracks[0].channelId, tracks[2].channelId });
         key ('x');
         expect (spans (0, { { 0, 4 }, { 9, 20 }, { 28, 31 } }) && spans (2, { { 0, 4 }, { 9, 20 } }));
@@ -182,8 +231,10 @@ public:
         gesture (*timeline, point (12, 0, 8).translated (3, 0), { point (14, 0, 8) });
         gesture (*timeline, point (22, 0, 8).translated (-3, 0), { point (18, 0, 8) });
         key ('s');
-        c.newSession();
+        window.discardChanges();
+        expect (! window.isVisible() && ! c.hasFile());
         expect (c.open (file).wasOk() && spans (0, { { 0, 8 }, { 12, 22 }, { 28, 31 } }));
+        window.open (&main);
         if (tracks.front().clips.size() == 3)
         {
             const auto& region = tracks.front().clips[1];
@@ -191,7 +242,117 @@ public:
                     && region.fadeIn == 2 * rate && region.fadeOut == 4 * rate);
         }
 
-        beginTest ("closed windows ignore mixer changes until reopening or the recording hotkey; closing commits the take");
+        beginTest ("mixed lane heights share ruler, hit, selection, header and scroll boundaries");
+        reset();
+        c.setTrackHeight (tracks[0].channelId, 56);
+        c.setTrackHeight (tracks[1].channelId, 367);
+        c.setTrackHeight (tracks[2].channelId, 189);
+        timeline->setSize (timeline->getWidth(), 230);
+        timeline->setScrollY (42);
+        const int secondTop = look::rulerHeight + 56 - 42, thirdTop = secondTop + 367;
+        expectEquals (timeline->contentHeight(), 56 + 367 + 189);
+        expectEquals (timeline->laneTop (1), secondTop);
+        expectEquals (timeline->laneTop (2), thirdTop);
+        expectEquals (timeline->rowAt (look::rulerHeight - 1), -1);
+        expectEquals (timeline->rowAt (secondTop - 1), 0);
+        expectEquals (timeline->rowAt (secondTop), 1);
+        expectEquals (timeline->rowAt (thirdTop + 188), 2);
+        expectEquals (timeline->rowAt (thirdTop + 189), -1);
+        gesture (*headers, { 60, static_cast<float> (secondTop + 12) });
+        expect (c.getSelection().tracks == std::vector<juce::Uuid> { tracks[1].channelId });
+        const auto upper = Point (65, static_cast<float> (secondTop + 2 + (367 - 6) / 2 - 1));
+        gesture (*timeline, upper, { upper.translated (20, 0) });
+        expect (c.getSelection().isRange() && ! c.canUndo());
+        const auto lower = upper.translated (0, 1);
+        gesture (*timeline, lower, { lower.translated (20, 0) });
+        expect (c.canUndo() && tracks[1].clips.front().position == 2 * rate);
+        content.resized();
+        timeline->setScrollY (0);
+
+        beginTest ("a lane's bottom edge drags its height in the lanes and the headers, lit in both");
+        reset();
+        content.resized();
+        timeline->setScrollY (0);
+        const auto edgeOf = [&] (int row) { return static_cast<float> (timeline->laneTop (row + 1) - 1); };
+        const int bottom0 = look::rulerHeight + Track::defaultHeight;
+        expectEquals (timeline->heightRowAt (bottom0 - 5), -1);   // the region's last row
+        expectEquals (timeline->heightRowAt (bottom0 - 4), 0);
+        expectEquals (timeline->heightRowAt (bottom0 + 1), 0);
+        expectEquals (timeline->heightRowAt (bottom0 + 2), -1);   // the next region's first row
+        expectEquals (timeline->heightRowAt (bottom0 + Track::defaultHeight), 1);
+        const auto at = [] (juce::Component& target, float x, float y) { return mouse (target, { x, y }, { x, y }, 0, false); };
+        timeline->mouseMove (at (*timeline, 700, edgeOf (0)));
+        expectEquals (timeline->getHeightHandle(), 0);
+        timeline->mouseMove (at (*timeline, 700, edgeOf (0) - 20));
+        expectEquals (timeline->getHeightHandle(), -1);
+        headers->mouseMove (at (*headers, 100, edgeOf (1)));
+        expectEquals (timeline->getHeightHandle(), 1);
+        headers->mouseExit (at (*headers, 100, edgeOf (1)));
+        expectEquals (timeline->getHeightHandle(), -1);
+
+        gesture (*timeline, { 700, edgeOf (0) }, { { 700, edgeOf (0) + 20 }, { 700, edgeOf (0) + 40 } });
+        expectEquals (tracks[0].height, Track::defaultHeight + 40);
+        expect (! c.canUndo() && c.isDirty() && tracks[0].clips.size() == 2);   // not an edit; saved with the session
+        expectEquals (timeline->laneTop (1), look::rulerHeight + Track::defaultHeight + 40);
+        gesture (*headers, { 100, edgeOf (1) }, { { 100, edgeOf (1) - 300 } });
+        expectEquals (tracks[1].height, Track::minHeight);
+        gesture (*headers, { 100, edgeOf (1) }, { { 100, edgeOf (1) + 2000 } });
+        expectEquals (tracks[1].height, Track::maxHeight);
+        expectEquals (timeline->laneTop (2) - timeline->laneTop (1), Track::maxHeight);
+        key ('s');
+        expect (! c.isDirty() && c.open (file).wasOk());
+        expect (tracks[0].height == Track::defaultHeight + 40 && tracks[1].height == Track::maxHeight);
+
+        beginTest ("G / H zoom along the time; the bottom bar's buttons and Ctrl+Alt+[ / ] size the waveforms 1..32 times");
+        reset();
+        const auto pps = timeline->getPixelsPerSecond();
+        key ('H', 0);
+        expectWithinAbsoluteError (timeline->getPixelsPerSecond(), pps * 2.0, 1.0e-9);
+        key ('G', 0);
+        key ('G', 0);
+        expectWithinAbsoluteError (timeline->getPixelsPerSecond(), pps * 0.5, 1.0e-9);
+        key ('H', 0);
+        auto* smaller = dynamic_cast<juce::Button*> (findDeep (content, "studio-wave-smaller"));
+        auto* bigger = dynamic_cast<juce::Button*> (findDeep (content, "studio-wave-bigger"));
+        expect (smaller && bigger && timeline->getWaveScale() == 1);
+        if (smaller && bigger)
+        {
+            expect (! smaller->isEnabled() && bigger->isEnabled());
+            expect (smaller->getTitle() == tr ("파형 작게") && bigger->getTitle() == tr ("파형 크게"));
+            bigger->onClick();
+            expectEquals (timeline->getWaveScale(), 2);
+            expect (smaller->isEnabled());
+            key (']', ctrl | juce::ModifierKeys::altModifier);
+            expectEquals (timeline->getWaveScale(), 4);
+            key ('[', ctrl | juce::ModifierKeys::altModifier);
+            expectEquals (timeline->getWaveScale(), 2);
+            for (int i = 0; i < 6; ++i)
+                bigger->onClick();
+            expect (timeline->getWaveScale() == StudioTimeline::maxWaveScale && ! bigger->isEnabled());
+            for (int i = 0; i < 6; ++i)
+                key ('[', ctrl | juce::ModifierKeys::altModifier);
+            expect (timeline->getWaveScale() == 1 && ! smaller->isEnabled() && bigger->isEnabled());
+            expect (! c.isDirty() && ! c.canUndo());   // the view only
+        }
+
+        beginTest ("the button under play sets where the playhead goes when playback stops, lit by default");
+        auto* back = dynamic_cast<juce::Button*> (findDeep (content, "studio-return-to-start"));
+        expect (back && back->getToggleState() && c.getReturnToStart());
+        if (back)
+        {
+            expect (back->getTitle() == tr ("멈추면 처음 시점으로") && back->getTooltip() == back->getTitle());
+            expect (back->getBounds().getY() > findDeep (content, "studio-play")->getBounds().getBottom());
+            back->setToggleState (false, juce::sendNotification);   // as its click: the state, then onClick
+            expect (! c.getReturnToStart() && ! settings.getStudioReturnToStart() && ! back->getToggleState());
+            back->setToggleState (true, juce::sendNotification);
+            expect (c.getReturnToStart() && settings.getStudioReturnToStart());
+            c.setReturnToStart (false);
+            expect (! back->getToggleState());
+            c.setReturnToStart (true);
+            expect (back->getToggleState());
+        }
+
+        beginTest ("closed windows ignore the retired global id; the local recording key only starts a take");
         reset();
         const auto removed = tracks.front().channelId;
         const auto disk = file.loadFileAsString();
@@ -210,8 +371,31 @@ public:
         window.closeButtonPressed();
         const auto hot = doc.addChannel();
         expect (! c.isDirty() && c.getSession().findTrack (hot) == nullptr);
-        main.hotkeyPressed (livemix::MainComponent::studioRecordHotkeyId);
+        main.hotkeyPressed (37);
+        expect (! window.isVisible() && ! c.isRecording());
+        window.open (&main);
+        expect (content.findChildWithID ("studio-menu-import") != nullptr);
+        expect (! content.keyPressed (juce::KeyPress ('r', ctrl, 0)) && ! c.isRecording());
+        juce::TextEditor editor;
+        content.addAndMakeVisible (editor);
+        editor.grabKeyboardFocus();
+        const auto rKey = juce::KeyPress ('R', 0, 'r');
+        expect (! content.keyPressed (rKey) && editor.keyPressed (rKey) && editor.getText() == "r" && ! c.isRecording());
+        content.grabKeyboardFocus();
+        settings.setStudioRecordHotkey ({});
+        expect (! content.keyPressed (rKey) && ! c.isRecording());
+        settings.setStudioRecordHotkey ("ctrl + alt + F9");
+        expect (! content.keyPressed (juce::KeyPress (juce::KeyPress::F9Key)) && ! c.isRecording());
+        key (juce::KeyPress::F9Key, ctrl | juce::ModifierKeys::altModifier);
+        expect (c.isRecording());
+        c.stop();
+        settings.setStudioRecordHotkey ("R");
+        key ('r', 0);
+        key ('r', 0);
         expect (window.isVisible() && c.isRecording() && c.getSession().findTrack (hot));
+        if (auto* menu = dynamic_cast<StudioMenuItem*> (main.findChildWithID ("menu-recording")))
+            menu->onClick();   // a take running: the window only comes up, nothing asked over the take
+        expect (window.isVisible() && c.isRecording() && juce::Component::getCurrentlyModalComponent() == nullptr);
         juce::AudioBuffer<float> out (2, 64);
         engine.renderBlock (nullptr, 0, out.getArrayOfWritePointers(), 2, 64);
         window.closeButtonPressed();

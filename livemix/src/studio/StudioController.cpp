@@ -1,4 +1,6 @@
 #include "StudioController.h"
+#include "StudioAudio.h"
+#include "StudioImport.h"
 #include "../LiveMixSettings.h"
 #include "../Localisation.h"
 #include "../MixDocument.h"
@@ -16,7 +18,7 @@ auto fields (const Clip& c)
 {
     return std::tie (c.id, c.file, c.fileChannels, c.fileLength, c.sourceStart, c.length, c.position, c.fadeIn, c.fadeOut, c.name);
 }
-auto fields (const Track& t) { return std::tie (t.channelId, t.name, t.stereo, t.hasChannel, t.recArm, t.solo, t.mute); }
+auto fields (const Track& t) { return std::tie (t.channelId, t.name, t.stereo, t.hasChannel, t.recArm, t.solo, t.mute, t.height); }
 bool sameContents (const Session& a, const Session& b)
 {
     if (a.rateEstablished != b.rateEstablished || (a.rateEstablished && a.sampleRate != b.sampleRate)) return false;
@@ -28,7 +30,14 @@ bool sameContents (const Session& a, const Session& b)
 }
 
 using TakePaths = std::map<juce::File, juce::File>;
-const auto workingPrefix = juce::String::fromUTF8 ("레코딩_");
+const auto recordingName = juce::String::fromUTF8 ("레코딩");
+const auto workingPrefix = recordingName + "_";
+constexpr int backupIntervalMs = 3 * 60 * 1000;
+
+juce::File datedFolder (const juce::File& parent)
+{
+    return parent.getNonexistentChildFile (workingPrefix + juce::Time::getCurrentTime().formatted ("%Y-%m-%d_%H-%M-%S"), {}, true);
+}
 
 bool moveTakeFile (const juce::File& from, const juce::File& to)
 {
@@ -77,17 +86,18 @@ void removeEmptyDirectory (const juce::File& directory)
 }
 }
 
-struct StudioController::Impl : private juce::ChangeListener
+struct StudioController::Impl : private juce::ChangeListener, juce::Timer
 {
     Impl (StudioController& c, StudioEngine& e, MixDocument& d, LiveMixSettings& prefs)
         : owner (c), engine (e), doc (d), settings (prefs) { engine.deviceRateChanges.addChangeListener (this); }
     ~Impl() override { engine.deviceRateChanges.removeChangeListener (this); }
     void changed() { if (owner.onChanged) owner.onChanged(); }
+    void timerCallback() override { owner.backupIfChanged (juce::Time::getCurrentTime()); }
     void publish() { engine.setSession (session); changed(); }
     bool followDeviceRate()
     {
         if (takeStarted || session.rateEstablished) return false;
-        const auto rate = engine.deviceRate();
+        const auto rate = importing ? importing->getSampleRate() : engine.deviceRate();
         if (rate <= 0 || rate == session.sampleRate) return false;
         const auto convert = [ratio = rate / session.sampleRate] (Frames frames)
         {
@@ -104,19 +114,32 @@ struct StudioController::Impl : private juce::ChangeListener
     }
     void changeListenerCallback (juce::ChangeBroadcaster*) override
     {
-        if (followDeviceRate()) publish();
+        if (transportStarted && ! takeStarted && ! engine.isPlaying()) owner.stop();
+        else if (followDeviceRate()) publish();
+    }
+    std::vector<ChannelInfo> channels() const
+    {
+        std::vector<ChannelInfo> info;
+        for (const auto& c : doc.getSession().channels) info.push_back ({ c.id, c.name, c.stereo });
+        return info;
     }
     bool sync()
     {
         const bool rateChanged = followDeviceRate();
-        std::vector<ChannelInfo> info;
-        for (const auto& c : doc.getSession().channels) info.push_back ({ c.id, c.name, c.stereo });
-        return syncTracks (session, info) || rateChanged;
+        return syncTracks (session, channels()) || rateChanged;
     }
-    void reset (Session next, const juce::File& path)
+    void rememberFile (const juce::File& path)
     {
-        session = std::move (next);
         file = path;
+        if (file != juce::File()) settings.setStudioSessionDirectory (path.getParentDirectory().getFullPathName());
+        opened = session;
+        if (open) startTimer (backupIntervalMs);
+    }
+    void reset (Session next, const juce::File& path, bool recovered = false)
+    {
+        owner.cancelImport();
+        session = std::move (next);
+        restored = recovered;
         working = {};
         gesture.reset();
         history.clear();
@@ -125,6 +148,7 @@ struct StudioController::Impl : private juce::ChangeListener
         sync();
         if (! session.tracks.empty()) selection.tracks.push_back (session.tracks.front().channelId);
         saved = session;
+        rememberFile (path);
         publish();
     }
     template <typename F> bool edit (F&& operation)
@@ -149,6 +173,23 @@ struct StudioController::Impl : private juce::ChangeListener
         publish();
         return true;
     }
+    bool restoreHistory (bool undo)
+    {
+        if (engine.isRecording()) return false;
+        owner.endGesture();
+        auto& stack = undo ? history.undoStack : history.redoStack;
+        if (stack.empty()) return false;
+        if (importing && stack.back().rateEstablished && stack.back().sampleRate != importing->getSampleRate())
+            owner.cancelImport();
+        // A mic added since this edit needs its current height too when the snapshot is restored.
+        syncTracks (stack.back(), channels());
+        if (undo) history.undo (session);
+        else history.redo (session);
+        selection.start = selection.end = session.playhead;
+        followDeviceRate();
+        publish();
+        return true;
+    }
     void button (const juce::Uuid& id, bool Track::* member, bool on)
     {
         auto* track = session.findTrack (id);
@@ -166,16 +207,19 @@ struct StudioController::Impl : private juce::ChangeListener
     StudioEngine& engine;
     MixDocument& doc;
     LiveMixSettings& settings;
-    Session session, saved;
+    Session session, saved, opened;
+    std::map<juce::File, Session> lastBackups;
     Selection selection;
     Clipboard clipboard;
     History history;
     std::optional<Session> gesture;
     juce::File file, working;
-    bool open = false, transportStarted = false, takeStarted = false;
+    bool open = false, restored = false, transportStarted = false, takeStarted = false;
     Frames origin = 0;
     std::shared_ptr<int> lifetime = std::make_shared<int> (0);
     std::thread exporter;
+    std::thread importThread;
+    std::shared_ptr<StudioImport> importing;
     std::atomic<bool> cancelling { false };
     bool exporting = false;
 };
@@ -192,11 +236,13 @@ StudioController::StudioController (StudioEngine& e, MixDocument& d, LiveMixSett
 }
 StudioController::~StudioController()
 {
+    onImportProgress = {};
+    onChanged = {};
+    cancelImport();
     impl->lifetime.reset();
     impl->cancelling = true;
     if (impl->exporter.joinable()) impl->exporter.join();
     impl->engine.onTakeInterrupted = {};
-    onChanged = {};
     windowClosed();
 }
 const Session& StudioController::getSession() const noexcept { return impl->session; }
@@ -220,12 +266,47 @@ juce::File StudioController::getFile() const { return impl->file; }
 bool StudioController::hasFile() const noexcept { return impl->file != juce::File(); }
 juce::String StudioController::getDisplayName() const { return hasFile() ? impl->file.getFileNameWithoutExtension() : tr ("새 세션"); }
 bool StudioController::isDirty() const noexcept { return isRecording() || ! sameContents (impl->session, impl->saved); }
+bool StudioController::isFromBackup() const noexcept { return impl->restored; }
 void StudioController::newSession() { stop(); impl->reset ({}, {}); }
+juce::File StudioController::getSessionChooserDirectory() const
+{
+    const juce::File last (impl->settings.getStudioSessionDirectory());
+    if (last.isDirectory()) return last.getParentDirectory();
+    auto folder = impl->recordingDirectory();
+    while (! folder.isDirectory() && folder != folder.getParentDirectory()) folder = folder.getParentDirectory();
+    return folder;
+}
+juce::Result StudioController::useFolder (const juce::File& folder)
+{
+    if (! folder.isDirectory() || ! folder.hasWriteAccess())
+        return juce::Result::fail (trf ("녹음 폴더에 쓸 수 없습니다. {0}", folder.getFullPathName()));
+    if (! folder.hasReadAccess())
+        return juce::Result::fail (trf ("레코딩 세션을 읽을 수 없습니다. {0}", folder.getFullPathName()));
+    const auto files = folder.findChildFiles (juce::File::findFiles, false, "*.lmrec");
+    if (! files.isEmpty())
+    {
+        const auto newest = std::max_element (files.begin(), files.end(), [] (const auto& a, const auto& b) {
+            return a.getLastModificationTime() < b.getLastModificationTime();
+        });
+        return open (*newest);
+    }
+    const auto dest = folder.getNumberOfChildFiles (juce::File::findFilesAndDirectories) == 0 ? folder : datedFolder (folder);
+    const auto name = dest.isRoot() || dest.getFileName().isEmpty() ? recordingName : dest.getFileName();
+    const auto file = dest.getChildFile (audio::fileStem (name) + Session::fileExtension);
+    Session next;
+    if (const auto rate = impl->engine.deviceRate(); rate > 0) next.sampleRate = rate;
+    syncTracks (next, impl->channels());
+    auto result = SessionFile::save (next, file);
+    if (result.wasOk()) { stop(); impl->reset (std::move (next), file); }
+    else if (dest != folder) removeEmptyDirectory (dest);
+    return result;
+}
 juce::Result StudioController::open (const juce::File& file)
 {
     Session next;
-    auto result = SessionFile::load (file, next);
-    if (result.wasOk()) { stop(); impl->reset (std::move (next), file); }
+    juce::File original;
+    auto result = SessionFile::load (file, next, &original);
+    if (result.wasOk()) { stop(); impl->reset (std::move (next), original, original != file); }
     return result;
 }
 juce::Result StudioController::save()
@@ -282,7 +363,12 @@ juce::Result StudioController::saveAs (const juce::File& file)
     }
     impl->session = std::move (next);
     visitHistoryAndClipboard (remap);
-    impl->file = file;
+    if (file != impl->file)
+    {
+        if (changeFolder) cancelImport();
+        impl->rememberFile (file);
+    }
+    impl->restored = false;
     impl->saved = impl->session;
     if (move && changeFolder)
     {
@@ -297,8 +383,18 @@ juce::File StudioController::getWorkingFolder() const
 {
     if (hasFile()) return impl->file.getParentDirectory();
     if (impl->working != juce::File()) return impl->working;
-    return impl->recordingDirectory().getNonexistentChildFile (
-        workingPrefix + juce::Time::getCurrentTime().formatted ("%Y-%m-%d_%H-%M-%S"), {}, true);
+    return datedFolder (impl->recordingDirectory());
+}
+void StudioController::backupIfChanged (juce::Time now)
+{
+    if (! impl->open || ! hasFile()) return;
+    const auto it = impl->lastBackups.find (impl->file);
+    const auto& base = it == impl->lastBackups.end() ? impl->opened : it->second;
+    const auto& current = impl->session;
+    if (base.playhead == current.playhead && base.sampleRate == current.sampleRate && sameContents (base, current)) return;
+    const auto result = SessionFile::backup (current, impl->file, now);
+    if (result.wasOk()) impl->lastBackups[impl->file] = current;
+    else if (onMessage) onMessage (trf ("자동 백업을 쓰지 못했습니다. {0}", result.getErrorMessage()));
 }
 void StudioController::togglePlay()
 {
@@ -312,6 +408,12 @@ void StudioController::togglePlay()
 juce::String StudioController::record()
 {
     if (isRecording()) return {};
+    if (isImporting())
+    {
+        const auto reason = tr ("오디오를 불러오는 중입니다.");
+        if (onMessage) onMessage (reason);
+        return reason;
+    }
     if (impl->transportStarted && ! isPlaying()) stop();
     endGesture();
     syncChannels();
@@ -331,11 +433,12 @@ juce::String StudioController::record()
 }
 void StudioController::stop()
 {
+    const auto position = impl->engine.getPosition();
     const auto takes = impl->engine.stop();
     if (! impl->transportStarted && takes.empty()) return;
     endGesture();
     auto& s = impl->session;
-    s.playhead = impl->origin;
+    s.playhead = impl->takeStarted || getReturnToStart() ? impl->origin : position;
     if (! takes.empty())
     {
         impl->history.push (s);
@@ -350,6 +453,13 @@ void StudioController::stop()
 }
 bool StudioController::isPlaying() const noexcept { return impl->engine.isPlaying(); }
 bool StudioController::isRecording() const noexcept { return impl->engine.isRecording(); }
+bool StudioController::getReturnToStart() const { return impl->settings.getStudioReturnToStart(); }
+void StudioController::setReturnToStart (bool on)
+{
+    if (on == getReturnToStart()) return;
+    impl->settings.setStudioReturnToStart (on);
+    impl->changed();
+}
 
 bool StudioController::split() { return impl->edit ([&] (Session& s) { return Edit::split (s, impl->selection); }); }
 bool StudioController::cut() { return impl->edit ([&] (Session& s) { return Edit::cut (s, impl->selection, impl->clipboard); }); }
@@ -361,24 +471,8 @@ bool StudioController::copy()
 }
 bool StudioController::paste() { return impl->edit ([&] (Session& s) { return Edit::paste (s, impl->clipboard, impl->selection); }); }
 bool StudioController::remove() { return impl->edit ([&] (Session& s) { return Edit::remove (s, impl->selection); }); }
-bool StudioController::undo()
-{
-    if (isRecording()) return false;
-    endGesture();
-    if (! impl->history.undo (impl->session)) return false;
-    impl->selection.start = impl->selection.end = impl->session.playhead;
-    impl->sync(); impl->publish();
-    return true;
-}
-bool StudioController::redo()
-{
-    if (isRecording()) return false;
-    endGesture();
-    if (! impl->history.redo (impl->session)) return false;
-    impl->selection.start = impl->selection.end = impl->session.playhead;
-    impl->sync(); impl->publish();
-    return true;
-}
+bool StudioController::undo() { return impl->restoreHistory (true); }
+bool StudioController::redo() { return impl->restoreHistory (false); }
 bool StudioController::canUndo() const noexcept { return ! isRecording() && impl->history.canUndo(); }
 bool StudioController::canRedo() const noexcept { return ! isRecording() && impl->history.canRedo(); }
 bool StudioController::beginGesture()
@@ -414,6 +508,16 @@ bool StudioController::setFades (const juce::Uuid& id, Frames in, Frames out)
 void StudioController::setRecArm (const juce::Uuid& id, bool on) { impl->button (id, &Track::recArm, on); }
 void StudioController::setSolo (const juce::Uuid& id, bool on) { impl->button (id, &Track::solo, on); }
 void StudioController::setMute (const juce::Uuid& id, bool on) { impl->button (id, &Track::mute, on); }
+void StudioController::setTrackHeight (const juce::Uuid& id, int px)
+{
+    auto* track = impl->session.findTrack (id);
+    const int height = std::clamp (px, Track::minHeight, Track::maxHeight);
+    if (! track || track->height == height) return;
+    track->height = height;
+    if (impl->gesture)
+        if (auto* before = impl->gesture->findTrack (id)) before->height = height;
+    impl->changed();
+}
 void StudioController::toggleChannelOn (const juce::Uuid& id)
 {
     if (auto* c = impl->doc.getSession().findChannel (id))
@@ -446,11 +550,14 @@ void StudioController::setCollabSource (StudioEngine::CollabSource source)
 void StudioController::windowOpened()
 {
     impl->open = true;
+    impl->startTimer (backupIntervalMs);
     syncChannels();
     impl->engine.setCollabSource (getCollabSource());
 }
 void StudioController::windowClosed()
 {
+    impl->stopTimer();
+    cancelImport();
     stop();
     impl->open = false;
     impl->engine.setCollabSource (std::nullopt);
@@ -458,6 +565,72 @@ void StudioController::windowClosed()
 void StudioController::syncChannels()
 {
     if (impl->sync()) impl->publish();
+}
+juce::File StudioController::getImportFolder() const
+{
+    const juce::File last (impl->settings.getStudioImportDirectory());
+    return last.isDirectory() ? last : getWorkingFolder();
+}
+bool StudioController::isImporting() const noexcept { return impl->importing != nullptr; }
+void StudioController::cancelImport()
+{
+    if (! isImporting()) return;
+    impl->importing->cancelled = true;
+    impl->importThread.join();
+    impl->importing.reset();   // deletes every WAV the batch still owns
+    if (onImportProgress) onImportProgress (-1, {});
+    if (impl->followDeviceRate()) impl->publish();
+    else impl->changed();
+}
+void StudioController::importAudio (juce::Array<juce::File> files)
+{
+    if (isRecording() || isImporting() || ! hasFile() || files.isEmpty()) return;
+    std::sort (files.begin(), files.end(), [] (const auto& a, const auto& b) {
+        return a.getFileName().compareNatural (b.getFileName()) < 0;
+    });
+    impl->settings.setStudioImportDirectory (files[0].getParentDirectory().getFullPathName());
+    if (impl->followDeviceRate()) impl->publish();
+    const auto& tracks = impl->session.tracks;
+    auto first = tracks.begin();
+    if (! impl->selection.tracks.empty())
+    {
+        const auto selected = std::find_if (first, tracks.end(), [&] (const auto& t) {
+            return t.channelId == impl->selection.tracks.front();
+        });
+        if (selected != tracks.end()) first = selected;
+    }
+    std::vector<juce::Uuid> rows;
+    for (auto it = first; it != tracks.end() && rows.size() < static_cast<size_t> (files.size()); ++it)
+        rows.push_back (it->channelId);
+
+    auto job = std::make_shared<StudioImport> (impl->session.sampleRate, impl->selection.start);
+    impl->importing = job;
+    impl->importThread = std::thread ([this, job, weak = std::weak_ptr<StudioImport> (job),
+        files = std::move (files), rows = std::move (rows), folder = getWorkingFolder().getChildFile ("Audio Files")]
+    {
+        job->convert (files, rows, folder, [this, weak] (int percent)
+        {
+            juce::MessageManager::callAsync ([this, weak, percent] {
+                if (! weak.expired() && onImportProgress) onImportProgress (percent, {});
+            });
+        }, [this, weak] (const juce::String& message)
+        {
+            juce::MessageManager::callAsync ([this, weak, message] {
+                if (! weak.expired() && onMessage) onMessage (message);
+            });
+        });
+        juce::MessageManager::callAsync ([this, weak]
+        {
+            auto completed = weak.lock();
+            if (! completed) return;
+            impl->importThread.join();
+            impl->importing.reset();
+            endGesture();
+            const bool placed = impl->edit ([&] (Session& session) { return completed->placeIn (session); });
+            if (! placed && impl->followDeviceRate()) impl->publish();
+            if (onImportProgress) onImportProgress (-1, completed->warnings.joinIntoString ("\n"));
+        });
+    });
 }
 juce::File StudioController::getExportFolder() const
 {

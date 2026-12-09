@@ -185,8 +185,7 @@ public:
             expectEquals (MainComponent::firstMasterPluginGroupHotkeyId, 28);
             expectEquals (TrackHotkeys::idFor (Kind::aux, 1), 33);
             expectEquals (TrackHotkeys::idFor (Kind::aux, MixSession::maxAux), 36);
-            expectEquals (MainComponent::studioRecordHotkeyId, 37);   // 레코딩 녹음 시작 (12/9), after every earlier number
-            expectEquals (MainComponent::lastHotkeyId, 37);
+            expectEquals (MainComponent::lastHotkeyId, 36);
 
             Kind kind = Kind::mic;
             int number = 0;
@@ -474,6 +473,18 @@ public:
                     expect (labelWithText (*content, ko ("마이크 2 ON/OFF")) == nullptr);
                     auto* key = dynamic_cast<juce::Button*> (content->findChildWithID ("hotkey-mic-1"));
                     expect (key != nullptr && key->getButtonText() == "F10");
+                    auto* studioKey = dynamic_cast<HotkeyButton*> (content->findChildWithID ("hotkey-studio-record"));
+                    expect (studioKey && studioKey->getButtonText() == "R" && studioKey->validate (juce::KeyPress ('R')).isEmpty());
+                    if (studioKey != nullptr)
+                    {
+                        // the recording window's own keys stay its own; a key no one uses is fine
+                        constexpr int ctrlAlt = juce::ModifierKeys::ctrlModifier | juce::ModifierKeys::altModifier;
+                        for (const auto& taken : { juce::KeyPress (juce::KeyPress::spaceKey), juce::KeyPress ('G'), juce::KeyPress ('H'),
+                                                   juce::KeyPress ('S', juce::ModifierKeys::ctrlModifier, 0), juce::KeyPress (']', ctrlAlt, 0),
+                                                   juce::KeyPress (juce::KeyPress::deleteKey) })
+                            expect (studioKey->validate (taken) == tr ("다른 핫키가 쓰는 키입니다."));
+                        expect (studioKey->validate (juce::KeyPress (juce::KeyPress::F9Key)).isEmpty());
+                    }
 
                     rig.doc.addChannel();
                     SettingsDialog::tracksChanged();
@@ -491,6 +502,9 @@ public:
                     expect (y (ko ("마이크 전체 뮤트")) >= 0 && y (ko ("FX 전체 뮤트")) >= 0);
                     expect (y (ko ("마이크 전체 뮤트")) < y (ko ("마이크 뮤트그룹")));
                     expect (y (ko ("레코딩 녹음 시작")) >= 0 && y (ko ("레코딩 녹음 시작")) < y (ko ("마이크 전체 뮤트")));   // the first row
+                    // ... in a 레코딩 block of its own above the global hotkeys: it is the recording window's key
+                    expect (y (ko ("레코딩")) >= 0 && y (ko ("레코딩")) < y (ko ("레코딩 녹음 시작")));
+                    expect (y (ko ("레코딩 녹음 시작")) < y (ko ("전역 핫키")) && y (ko ("전역 핫키")) < y (ko ("마이크 전체 뮤트")));
                     expect (y (ko ("마이크 2 ON/OFF")) < y (ko ("FX 전체 뮤트")));
                     expect (y (ko ("FX 전체 뮤트")) < y (ko ("FX 뮤트그룹")));
                     expect (y (ko ("마이크 뮤트그룹")) < y (ko ("메인 마이크 ON/OFF")));

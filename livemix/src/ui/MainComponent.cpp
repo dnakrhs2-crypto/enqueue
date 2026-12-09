@@ -1516,6 +1516,7 @@ void MainComponent::askSaveRecordingBeforeUpdate (std::function<void (bool)> rep
 
 void MainComponent::secureBeforeQuit (std::function<void()> action)
 {
+    if (studioWindow != nullptr) studioWindow->getController().cancelImport();
     juce::Component::SafePointer<MainComponent> safeThis (this);
     withSessionSecured ([safeThis, action]
     {
@@ -1539,6 +1540,7 @@ void MainComponent::saveRecordingIfDirty()
     if (studioWindow == nullptr)
         return;
     auto& studio = studioWindow->getController();
+    studio.cancelImport();
     studio.stop();
     if (studio.isDirty() && studio.hasFile())
         studio.save();   // shutting down: a failure has nowhere left to show
@@ -1553,14 +1555,11 @@ studio::StudioWindow& MainComponent::getStudioWindow()
 
 void MainComponent::showStudioWindow()
 {
-    getStudioWindow().open (this);
-}
-
-void MainComponent::startStudioRecording()
-{
     auto& window = getStudioWindow();
-    window.open (this);                 // in front with the keyboard: Space stops the take
-    window.getController().record();   // a refusal shows in the window's top bar
+    // gom 12/9: the save folder first, every time - also with the window open (another session); a take being
+    // recorded is only brought to the front
+    if (window.isVisible() && window.getController().isRecording()) window.open (this);
+    else window.chooseSessionFolder (this);
 }
 
 void MainComponent::withSessionSecured (std::function<void()> action)
@@ -2045,7 +2044,6 @@ void MainComponent::registerHotkeys()
     setHotkey (fixedKeyFailures, 3, settings.getWindowHotkey(), tr ("창 숨기기/불러오기"));
     setHotkey (fixedKeyFailures, allMicsHotkeyId, settings.getMicAllMuteHotkey(), tr ("마이크 전체 뮤트"));
     setHotkey (fixedKeyFailures, allFxHotkeyId, settings.getFxAllMuteHotkey(), tr ("FX 전체 뮤트"));
-    setHotkey (fixedKeyFailures, studioRecordHotkeyId, settings.getStudioRecordHotkey(), tr ("레코딩 녹음 시작"));
 
     for (int group = 1; group <= MixSession::maxPluginGroups; ++group)
     {
@@ -2288,7 +2286,6 @@ void MainComponent::hotkeyPressed (int id)
         case 3: if (onToggleWindow) onToggleWindow(); break;
         case allMicsHotkeyId: toggleMuteAll (MuteGroups::Group::mic); break;
         case allFxHotkeyId: toggleMuteAll (MuteGroups::Group::fx); break;
-        case studioRecordHotkeyId: startStudioRecording(); break;
 
         default:
             // 4 .. 3 + maxPluginGroups: plugin group 1 .. 5 on every mic channel at once

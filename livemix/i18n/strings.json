@@ -1,5 +1,65 @@
 [
   {
+    "ko": "멈추면 처음 시점으로",
+    "en": "Return to start on stop",
+    "ja": "停止したら開始位置に戻る",
+    "where": "livemix/src/ui/studio/StudioToolbar.cpp"
+  },
+  {
+    "ko": "파형 작게",
+    "en": "Smaller waveforms",
+    "ja": "波形を小さく",
+    "where": "livemix/src/ui/studio/StudioTimeline.cpp"
+  },
+  {
+    "ko": "파형 크게",
+    "en": "Larger waveforms",
+    "ja": "波形を大きく",
+    "where": "livemix/src/ui/studio/StudioTimeline.cpp"
+  },
+  {
+    "ko": "레코딩 저장 경로",
+    "en": "Recording folder",
+    "ja": "レコーディングの保存先",
+    "where": "livemix/src/ui/studio/StudioWindow.cpp"
+  },
+  {
+    "ko": "자동 백업을 쓰지 못했습니다. {0}",
+    "en": "Could not write the automatic backup. {0}",
+    "ja": "自動バックアップを書き込めませんでした。{0}",
+    "where": "livemix/src/studio/StudioController.cpp"
+  },
+  {
+    "ko": "오디오 불러오기",
+    "en": "Import audio",
+    "ja": "オーディオを読み込む",
+    "where": "livemix/src/ui/studio/StudioWindow.cpp"
+  },
+  {
+    "ko": "오디오를 불러오는 중입니다.",
+    "en": "Audio import is in progress.",
+    "ja": "オーディオを読み込み中です。",
+    "where": "livemix/src/studio/StudioController.cpp"
+  },
+  {
+    "ko": "트랙이 모자라 {0}개 파일은 불러오지 않았습니다.",
+    "en": "Too few tracks. Skipped {0} file(s).",
+    "ja": "トラックが足りないため、{0} 個のファイルを読み込みませんでした。",
+    "where": "livemix/src/studio/StudioImport.cpp"
+  },
+  {
+    "ko": "오디오 불러오는 중 {0}%",
+    "en": "Importing audio {0}%",
+    "ja": "オーディオを読み込み中 {0}%",
+    "where": "livemix/src/ui/studio/StudioWindow.cpp"
+  },
+  {
+    "ko": "오디오를 불러올 수 없습니다. {0}",
+    "en": "Could not import audio. {0}",
+    "ja": "オーディオを読み込めません。{0}",
+    "where": "livemix/src/studio/StudioImport.cpp"
+  },
+  {
     "ko": "테이크 쓰기 스레드를 시작할 수 없습니다.",
     "en": "Could not start the take writer thread.",
     "ja": "テイクの書き込みスレッドを開始できません。",

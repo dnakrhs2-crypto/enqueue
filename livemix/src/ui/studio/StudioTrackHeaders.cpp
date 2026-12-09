@@ -14,11 +14,15 @@ const juce::Rectangle<int> nameBox { 22, 3, 145, 20 };
 constexpr int buttonX[] = { 27, 59, 91, 123 };   // ● I S M
 constexpr int buttonY = 27, buttonWidth = 23, buttonHeight = 21;
 constexpr int meterInset = 4, meterWidth = 13;
-constexpr int meterColumnHeight = look::laneHeight - 2 - 2 * meterInset - 4;   // inside its 1 px edge and 1 px padding
 
 // DVW's meter: -60..0 dB, falling 20 dB a second; a peak at full scale marks the column for 3 s
 constexpr float meterFloorDb = -60.0f, fallDbPerSecond = 20.0f, fullScale = 0.999f;
 constexpr juce::uint32 clipHoldMs = 3000;
+
+int meterPixels (float db, int columnHeight)
+{
+    return juce::roundToInt (juce::jlimit (0.0f, 1.0f, (db - meterFloorDb) / -meterFloorDb) * (float) columnHeight);
+}
 
 juce::Rectangle<int> buttonBox (int index, int top)
 {
@@ -62,21 +66,14 @@ void drawButton (juce::Graphics& g, juce::Rectangle<int> r, const look::ButtonLi
 //==============================================================================
 StudioTrackHeaders::StudioTrackHeaders (StudioController& c, StudioTimeline& t) : controller (c), timeline (t)
 {
+    timeline.onHeightHandleChanged = [this] { repaint(); };
     setOpaque (true);
     setComponentID ("studio-headers");
 }
 
-int StudioTrackHeaders::laneTop (int row) const noexcept
+StudioTrackHeaders::~StudioTrackHeaders()
 {
-    return look::rulerHeight + row * look::laneHeight - timeline.getScrollY();
-}
-
-int StudioTrackHeaders::rowAt (int y) const noexcept
-{
-    if (y < look::rulerHeight)
-        return -1;
-    const int row = (y - look::rulerHeight + timeline.getScrollY()) / look::laneHeight;
-    return row < (int) controller.getSession().tracks.size() ? row : -1;
+    timeline.onHeightHandleChanged = {};
 }
 
 StudioTrackHeaders::Part StudioTrackHeaders::partAt (juce::Point<int> p, int top) noexcept
@@ -100,8 +97,8 @@ juce::String StudioTrackHeaders::shownName (const juce::String& name)
 juce::String StudioTrackHeaders::getTooltip()
 {
     const auto p = getMouseXYRelative();
-    const int row = rowAt (p.y);
-    if (row < 0 || partAt (p, laneTop (row)) != Part::name)
+    const int row = timeline.rowAt (p.y);
+    if (row < 0 || partAt (p, timeline.laneTop (row)) != Part::name)
         return {};
     const auto& name = controller.getSession().tracks[(size_t) row].name;
     return shownName (name) != name.trim() ? name : juce::String();
@@ -130,6 +127,7 @@ void StudioTrackHeaders::tick()
     for (int row = 0; row < (int) tracks.size(); ++row)
     {
         const auto& track = tracks[(size_t) row];
+        const int meterColumnHeight = track.height - 2 - 2 * meterInset - 4;
         Meter m;
         if (const auto* old = meterFor (track.channelId))
             m = *old;
@@ -143,8 +141,7 @@ void StudioTrackHeaders::tick()
             if (peak >= fullScale)
                 m.clipUntil[side] = ms + clipHoldMs;
 
-            const int height = juce::roundToInt (juce::jlimit (0.0f, 1.0f, (m.db[side] - meterFloorDb) / -meterFloorDb)
-                                                 * (float) meterColumnHeight);
+            const int height = meterPixels (m.db[side], meterColumnHeight);
             const bool clip = ms < m.clipUntil[side];
             changed = changed || height != m.shown[side] || clip != m.clipShown[side];
             m.shown[side] = height;
@@ -156,7 +153,7 @@ void StudioTrackHeaders::tick()
         m.on = on;
 
         if (changed)
-            repaint (0, laneTop (row), getWidth(), look::laneHeight);
+            repaint (0, timeline.laneTop (row), getWidth(), track.height);
         next.push_back (m);
     }
 
@@ -182,10 +179,10 @@ void StudioTrackHeaders::paint (juce::Graphics& g)
 
         for (int row = 0; row < (int) tracks.size(); ++row)
         {
-            const int top = laneTop (row);
-            if (top + laneHeight <= area.getY() || top >= area.getBottom())
-                continue;
             const auto& track = tracks[(size_t) row];
+            const int top = timeline.laneTop (row);
+            if (top + track.height <= area.getY() || top >= area.getBottom())
+                continue;
             paintTrack (g, track, row, top, std::find (chosen.begin(), chosen.end(), track.channelId) != chosen.end());
         }
     }
@@ -200,9 +197,9 @@ void StudioTrackHeaders::paint (juce::Graphics& g)
 void StudioTrackHeaders::paintTrack (juce::Graphics& g, const Track& track, int row, int top, bool chosen)
 {
     using namespace look;
-    const int width = getWidth() - 1, face = laneHeight - 2;
+    const int width = getWidth() - 1, face = track.height - 2;
 
-    g.setColour (columnEdge);
+    g.setColour (row == timeline.getHeightHandle() ? rangeEdge : columnEdge);   // lit as in the lanes
     g.fillRect (0, top + face, width, 2);
     g.setColour (trackColour (row));
     g.fillRect (0, top, stripWidth, face);
@@ -242,10 +239,10 @@ void StudioTrackHeaders::paintTrack (juce::Graphics& g, const Track& track, int 
         g.fillRect (column);
         if (levels == nullptr)
             continue;
-        if (levels->shown[k] > 0)
+        if (const int pixels = meterPixels (levels->db[k], column.getHeight()); pixels > 0)
         {
             g.setColour (meterFill);
-            g.fillRect (column.withTrimmedTop (column.getHeight() - levels->shown[k]));
+            g.fillRect (column.withTrimmedTop (column.getHeight() - pixels));
         }
         if (levels->clipShown[k])
         {
@@ -296,15 +293,54 @@ void StudioTrackHeaders::selectTrack (int row, const juce::ModifierKeys& mods)
     controller.setSelection (selection);
 }
 
+void StudioTrackHeaders::mouseMove (const juce::MouseEvent& e)
+{
+    const int edge = timeline.heightRowAt (e.y);
+    setMouseCursor (edge >= 0 ? heightCursor : juce::MouseCursor::NormalCursor);
+    timeline.setHeightHandle (edge);
+}
+
+void StudioTrackHeaders::mouseExit (const juce::MouseEvent&)
+{
+    if (! heightDragging)
+        timeline.setHeightHandle (-1);
+}
+
+void StudioTrackHeaders::mouseDrag (const juce::MouseEvent& e)
+{
+    if (heightDragging)
+        controller.setTrackHeight (heightTrack, heightFrom + juce::roundToInt (e.position.y - heightFromY));
+}
+
+void StudioTrackHeaders::mouseUp (const juce::MouseEvent& e)
+{
+    heightDragging = false;
+    mouseMove (e);
+}
+
 void StudioTrackHeaders::mouseDown (const juce::MouseEvent& e)
 {
-    const int row = rowAt (e.y);
-    if (row < 0 || e.mods.isPopupMenu())
+    heightDragging = false;
+    if (e.mods.isPopupMenu())
+        return;
+    if (const int edge = timeline.heightRowAt (e.y); edge >= 0)
+    {
+        const auto& track = controller.getSession().tracks[(size_t) edge];
+        heightDragging = true;
+        heightTrack = track.channelId;
+        heightFrom = track.height;
+        heightFromY = e.position.y;
+        timeline.setHeightHandle (edge);
+        return;
+    }
+
+    const int row = timeline.rowAt (e.y);
+    if (row < 0)
         return;
 
     const auto& track = controller.getSession().tracks[(size_t) row];
     const auto id = track.channelId;
-    switch (partAt (e.getPosition(), laneTop (row)))
+    switch (partAt (e.getPosition(), timeline.laneTop (row)))
     {
         case Part::name:
             selectTrack (row, e.mods);

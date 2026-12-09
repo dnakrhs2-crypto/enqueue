@@ -10,11 +10,13 @@ namespace gocue::livemix::studio
 /** The track headers beside the lanes (190 px, scrolled with them; the 18 px corner above them sits beside the ruler):
     each track's colour, its name (a click selects the track for the edits, Ctrl+click adds or removes it, Shift+click
     takes the tracks between; a name too long for its box keeps its start and last word, the tooltip has it whole),
-    ● record arm, I the mic's own ON/OFF, S solo, M mute, and the mic's raw input meter. */
+    ● record arm, I the mic's own ON/OFF, S solo, M mute, and the mic's raw input meter. A track's bottom edge drags
+    its height, as in the lanes. */
 class StudioTrackHeaders : public juce::Component, public juce::TooltipClient
 {
 public:
     StudioTrackHeaders (StudioController&, StudioTimeline&);
+    ~StudioTrackHeaders() override;
 
     /** The window's timer (30 Hz): the meters, and an I switched in the main window meanwhile. */
     void tick();
@@ -23,7 +25,11 @@ public:
     juce::String getTooltip() override;
 
     void paint (juce::Graphics&) override;
+    void mouseMove (const juce::MouseEvent&) override;
+    void mouseExit (const juce::MouseEvent&) override;
     void mouseDown (const juce::MouseEvent&) override;
+    void mouseDrag (const juce::MouseEvent&) override;
+    void mouseUp (const juce::MouseEvent&) override;
     void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
     void mouseMagnify (const juce::MouseEvent&, float scaleFactor) override;
 
@@ -39,8 +45,6 @@ private:
         bool on = false;                        // I as painted
     };
 
-    int laneTop (int row) const noexcept;
-    int rowAt (int y) const noexcept;
     static Part partAt (juce::Point<int>, int top) noexcept;
     static juce::String shownName (const juce::String& name);
     const Meter* meterFor (const juce::Uuid&) const noexcept;
@@ -51,6 +55,11 @@ private:
     StudioTimeline& timeline;
     std::vector<Meter> meters;
     double lastTick = 0.0;
+    juce::MouseCursor heightCursor { look::heightCursor() };
+    bool heightDragging = false;   // the track, its height and the mouse's y when the drag began
+    juce::Uuid heightTrack;
+    int heightFrom = 0;
+    float heightFromY = 0.0f;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (StudioTrackHeaders)
 };

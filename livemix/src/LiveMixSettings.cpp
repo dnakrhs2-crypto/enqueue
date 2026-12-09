@@ -260,6 +260,12 @@ bool LiveMixSettings::getStudioCollabRaw() const { return settings->getBoolValue
 void LiveMixSettings::setStudioCollabRaw (bool raw) { settings->setValue ("studioCollabRaw", raw); }
 juce::String LiveMixSettings::getStudioExportDirectory() const { return settings->getValue ("studioExportDirectory"); }
 void LiveMixSettings::setStudioExportDirectory (const juce::String& path) { settings->setValue ("studioExportDirectory", path); }
+juce::String LiveMixSettings::getStudioSessionDirectory() const { return settings->getValue ("studioSessionDirectory"); }
+void LiveMixSettings::setStudioSessionDirectory (const juce::String& path) { settings->setValue ("studioSessionDirectory", path); }
+juce::String LiveMixSettings::getStudioImportDirectory() const { return settings->getValue ("studioImportDirectory"); }
+void LiveMixSettings::setStudioImportDirectory (const juce::String& path) { settings->setValue ("studioImportDirectory", path); }
+bool LiveMixSettings::getStudioReturnToStart() const { return settings->getBoolValue ("studioReturnToStart", true); }
+void LiveMixSettings::setStudioReturnToStart (bool on) { settings->setValue ("studioReturnToStart", on); }
 
 recording::Options LiveMixSettings::getRecordingOptions() const
 {
@@ -290,7 +296,7 @@ juce::String LiveMixSettings::getMicAllMuteHotkey() const { return settings->get
 void LiveMixSettings::setMicAllMuteHotkey (const juce::String& description) { settings->setValue (Keys::micAllMuteHotkey, description.trim()); }
 juce::String LiveMixSettings::getFxAllMuteHotkey() const { return settings->getValue (Keys::fxAllMuteHotkey); }
 void LiveMixSettings::setFxAllMuteHotkey (const juce::String& description) { settings->setValue (Keys::fxAllMuteHotkey, description.trim()); }
-juce::String LiveMixSettings::getStudioRecordHotkey() const { return settings->getValue (Keys::studioRecordHotkey); }
+juce::String LiveMixSettings::getStudioRecordHotkey() const { return settings->getValue (Keys::studioRecordHotkey, "R"); }
 void LiveMixSettings::setStudioRecordHotkey (const juce::String& description) { settings->setValue (Keys::studioRecordHotkey, description.trim()); }
 
 juce::String LiveMixSettings::getPluginGroupHotkey (int group) const

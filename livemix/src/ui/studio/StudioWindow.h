@@ -28,8 +28,9 @@ public:
     ~StudioWindow() override;
 
     /** Shows the window in front, with the keyboard (Space stops a take at once); the first time 1200 x 800, centred
-        on 'over' (LiveMix's window). The menu bar's [레코딩] and the 레코딩 녹음 시작 hotkey both open it so. */
+        on 'over' (LiveMix's window). Also used directly to secure unsaved changes on shutdown. */
     void open (juce::Component* over = nullptr);
+    void chooseSessionFolder (juce::Component* over);
 
     /** The close button: a take running stops, then a session with unsaved changes is secured as for 새 세션 (a
         file: saved; never saved: 저장 / 저장 안 함 / 취소). 취소 keeps the window open. 저장 안 함 drops the changes

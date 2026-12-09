@@ -5,6 +5,7 @@
 #include "DeviceFormatText.h"
 #include "GlobalHotkeys.h"
 #include "Widgets.h"
+#include "studio/StudioKeys.h"
 
 #include <algorithm>
 #include <cmath>
@@ -206,6 +207,8 @@ namespace
                 if (onMonitorButtonChanged) onMonitorButtonChanged();
             });
 
+            styleCaption (recordingCaption, tr ("레코딩"));   // the recording window's own key, above the global ones
+            addAndMakeVisible (recordingCaption);
             styleCaption (hotkeyCaption, tr ("전역 핫키"));
             addAndMakeVisible (hotkeyCaption);
             styleCaption (hotkeyNote, tr ("LiveMix가 최소화·트레이 상태여도 듣는 전역 핫키입니다. 그동안 다른 프로그램은 그 키를 받지 못하니 F 키(F9 등)나 Ctrl+Alt 조합을 권합니다. '전체 뮤트'는 위쪽 막대의 '마이크 뮤트'·'FX 뮤트' 버튼과 같이 모든 마이크·FX를 뮤트합니다. 뮤트그룹의 대상은 각 마이크 카드와 FX의 '뮤트그룹' 칩으로 고릅니다. ON/OFF 핫키는 그 번호의 마이크·FX 하나만 켜고 끕니다 (다른 세션에서도 같은 번호). '창 숨기기/불러오기'는 창을 트레이로 숨기거나 다시 불러옵니다. 플러그인 그룹 핫키는 그 번호의 그룹을 마이크 전체에서 한꺼번에 껐다 켭니다 (그룹은 채널의 '체인 열기' 옆에서 만듭니다)."));
@@ -261,7 +264,8 @@ namespace
             micAllHotkey.setComponentID ("hotkey-mic-all");
             fxAllHotkey.setComponentID ("hotkey-fx-all");
 
-            // 레코딩 (2026-12-09): the recording window's take started from anywhere - the list's first row
+            // 레코딩 녹음 시작: the recording window's own key (R by default), a block of its own above the global hotkeys;
+            // it stays in 'order' so that no global hotkey takes it
             addFixedRow (studioRecordHotkeyLabel, tr ("레코딩 녹음 시작"), studioRecordHotkey, studioRecordHotkeyClear,
                          [&prefs] { return prefs.getStudioRecordHotkey(); }, [&prefs] (const juce::String& d) { prefs.setStudioRecordHotkey (d); });
             studioRecordRow = fixedRows.back().get();
@@ -680,8 +684,8 @@ namespace
                 reasonHeight += row->reason->heightForWidth (560 - 40);
             // every hotkey row is 36 (30 + 6): the fixed ones (the mute switches, the window, the plugin groups) and
             // the session's mics / FX - counted, so a new row cannot squeeze the last note (온라인 백업) again
-            setSize (560, 740 + 28 + 28 - 160 + (int) (fixedRows.size() + trackRows.size()) * 36 + deviceHeight + reasonHeight
-                              + hotkeyNoteHeight() - 90 + languageHeight);
+            setSize (560, 740 + 28 + 28 - 160 + 30 + (int) (fixedRows.size() + trackRows.size()) * 36 + deviceHeight + reasonHeight
+                              + hotkeyNoteHeight() - 90 + languageHeight);   // 30: the 레코딩 caption and the gap after its row
         }
 
         /** The session's mics / FX changed: their ON/OFF rows follow (nothing moves when the list is the same). */
@@ -769,9 +773,6 @@ namespace
             sendTransport.setBounds (area.removeFromTop (28));
             monitorOffButton.setBounds (area.removeFromTop (28));
             area.removeFromTop (16);
-            hotkeyCaption.setBounds (area.removeFromTop (20));
-            hotkeyNote.setBounds (area.removeFromTop (hotkeyNoteHeight()));
-            area.removeFromTop (4);
 
             int labelWidth = 0;
 
@@ -780,7 +781,7 @@ namespace
 
             labelWidth = juce::jmin (labelWidth, 240);   // a long mic / FX name gives way before the key does
 
-            for (const auto* hotkey : order)
+            const auto placeRow = [&area, labelWidth, this] (const Row* hotkey)
             {
                 auto r = area.removeFromTop (30);
                 const auto shown = fitRowText (*hotkey->label, hotkey->text, labelWidth);
@@ -792,7 +793,18 @@ namespace
                 hotkey->button->setBounds (r);
                 hotkey->reason->setBounds (area.removeFromTop (hotkey->reason->heightForWidth (area.getWidth())));
                 area.removeFromTop (6);
-            }
+            };
+
+            recordingCaption.setBounds (area.removeFromTop (20));
+            placeRow (studioRecordRow);
+            area.removeFromTop (10);
+            hotkeyCaption.setBounds (area.removeFromTop (20));
+            hotkeyNote.setBounds (area.removeFromTop (hotkeyNoteHeight()));
+            area.removeFromTop (4);
+
+            for (const auto* hotkey : order)
+                if (hotkey != studioRecordRow)
+                    placeRow (hotkey);
 
             area.removeFromTop (10);
             controlCaption.setBounds (area.removeFromTop (20));
@@ -923,7 +935,12 @@ namespace
             };
             button.validate = [this, &button] (const juce::KeyPress& key)
             {
-                if (const auto why = GlobalHotkeys::reasonToRefuse (key); why.isNotEmpty())
+                if (&button == &studioRecordHotkey)
+                {
+                    if (studio::windowUsesKey (key))   // Space, the edits, G / H...: the window's own keys
+                        return tr ("다른 핫키가 쓰는 키입니다.");
+                }
+                else if (const auto why = GlobalHotkeys::reasonToRefuse (key); why.isNotEmpty())
                     return why;
 
                 for (const auto* other : order)
@@ -1032,7 +1049,7 @@ namespace
 
         int hotkeyNoteHeight() const { return juce::jmax (90, textHeight (hotkeyNote)); }
         juce::Label deviceCaption, bufferCaption, deviceNote, backupCaption, backupNote, hotkeyCaption, hotkeyNote, micHotkeyLabel, fxHotkeyLabel, windowHotkeyLabel;
-        juce::Label micAllHotkeyLabel, fxAllHotkeyLabel, studioRecordHotkeyLabel;
+        juce::Label micAllHotkeyLabel, fxAllHotkeyLabel, studioRecordHotkeyLabel, recordingCaption;
         juce::Label languageCaption, typeCaption, outputCaption, rateCaption, sharedBufferNote;
         juce::Label bitDepthCaption, bitDepthDetail, bitDepthHint, bitDepthWarning;
         juce::Label groupHotkeyLabel[MixSession::maxPluginGroups];
