@@ -84,13 +84,15 @@ private:
 // preroll times remain negative; the owner retains/selects preroll before pushing
 // nonnegative CfrInput into VideoCfrScheduler. now() never applies Lcam.
 // While the live ASIO model is unreadable (its writer preempted mid-publication),
-// published invalid or late, the last valid model of the SAME epoch carries on
+// published invalid or late, the newest valid model of the SAME epoch carries on
 // for heldMasterSeconds past its last observation; a published epoch or rate
-// change still ends the lane at once.
+// change still ends the lane at once. A same-epoch refit that ends or replaces
+// the hold can map tens of ms away from the held model: that step is carried and
+// run out at stepSlew of elapsed time, so camera times and the deadline never go back.
 class CameraSampleTimeMapper final : public CameraTimeMapper
 {
 public:
-    static constexpr double heldMasterSeconds = 10;
+    static constexpr double heldMasterSeconds = 10, stepSlew = 0.01;
     CameraSampleTimeMapper(CameraClockMapper&, std::int64_t originSample, std::uint32_t sampleRate,
                           std::uint64_t masterEpoch, CameraClockSnapshot preparedCamera);
     std::int64_t map(const FrameStamp&) override;
@@ -99,7 +101,10 @@ public:
     MasterHoldCounters masterHolds() const noexcept override;
 private:
     std::optional<ClockSnapshot> liveMaster() const;
+    static ClockSnapshot bridgeReach(ClockSnapshot) noexcept;
     std::optional<ClockSnapshot> heldMaster() const noexcept;
+    std::optional<std::int64_t> masterSample(const std::optional<ClockSnapshot>& live, std::int64_t qpc) const;
+    double stepAt(std::int64_t qpc) const noexcept;
     void noteHold(const std::optional<ClockSnapshot>& live, std::int64_t qpc) const noexcept;
     CameraClockMapper& camera;
     std::int64_t origin;
@@ -108,9 +113,15 @@ private:
     std::uint64_t generation;
     bool reanchorPending = true, mapped = false;
     std::int64_t lastTime = 0, timeOffset = 0;
-    mutable std::optional<ClockSnapshot> held; // CFR worker only
+    // CFR worker only: the newest valid live model, the model the last mapping
+    // used (and whether as a bridge), and the carried step (samples at stepQpc,
+    // run-out per tick).
+    mutable std::optional<ClockSnapshot> held, used;
+    mutable bool usedBridge = false;
+    mutable double step = 0, stepPerTick = 0;
+    mutable std::int64_t stepQpc = 0;
     mutable std::atomic<std::uint64_t> holdsUnreadable{0}, holdsInvalid{0}, holdsStale{0};
-    mutable std::atomic<std::int64_t> maxHoldLagMicroseconds{0};
+    mutable std::atomic<std::int64_t> maxHoldLagMicroseconds{0}, maxStepMicroseconds{0};
 };
 // Dubbing uses one prepared ASIO/QPC model to anchor the first camera frame to
 // reserved O0, then absolute MF PTS deltas. Fit epoch churn when output starts

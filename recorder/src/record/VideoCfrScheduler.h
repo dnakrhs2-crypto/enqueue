@@ -9,7 +9,7 @@ namespace gocue::recorder
 struct MasterHoldCounters
 {
     std::uint64_t unreadable = 0, invalid = 0, stale = 0;
-    std::int64_t maxLagMicroseconds = 0;
+    std::int64_t maxLagMicroseconds = 0, maxStepMicroseconds = 0;
 };
 // The scheduler accepts already mapped time. Round 04 can replace this adapter
 // without changing frame selection or the rational grid.

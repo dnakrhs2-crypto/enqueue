@@ -306,6 +306,89 @@ int runClockMapperTests()
         require(capture && adapter.map(f) == *sampleToTime100ns(capture->sample - (s0 + 480000), 48000), "invalid refit ended frame mapping");
         require(adapter.masterHolds().invalid == 2, "invalid hold not counted");
     });
+    suite.test("CFR adapter keeps camera times ordered when the ASIO model returns from a same-epoch hold", []
+    {
+        // 2026-12-09 review: a same-epoch refit that ends an invalid hold lands
+        // tens of ms from the held model. Taken as is, the next frame time went
+        // back 68.6 ms and "CFR input ID/time must increase" ended the camera.
+        // late(i) = extra callback delay of ASIO block i; frames run at 60 fps.
+        const auto run = [](const char* name, auto late)
+        {
+            ClockMapper master(hz); const auto audio = ready(master); CameraClockMapper camera(master, hz, {60, 1}, 100000);
+            std::uint64_t next = 600; auto f = frame(next++); camera.observe(f);
+            CameraSampleTimeMapper adapter(camera, s0 + 480000, 48000, audio.epoch, *camera.snapshot());
+            std::int64_t last = adapter.map(f), deadline = adapter.now(audio.observedThroughQpc);
+            bool wentInvalid = false, recovered = false; std::uint64_t i = 1001, validSince = 0;
+            for (; i < 4000; ++i)
+            {
+                auto s = stamp(i); s.callbackQpc += late(i); master.observe(s);
+                const auto q = s.callbackQpc;
+                for (; frame(next).callback <= q; ++next)
+                {
+                    f = frame(next); camera.observe(f);
+                    const auto time = adapter.map(f);
+                    if (time <= last) throw std::runtime_error(std::string(name) + ": camera time went back "
+                        + std::to_string((last - time) / 10000.0) + " ms at frame " + std::to_string(next));
+                    last = time;
+                }
+                const auto now = adapter.now(q);
+                if (now < deadline - 10000) throw std::runtime_error(std::string(name) + ": CFR deadline went back "
+                    + std::to_string((deadline - now) / 10000.0) + " ms");
+                deadline = std::max(deadline, now);
+                const auto live = *master.snapshot();
+                if (!live.valid) wentInvalid = true;
+                else if (wentInvalid && !recovered) { recovered = true; validSince = i; }
+                if (recovered && i >= validSince + 1500) break; // 15 s after the live model returned
+            }
+            require(wentInvalid && recovered, (std::string(name) + ": fixture did not go invalid and recover").c_str());
+            // Converged: once the step has run out, frames map with the live model again.
+            const auto capture = camera.captureSample(f, *master.snapshot());
+            require(capture && last == *sampleToTime100ns(capture->sample - (s0 + 480000), 48000),
+                (std::string(name) + ": camera time did not return to the live ASIO model").c_str());
+            const auto holds = adapter.masterHolds();
+            require(holds.invalid > 0 && holds.maxStepMicroseconds > 20000, (std::string(name) + ": carried step not reported").c_str());
+        };
+        // One callback 65 ms late, then the proper period from there (no xrun, no sample jump).
+        // (the sync worker publishes on time in this test; see the next test for late publication)
+        run("65 ms late callback", [](std::uint64_t i) -> std::int64_t { return i >= 1400 ? hz * 65 / 1000 : 0; });
+        // Callbacks drift 3% late until the model is invalid, then return to 10 ms.
+        run("3% drift then nominal", [](std::uint64_t i) -> std::int64_t
+            { return static_cast<std::int64_t>(std::min<std::uint64_t>(i, 1400) - 1001) * 3000; });
+    });
+    suite.test("CFR adapter bridges from the newest ASIO model while every publication runs late", []
+    {
+        // 2026-12-09 review 2: on a loaded PC the sync worker keeps publishing, but
+        // each model reaches the CFR worker 0.8 s late, or ever later. The 10 s
+        // bridge must count from the newest valid observation, not from where the
+        // lag began; otherwise the camera stops after 10 s with audio recording on.
+        // published(t) = 10 ms ASIO blocks observed t ticks after the take started.
+        const auto run = [](const char* name, auto published)
+        {
+            ClockMapper master(hz); const auto audio = ready(master); CameraClockMapper camera(master, hz, {60, 1}, 100000);
+            std::uint64_t next = 600; auto f = frame(next++); camera.observe(f);
+            CameraSampleTimeMapper adapter(camera, s0 + 480000, 48000, audio.epoch, *camera.snapshot());
+            std::int64_t last = adapter.map(f), deadline = adapter.now(audio.observedThroughQpc);
+            std::uint64_t i = 1001;
+            for (std::int64_t t = 0; t <= hz * 15; t += hz / 100) // 15 s, CFR loop every 10 ms
+            {
+                const auto now = audio.observedThroughQpc + t;
+                for (const auto blocks = static_cast<std::uint64_t>(published(t)); i <= 1000 + blocks; ++i) master.observe(stamp(i));
+                for (; frame(next).callback <= now; ++next)
+                {
+                    f = frame(next); camera.observe(f);
+                    const auto time = adapter.map(f);
+                    if (time <= last) throw std::runtime_error(std::string(name) + ": camera time went back at frame " + std::to_string(next));
+                    last = time;
+                }
+                const auto time = adapter.now(now);
+                if (time < deadline - 10000) throw std::runtime_error(std::string(name) + ": CFR deadline went back");
+                deadline = std::max(deadline, time);
+            }
+            require(adapter.masterHolds().stale > 1000, (std::string(name) + ": fixture did not keep the model late").c_str());
+        };
+        run("0.8 s behind", [](std::int64_t t) { return t < hz * 8 / 10 ? 0 : (t - hz * 8 / 10) / (hz / 100); });
+        run("falling behind", [](std::int64_t t) { return t * 8 / 10 / (hz / 100); }); // 80% speed: 3 s behind at the end
+    });
     suite.test("Calibration binds stereo input pair and rejects stale mono mapping", []
     {
         auto p = profile(); p.key.inputMapping = {6,2,3};

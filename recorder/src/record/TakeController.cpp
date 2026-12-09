@@ -244,7 +244,8 @@ public:
         {
             const auto h = mapper->masterHolds(); auto hold = jsonObject();
             jsonSet(hold, "unreadable", jsonInt(h.unreadable)); jsonSet(hold, "invalid", jsonInt(h.invalid)); jsonSet(hold, "stale", jsonInt(h.stale));
-            jsonSet(hold, "maxLagMs", static_cast<double>(h.maxLagMicroseconds) / 1000.0); jsonSet(v, "masterHold", hold);
+            jsonSet(hold, "maxLagMs", static_cast<double>(h.maxLagMicroseconds) / 1000.0);
+            jsonSet(hold, "maxStepMs", static_cast<double>(h.maxStepMicroseconds) / 1000.0); jsonSet(v, "masterHold", hold);
         }
         const auto clock = cameraClock ? cameraClock->snapshot() : std::nullopt;
         if (clock) { jsonSet(v, "cameraEpoch", jsonInt(clock->epoch)); jsonSet(v, "cameraEpochReason", cameraEpochReasonName(clock->reason)); jsonSet(v, "deviceGeneration", jsonInt(clock->generation)); jsonSet(v, "cameraClockSource", cameraClockSourceName(clock->quality.source)); }
