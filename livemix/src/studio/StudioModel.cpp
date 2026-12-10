@@ -5,6 +5,7 @@
 #include <cmath>
 #include <limits>
 #include <set>
+#include <tuple>
 
 namespace gocue::livemix::studio
 {
@@ -15,7 +16,22 @@ constexpr auto maxFrame = std::numeric_limits<Frames>::max();
 template <typename Tracks>
 auto trackAt (Tracks& tracks, const juce::Uuid& id)
 {
-    return std::find_if (tracks.begin(), tracks.end(), [&] (const auto& t) { return t.channelId == id; });
+    return std::find_if (tracks.begin(), tracks.end(), [&] (const auto& t) { return t.id == id; });
+}
+
+juce::String trackName (const juce::String& channelName, int duplicateNumber)
+{
+    return duplicateNumber == 0 ? channelName : channelName + " " + juce::String (duplicateNumber);
+}
+
+bool validDeviceInput (juce::int64 first, bool stereo) noexcept
+{
+    return first >= 0 && first < MixSession::maxDeviceChannels - (stereo ? 1 : 0);
+}
+
+juce::String deviceTrackName (const Track& t)
+{
+    return trackName (trf ("입력 {0}", deviceChannelLabel (t.deviceInputFirst, t.stereo)), t.duplicateNumber);
 }
 
 template <typename S>
@@ -100,6 +116,20 @@ void fitFades (Clip& c)
     c.fadeIn = std::clamp (c.fadeIn, Frames (0), c.length);
     c.fadeOut = std::clamp (c.fadeOut, Frames (0), c.length - c.fadeIn);
 }
+}
+
+juce::uint64 Track::deviceInputMask() const noexcept
+{
+    static_assert (MixSession::maxDeviceChannels <= 64);
+    if (! validDeviceInput (deviceInputFirst, stereo)) return 0;
+    return juce::uint64 (stereo ? 3 : 1) << deviceInputFirst;
+}
+
+bool Track::hasRecordingInput (juce::uint64 activeDeviceInputs) const noexcept
+{
+    if (kind() != TrackKind::deviceInput) return hasChannel;
+    const auto mask = deviceInputMask();
+    return mask != 0 && (activeDeviceInputs & mask) == mask;
 }
 
 Track* Session::findTrack (const juce::Uuid& id) noexcept
@@ -271,6 +301,74 @@ bool placeTake (Session& s, const juce::Uuid& id, const Clip& take)
     s.rateEstablished = true;
     return true;
 }
+
+bool canAddTrack (const Session& s)
+{
+    return std::count_if (s.tracks.begin(), s.tracks.end(), [] (const Track& t) {
+        return t.kind() != TrackKind::channel;
+    }) < Session::maxAddedTracks;
+}
+
+bool canDuplicateTrack (const Session& s, const juce::Uuid& id)
+{
+    const auto* track = s.findTrack (id);
+    return track && (track->kind() == TrackKind::deviceInput || track->hasChannel) && canAddTrack (s);
+}
+
+static juce::Uuid insertAddedTrack (Session& s, Track added)
+{
+    const bool device = added.kind() == TrackKind::deviceInput;
+    std::set<int> numbers;
+    auto position = s.tracks.end();
+    for (auto it = s.tracks.begin(); it != s.tracks.end(); ++it)
+    {
+        if (device)
+        {
+            if (position == s.tracks.end() && ! it->hasChannel && it->kind() != TrackKind::deviceInput)
+                position = it;
+            if (it->deviceInputFirst == added.deviceInputFirst && it->stereo == added.stereo)
+                numbers.insert (it->duplicateNumber);
+        }
+        else if (it->channelId == added.channelId)
+        {
+            position = it + 1;
+            numbers.insert (it->duplicateNumber);
+        }
+    }
+    added.duplicateNumber = numbers.count (0) ? 2 : 0;
+    while (numbers.count (added.duplicateNumber)) ++added.duplicateNumber;
+    added.name = device ? deviceTrackName (added) : trackName (s.findTrack (added.channelId)->name, added.duplicateNumber);
+    return s.tracks.insert (position, std::move (added))->id;
+}
+
+juce::Uuid addInputTrack (Session& s, int first, bool stereo)
+{
+    if (! validDeviceInput (first, stereo) || ! canAddTrack (s)) return juce::Uuid::null();
+    Track added;
+    added.deviceInputFirst = first;
+    added.stereo = stereo;
+    added.channelId = juce::Uuid::null();
+    added.hasChannel = false;
+    return insertAddedTrack (s, std::move (added));
+}
+
+juce::Uuid duplicateTrack (Session& s, const juce::Uuid& id)
+{
+    if (! canDuplicateTrack (s, id)) return juce::Uuid::null();
+    auto copy = *s.findTrack (id);
+    copy.id = juce::Uuid();
+    copy.recArm = copy.solo = copy.mute = false;
+    for (auto& clip : copy.clips) clip.id = juce::Uuid();
+    return insertAddedTrack (s, std::move (copy));
+}
+
+bool deleteTrack (Session& s, const juce::Uuid& id)
+{
+    const auto it = trackAt (s.tracks, id);
+    if (it == s.tracks.end() || it->kind() == TrackKind::channel) return false;
+    s.tracks.erase (it);
+    return true;
+}
 }
 
 void History::push (const Session& before)
@@ -285,7 +383,7 @@ bool restore (std::vector<Session>& from, std::vector<Session>& to, Session& cur
 {
     if (from.empty()) return false;
     for (auto& track : from.back().tracks)   // the height and the ● are not edits: they stay as they are
-        if (const auto* now = current.findTrack (track.channelId))
+        if (const auto* now = current.findTrack (track.id))
         {
             track.height = now->height;
             track.recArm = now->recArm;
@@ -302,39 +400,57 @@ void History::clear() { undoStack.clear(); redoStack.clear(); }
 
 bool syncTracks (Session& s, const std::vector<ChannelInfo>& channels)
 {
-    const auto live = std::min (channels.size(), static_cast<size_t> (Session::maxTracks));
-    const bool sameOrder = s.tracks.size() >= live && std::equal (channels.begin(), channels.begin() + live,
-        s.tracks.begin(), [] (const ChannelInfo& c, const Track& t)
-        {
-            return t.hasChannel && t.channelId == c.id && t.name == c.name && t.stereo == c.stereo;
-        });
-    if (sameOrder && std::none_of (s.tracks.begin() + live, s.tracks.end(), [] (const Track& t) { return t.hasChannel; }))
-        return false;
-    std::vector<Track> next;
-    next.reserve (s.tracks.size());
-    for (const auto& ch : channels)
+    const auto live = std::min (channels.size(), static_cast<size_t> (MixSession::maxChannels));
+    size_t next = 0;
+    bool changed = false;
+    for (size_t i = 0; i < live; ++i)
     {
-        if (next.size() == Session::maxTracks) break;
-        auto it = trackAt (s.tracks, ch.id);
-        if (it == s.tracks.end())
-            next.emplace_back().channelId = ch.id;
+        const auto& ch = channels[i];
+        auto own = trackAt (s.tracks, ch.id);
+        if (own == s.tracks.end())
+        {
+            auto& t = s.tracks.emplace_back();
+            t.id = t.channelId = ch.id;
+            own = s.tracks.end() - 1;
+            changed = true;
+        }
+        const auto place = [&] (auto it)
+        {
+            const auto dest = s.tracks.begin() + next++;
+            if (it != dest)
+            {
+                std::rotate (dest, it, it + 1);   // keep the relative order of all the other tracks
+                changed = true;
+            }
+            const auto name = trackName (ch.name, dest->duplicateNumber);
+            if (! dest->hasChannel || dest->name != name || dest->stereo != ch.stereo)
+            {
+                dest->hasChannel = true;
+                dest->name = name;
+                dest->stereo = ch.stereo;
+                changed = true;
+            }
+        };
+        place (own);
+        for (auto it = s.tracks.begin() + next; it != s.tracks.end(); ++it)
+            if (it->kind() == TrackKind::channelDuplicate && it->channelId == ch.id) place (it);
+    }
+    for (auto it = s.tracks.begin() + next; it != s.tracks.end(); ++it)
+    {
+        if (it->kind() == TrackKind::deviceInput)
+        {
+            const auto name = deviceTrackName (*it);
+            if (it->name != name) { it->name = name; changed = true; }
+            const auto dest = s.tracks.begin() + next++;
+            if (dest != it) { std::rotate (dest, it, it + 1); changed = true; }
+        }
         else
         {
-            next.push_back (std::move (*it));
-            s.tracks.erase (it);
+            changed |= it->hasChannel;
+            it->hasChannel = false;
         }
-        auto& track = next.back();
-        track.name = ch.name;
-        track.stereo = ch.stereo;
-        track.hasChannel = true;
     }
-    for (auto& orphan : s.tracks)
-    {
-        orphan.hasChannel = false;
-        next.push_back (std::move (orphan));
-    }
-    s.tracks = std::move (next);
-    return true;
+    return changed;
 }
 
 namespace SessionFile
@@ -355,10 +471,17 @@ var encode (const Session& s, const juce::File& folder)
     {
         auto row = object();
         auto& track = *row.getDynamicObject();
-        track.setProperty ("channelId", t.channelId.toString());
+        track.setProperty ("id", t.id.toString());
+        if (t.kind() == TrackKind::deviceInput)
+            track.setProperty ("deviceInputFirst", t.deviceInputFirst);
+        else
+        {
+            track.setProperty ("channelId", t.channelId.toString());
+            track.setProperty ("hasChannel", t.hasChannel);
+        }
+        track.setProperty ("duplicateNumber", t.duplicateNumber);
         track.setProperty ("name", t.name);
         track.setProperty ("stereo", t.stereo);
-        track.setProperty ("hasChannel", t.hasChannel);
         track.setProperty ("recArm", t.recArm);
         track.setProperty ("solo", t.solo);
         track.setProperty ("mute", t.mute);
@@ -389,13 +512,41 @@ var encode (const Session& s, const juce::File& folder)
 }
 
 bool integer (const var& value) { return value.isInt() || value.isInt64(); }
-bool readId (const var& value, juce::Uuid& id, std::set<juce::Uuid>& ids)
+bool readId (const var& value, juce::Uuid& id)
 {
     const auto str = value.toString();
     if (! value.isString() || str.length() != 32 || ! str.containsOnly ("0123456789abcdefABCDEF")) return false;
     id = juce::Uuid (str);
-    return ! id.isNull() && ids.insert (id).second;
+    return ! id.isNull();
 }
+bool readTrackInput (const var& row, bool legacy, Track& t)
+{
+    if (row.hasProperty ("deviceInputFirst"))
+    {
+        const auto& first = row["deviceInputFirst"];
+        if (legacy || row.hasProperty ("channelId") || row.hasProperty ("hasChannel")
+            || ! integer (first) || ! validDeviceInput (static_cast<juce::int64> (first), t.stereo)) return false;
+        t.deviceInputFirst = static_cast<int> (first);
+        t.channelId = juce::Uuid::null();
+        t.hasChannel = false;
+    }
+    else
+    {
+        if (! readId (row["channelId"], t.channelId) || ! row["hasChannel"].isBool()) return false;
+        t.hasChannel = row["hasChannel"];
+    }
+    if (legacy)
+    {
+        t.id = t.channelId;
+        return true;
+    }
+    if (! readId (row["id"], t.id) || ! integer (row["duplicateNumber"])) return false;
+    const juce::int64 number = row["duplicateNumber"];
+    if (number != 0 && (number < 2 || number > Session::maxAddedTracks + 1)) return false;
+    t.duplicateNumber = static_cast<int> (number);
+    return t.kind() == TrackKind::deviceInput || (t.kind() == TrackKind::channel) == (number == 0);
+}
+
 bool decode (const var& root, const juce::File& folder, Session& s)
 {
     if (! root["tracks"].isArray() || ! integer (root["playhead"]) || ! (integer (root["sampleRate"]) || root["sampleRate"].isDouble()))
@@ -405,29 +556,42 @@ bool decode (const var& root, const juce::File& folder, Session& s)
     if (! std::isfinite (s.sampleRate) || s.sampleRate <= 0 || s.playhead < 0) return false;
     if (root.hasProperty ("rateEstablished") && ! root["rateEstablished"].isBool()) return false;
     s.rateEstablished = root["rateEstablished"];
+    const bool legacy = static_cast<Frames> (root["version"]) == 1;
     std::set<juce::Uuid> trackIds, clipIds;
-    int live = 0;
+    std::set<std::pair<juce::Uuid, int>> channelNumbers;
+    std::set<std::tuple<int, bool, int>> deviceNumbers;
+    int liveChannels = 0, added = 0;
     for (const auto& row : *root["tracks"].getArray())
     {
         auto& t = s.tracks.emplace_back();
-        if (! readId (row["channelId"], t.channelId, trackIds) || ! row["name"].isString() || ! row["clips"].isArray())
+        if (! row["name"].isString() || ! row["clips"].isArray())
             return false;
-        for (const auto* key : { "stereo", "hasChannel", "recArm", "solo", "mute" })
+        for (const auto* key : { "stereo", "recArm", "solo", "mute" })
             if (! row[key].isBool()) return false;
         t.name = row["name"].toString();
-        t.stereo = row["stereo"]; t.hasChannel = row["hasChannel"];
+        t.stereo = row["stereo"];
+        if (! readTrackInput (row, legacy, t) || ! trackIds.insert (t.id).second) return false;
+        if (t.kind() == TrackKind::deviceInput)
+        {
+            if (! deviceNumbers.emplace (t.deviceInputFirst, t.stereo, t.duplicateNumber).second) return false;
+        }
+        else if (! channelNumbers.emplace (t.channelId, t.duplicateNumber).second) return false;
         t.recArm = row["recArm"]; t.solo = row["solo"]; t.mute = row["mute"];
         if (row.hasProperty ("height"))
         {
             if (! integer (row["height"])) return false;
             t.height = static_cast<int> (std::clamp<Frames> (row["height"], Track::minHeight, Track::maxHeight));
         }
-        if (t.hasChannel && ++live > Session::maxTracks) return false;
+        if (t.kind() != TrackKind::channel)
+        {
+            if (++added > Session::maxAddedTracks) return false;
+        }
+        else if (t.hasChannel && ++liveChannels > MixSession::maxChannels) return false;
         Frames last = 0;
         for (const auto& item : *row["clips"].getArray())
         {
             auto& c = t.clips.emplace_back();
-            if (! readId (item["id"], c.id, clipIds) || ! item["name"].isString() || ! item["file"].isString())
+            if (! readId (item["id"], c.id) || ! clipIds.insert (c.id).second || ! item["name"].isString() || ! item["file"].isString())
                 return false;
             for (const auto* key : { "fileChannels", "fileLength", "position", "length", "sourceStart", "fadeIn", "fadeOut" })
                 if (! integer (item[key])) return false;
@@ -447,6 +611,8 @@ bool decode (const var& root, const juce::File& folder, Session& s)
             s.rateEstablished = true;
         }
     }
+    for (const auto& t : s.tracks)
+        if (t.kind() == TrackKind::channelDuplicate && ! channelNumbers.count ({ t.channelId, 0 })) return false;
     return true;
 }
 const juce::String backupDirectory ("Session File Backups");
@@ -517,7 +683,8 @@ juce::Result backup (const Session& s, const juce::File& file, juce::Time now)
 juce::Result load (const juce::File& file, Session& out, juce::File* sessionFile)
 {
     const auto root = juce::JSON::parse (file);
-    if (integer (root["version"]) && static_cast<Frames> (root["version"]) != Session::version)
+    if (integer (root["version"]) && static_cast<Frames> (root["version"]) != 1
+        && static_cast<Frames> (root["version"]) != Session::version)
         return juce::Result::fail (tr ("지원하지 않는 레코딩 세션 버전입니다."));
     Session loaded;
     auto original = file;

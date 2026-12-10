@@ -97,6 +97,13 @@ juce::String translate (Language selected, const char* korean)
 juce::String tr (const char* korean) { return translate (currentLanguage(), korean); }
 juce::String trIn (const char* korean, Language selected) { return translate (selected, korean); }
 juce::String newMicName (int number) { return trf ("마이크 {0}", number); }
+juce::String deviceChannelLabel (int first, bool stereo, const juce::StringArray& names)
+{
+    auto text = juce::String (first + 1);
+    if (stereo) text += "-" + juce::String (first + 2);
+    if (juce::isPositiveAndBelow (first, names.size())) text += "  " + names[first];
+    return text;
+}
 bool isDefaultFxName (const juce::String& name)
 {
     for (auto selected : { Language::ko, Language::en, Language::ja })

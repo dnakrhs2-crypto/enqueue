@@ -18,7 +18,10 @@ auto fields (const Clip& c)
 {
     return std::tie (c.id, c.file, c.fileChannels, c.fileLength, c.sourceStart, c.length, c.position, c.fadeIn, c.fadeOut, c.name);
 }
-auto fields (const Track& t) { return std::tie (t.channelId, t.name, t.stereo, t.hasChannel, t.solo, t.mute, t.height); }   // not the ●
+auto fields (const Track& t)
+{
+    return std::tie (t.id, t.channelId, t.deviceInputFirst, t.duplicateNumber, t.name, t.stereo, t.hasChannel, t.solo, t.mute, t.height);
+}
 bool sameContents (const Session& a, const Session& b)
 {
     if (a.rateEstablished != b.rateEstablished || (a.rateEstablished && a.sampleRate != b.sampleRate)) return false;
@@ -89,11 +92,23 @@ void removeEmptyDirectory (const juce::File& directory)
 struct StudioController::Impl : private juce::ChangeListener, juce::Timer
 {
     Impl (StudioController& c, StudioEngine& e, MixDocument& d, LiveMixSettings& prefs)
-        : owner (c), engine (e), doc (d), settings (prefs) { engine.deviceRateChanges.addChangeListener (this); }
-    ~Impl() override { engine.deviceRateChanges.removeChangeListener (this); }
+        : owner (c), engine (e), doc (d), settings (prefs) { engine.deviceChanges.addChangeListener (this); }
+    ~Impl() override { engine.deviceChanges.removeChangeListener (this); }
     void changed() { if (owner.onChanged) owner.onChanged(); }
     void timerCallback() override { owner.backupIfChanged (juce::Time::getCurrentTime()); }
-    void publish() { engine.setSession (session); changed(); }
+    void publish()
+    {
+        auto& ids = selection.tracks;
+        ids.erase (std::remove_if (ids.begin(), ids.end(), [&] (const auto& id) { return ! session.findTrack (id); }), ids.end());
+        if (engine.deviceRate() > 0)   // a device being reopened reports no inputs until it starts again
+        {
+            const auto activeInputs = engine.activeDeviceInputs();
+            for (auto& t : session.tracks)
+                if (t.kind() == TrackKind::deviceInput && ! t.hasRecordingInput (activeInputs)) t.recArm = false;
+        }
+        engine.setSession (session);
+        changed();
+    }
     bool followDeviceRate()
     {
         if (takeStarted || session.rateEstablished) return false;
@@ -115,7 +130,11 @@ struct StudioController::Impl : private juce::ChangeListener, juce::Timer
     void changeListenerCallback (juce::ChangeBroadcaster*) override
     {
         if (transportStarted && ! takeStarted && ! engine.isPlaying()) owner.stop();
-        else if (followDeviceRate()) publish();
+        else
+        {
+            followDeviceRate();
+            publish();   // a different device can have other inputs at the same rate
+        }
     }
     std::vector<ChannelInfo> channels() const
     {
@@ -149,7 +168,7 @@ struct StudioController::Impl : private juce::ChangeListener, juce::Timer
         for (auto& t : session.tracks) t.recArm = false;   // every session opens with all ● off (gom 2026-12-10)
         exportFolder = juce::File();
         ++generation;
-        if (! session.tracks.empty()) selection.tracks.push_back (session.tracks.front().channelId);
+        if (! session.tracks.empty()) selection.tracks.push_back (session.tracks.front().id);
         saved = session;
         rememberFile (path);
         publish();
@@ -486,6 +505,70 @@ bool StudioController::undo() { return impl->restoreHistory (true); }
 bool StudioController::redo() { return impl->restoreHistory (false); }
 bool StudioController::canUndo() const noexcept { return ! isRecording() && impl->history.canUndo(); }
 bool StudioController::canRedo() const noexcept { return ! isRecording() && impl->history.canRedo(); }
+std::vector<StudioController::InputChoice> StudioController::getInputChoices() const
+{
+    auto* device = impl->doc.getEngine().getDeviceManager().getCurrentAudioDevice();
+    const auto names = device ? device->getInputChannelNames() : juce::StringArray();
+    const int count = names.isEmpty() ? MixSession::maxDeviceChannels : std::min (names.size(), MixSession::maxDeviceChannels);
+    const auto& channels = impl->doc.getSession().channels;
+    const auto activeInputs = impl->engine.activeDeviceInputs();
+    std::vector<InputChoice> choices;
+    for (const bool stereo : { false, true })
+    {
+        const int width = stereo ? 2 : 1;
+        for (int first = 0; first + width <= count; ++first)
+        {
+            if (stereo && first % 2 != 0)
+            {
+                const auto pair = juce::uint64 (3) << first;
+                if ((activeInputs & pair) != pair || std::none_of (channels.begin(), channels.end(), [first] (const auto& mic) {
+                    return mic.stereo && mic.inputFirst == first;
+                })) continue;
+            }
+            InputChoice choice { first, stereo, deviceChannelLabel (first, stereo, names), {} };
+            for (const auto& mic : channels)
+                if (mic.inputFirst < first + width && mic.inputFirst + (mic.stereo ? 2 : 1) > first)
+                    choice.channelNames.add (mic.name);
+            choices.push_back (std::move (choice));
+        }
+    }
+    return choices;
+}
+bool StudioController::canAddInputTrack() const
+{
+    return ! isRecording() && Edit::canAddTrack (impl->session);
+}
+juce::Uuid StudioController::addInputTrack (int first, bool stereo)
+{
+    if (! canAddInputTrack()) return juce::Uuid::null();
+    endGesture();
+    auto added = juce::Uuid::null();
+    impl->edit ([&] (Session& s) { added = Edit::addInputTrack (s, first, stereo); return ! added.isNull(); });
+    return added;
+}
+bool StudioController::canDuplicateTrack (const juce::Uuid& id) const
+{
+    return ! isRecording() && Edit::canDuplicateTrack (impl->session, id);
+}
+bool StudioController::canDeleteTrack (const juce::Uuid& id) const
+{
+    const auto* track = impl->session.findTrack (id);
+    return ! isRecording() && track && track->kind() != TrackKind::channel;
+}
+juce::Uuid StudioController::duplicateTrack (const juce::Uuid& id)
+{
+    if (! canDuplicateTrack (id)) return juce::Uuid::null();
+    endGesture();
+    auto added = juce::Uuid::null();
+    impl->edit ([&] (Session& s) { added = Edit::duplicateTrack (s, id); return ! added.isNull(); });
+    return added;
+}
+bool StudioController::deleteTrack (const juce::Uuid& id)
+{
+    if (! canDeleteTrack (id)) return false;
+    endGesture();
+    return impl->edit ([&] (Session& s) { return Edit::deleteTrack (s, id); });
+}
 bool StudioController::beginGesture()
 {
     if (isRecording() || impl->gesture) return false;
@@ -516,11 +599,15 @@ bool StudioController::setFades (const juce::Uuid& id, Frames in, Frames out)
 {
     return impl->drag ([&] (Session& s) { return Edit::setFades (s, id, in, out); });
 }
+bool StudioController::hasRecordingInput (const Track& track) const noexcept
+{
+    return track.hasRecordingInput (impl->engine.activeDeviceInputs());
+}
 void StudioController::setRecArm (const juce::Uuid& id, bool on)
 {
     // the transport's, not an edit (a session opens with all ● off): no undo step, no unsaved change
     auto* track = impl->session.findTrack (id);
-    if (! track || track->recArm == on) return;
+    if (! track || track->recArm == on || (on && ! hasRecordingInput (*track))) return;
     track->recArm = on;
     if (impl->gesture)
         if (auto* before = impl->gesture->findTrack (id)) before->recArm = on;
@@ -540,20 +627,27 @@ void StudioController::setTrackHeight (const juce::Uuid& id, int px)
 }
 void StudioController::toggleChannelOn (const juce::Uuid& id)
 {
-    if (auto* c = impl->doc.getSession().findChannel (id))
+    const auto* track = impl->session.findTrack (id);
+    if (auto* c = track && track->hasChannel ? impl->doc.getSession().findChannel (track->channelId) : nullptr)
     {
-        impl->doc.setChannelOn (id, ! c->on);
+        impl->doc.setChannelOn (c->id, ! c->on);
         impl->changed();
     }
 }
 bool StudioController::isChannelOn (const juce::Uuid& id) const
 {
-    const auto* c = impl->doc.getSession().findChannel (id);
+    const auto* track = impl->session.findTrack (id);
+    const auto* c = track && track->hasChannel ? impl->doc.getSession().findChannel (track->channelId) : nullptr;
     return c && c->on;
 }
 float StudioController::readInputLevel (const juce::Uuid& id, int side)
 {
-    if (auto* c = impl->doc.getEngine().findChannel (id))
+    const auto* track = impl->session.findTrack (id);
+    if (! track || ! hasRecordingInput (*track)) return 0;
+    if (track->kind() == TrackKind::deviceInput)
+        return juce::isPositiveAndBelow (side, track->stereo ? 2 : 1)
+            ? std::min (1.0f, impl->engine.readDeviceInputLevel (track->deviceInputFirst + side)) : 0.0f;
+    if (auto* c = impl->doc.getEngine().findChannel (track->channelId))
         return std::min (1.0f, (side == 0 ? c->rawInputMeter.left : c->rawInputMeter.right).exchange (0));
     return 0;
 }
@@ -640,13 +734,13 @@ void StudioController::importAudio (juce::Array<juce::File> files)
     if (! impl->selection.tracks.empty())
     {
         const auto selected = std::find_if (first, tracks.end(), [&] (const auto& t) {
-            return t.channelId == impl->selection.tracks.front();
+            return t.id == impl->selection.tracks.front();
         });
         if (selected != tracks.end()) first = selected;
     }
     std::vector<juce::Uuid> rows;
     for (auto it = first; it != tracks.end() && rows.size() < static_cast<size_t> (files.size()); ++it)
-        rows.push_back (it->channelId);
+        rows.push_back (it->id);
 
     auto job = std::make_shared<StudioImport> (impl->session.sampleRate, impl->selection.start);
     impl->importing = job;

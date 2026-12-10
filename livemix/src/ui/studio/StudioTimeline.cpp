@@ -180,11 +180,11 @@ int StudioTimeline::rowFor (int y) const noexcept
     return static_cast<int> (tracks.size()) - 1;
 }
 
-int StudioTimeline::rowOf (const juce::Uuid& channelId) const noexcept
+int StudioTimeline::rowOf (const juce::Uuid& trackId) const noexcept
 {
     const auto& tracks = controller.getSession().tracks;
     for (size_t i = 0; i < tracks.size(); ++i)
-        if (tracks[i].channelId == channelId)
+        if (tracks[i].id == trackId)
             return (int) i;
     return -1;
 }
@@ -275,6 +275,9 @@ void StudioTimeline::zoom (double factor, std::optional<float> aboutX)
 
 void StudioTimeline::contentChanged()
 {
+    const auto& session = controller.getSession();
+    if (! drag.track.isNull() && ! session.findTrack (drag.track)) drag = {};
+    if (! heightHandle.isNull() && ! session.findTrack (heightHandle)) setHeightHandle (-1);
     clampView();
     viewChanged();
 }
@@ -315,14 +318,15 @@ int StudioTimeline::heightRowAt (int y) const noexcept
 
 void StudioTimeline::setHeightHandle (int row)
 {
-    if (row == heightHandle)
+    const auto id = row < 0 ? juce::Uuid::null() : controller.getSession().tracks[(size_t) row].id;
+    if (id == heightHandle)
         return;
     const auto edge = [this] (int r) { return juce::Rectangle<int> (0, laneTop (r + 1) - 2, getWidth(), 2); };
-    if (heightHandle >= 0)
-        repaint (edge (heightHandle));
-    heightHandle = row;
-    if (heightHandle >= 0)
-        repaint (edge (heightHandle));
+    if (const int previous = getHeightHandle(); previous >= 0)
+        repaint (edge (previous));
+    heightHandle = id;
+    if (row >= 0)
+        repaint (edge (row));
     if (onHeightHandleChanged)
         onHeightHandleChanged();
 }
@@ -438,7 +442,7 @@ void StudioTimeline::paint (juce::Graphics& g)
         {
             const Clip* take = nullptr;
             for (const auto& t : takes)
-                if (t.first == tracks[(size_t) row].channelId)
+                if (t.first == tracks[(size_t) row].id)
                     take = &t.second;
             paintLane (g, tracks[(size_t) row], row, inLanes, take);
         }
@@ -505,11 +509,11 @@ void StudioTimeline::paintLane (juce::Graphics& g, const Track& track, int row, 
         g.fillRect (x, y, 1, laneHeight - 2);
     }
 
-    g.setColour (row == heightHandle ? rangeEdge : columnEdge);   // lit while the mouse is on it for the track's height
+    g.setColour (track.id == heightHandle ? rangeEdge : columnEdge);   // lit while the mouse is on it for the track's height
     g.fillRect (area.getX(), y + laneHeight - 2, area.getWidth(), 2);
 
     const auto& selection = controller.getSelection();
-    const bool selectedRow = selection.isRange() && listed (selection.tracks, track.channelId);
+    const bool selectedRow = selection.isRange() && listed (selection.tracks, track.id);
 
     for (const auto& c : track.clips)
     {
@@ -804,7 +808,7 @@ void StudioTimeline::paintRange (juce::Graphics& g, juce::Rectangle<int> area)
     const auto& tracks = controller.getSession().tracks;
     for (int row = 0; row < (int) tracks.size(); ++row)
     {
-        if (! listed (selection.tracks, tracks[(size_t) row].channelId))
+        if (! listed (selection.tracks, tracks[(size_t) row].id))
             continue;
         const int y = laneTop (row);
         const int laneHeight = tracks[(size_t) row].height;
@@ -919,7 +923,7 @@ void StudioTimeline::selectRows (Frames a, Frames b, int rowA, int rowB)
     s.start = juce::jmax<Frames> (0, juce::jmin (a, b));
     s.end = juce::jmax<Frames> (0, juce::jmax (a, b));
     for (int r = juce::jmin (rowA, rowB); r <= juce::jmax (rowA, rowB); ++r)
-        s.tracks.push_back (tracks[(size_t) r].channelId);
+        s.tracks.push_back (tracks[(size_t) r].id);
     controller.setSelection (s);
 }
 
@@ -932,7 +936,7 @@ void StudioTimeline::selectClip (const juce::Uuid& id)
     Selection s;
     s.start = found.second->position;
     s.end = found.second->end();
-    s.tracks.push_back (found.first->channelId);
+    s.tracks.push_back (found.first->id);
     controller.setSelection (s);
 }
 
@@ -953,11 +957,17 @@ void StudioTimeline::mouseDown (const juce::MouseEvent& e)
 {
     drag = {};
     if (e.mods.isPopupMenu())
+    {
+        // gom 2026-12-11 A안: "트랙 아래 빈 곳 우클릭도 트랙 추가"
+        if (e.y >= look::rulerHeight && rowAt (e.y) < 0 && onEmptyAreaMenu)
+            onEmptyAreaMenu (e.getScreenPosition());
         return;
+    }
 
     const auto hit = zoneAt (e.getPosition());
     drag.zone = hit.zone;
-    drag.row = hit.row;
+    const auto& tracks = controller.getSession().tracks;
+    if (hit.row >= 0) drag.track = tracks[(size_t) hit.row].id;
     drag.clip = hit.clip;
     drag.anchor = frameAt (e.position.x);
     beginDragAutoRepeat (40);
@@ -970,9 +980,7 @@ void StudioTimeline::mouseDown (const juce::MouseEvent& e)
 
         case Zone::height:
         {
-            const auto& track = controller.getSession().tracks[(size_t) hit.row];
-            drag.track = track.channelId;
-            drag.height = track.height;
+            drag.height = tracks[(size_t) hit.row].height;
             drag.fromY = e.position.y;
             setHeightHandle (hit.row);
             break;
@@ -989,8 +997,9 @@ void StudioTimeline::mouseDown (const juce::MouseEvent& e)
             {
                 // Shift: the selection grows to the click, from its far end (time and tracks)
                 drag.anchor = std::abs (drag.anchor - selection.start) > std::abs (drag.anchor - selection.end) ? selection.start : selection.end;
-                drag.row = std::abs (hit.row - first) > std::abs (hit.row - last) ? first : last;
-                selectRows (drag.anchor, frameAt (e.position.x), drag.row, hit.row);
+                const int anchorRow = std::abs (hit.row - first) > std::abs (hit.row - last) ? first : last;
+                drag.track = tracks[(size_t) anchorRow].id;
+                selectRows (drag.anchor, frameAt (e.position.x), anchorRow, hit.row);
             }
             else
             {
@@ -1073,7 +1082,7 @@ void StudioTimeline::dragTo (juce::Point<float> p)
 
         case Zone::lane:
         case Zone::select:
-            selectRows (drag.anchor, at, drag.row, rowFor ((int) std::floor (p.y)));
+            selectRows (drag.anchor, at, rowOf (drag.track), rowFor ((int) std::floor (p.y)));
             break;
 
         case Zone::grab:

@@ -238,7 +238,7 @@ public:
                 && c.getFile().getParentDirectory() == initial);
         auto& content = *window.getContentComponent();
         const auto onDisk = c.getFile().loadFileAsString();
-        c.setMute (c.getSession().tracks.front().channelId, true);
+        c.setMute (c.getSession().tracks.front().id, true);
         expect (content.keyPressed (juce::KeyPress ('N', ctrl, 0)) && cancelFolderChooser());
         expect (c.isDirty() && c.getWorkingFolder() == initial && c.getFile().loadFileAsString() == onDisk);
         expect (c.open (c.getFile()).wasOk());
@@ -323,7 +323,7 @@ public:
         reset();
         range (4, 9);
         gesture (*headers, { 60, static_cast<float> (look::rulerHeight + 2 * Track::defaultHeight + 12) }, {}, ctrl);
-        expect (c.getSelection().tracks == std::vector<juce::Uuid> { tracks[0].channelId, tracks[2].channelId });
+        expect (c.getSelection().tracks == std::vector<juce::Uuid> { tracks[0].id, tracks[2].id });
         key ('x');
         expect (spans (0, { { 0, 4 }, { 9, 20 }, { 28, 31 } }) && spans (2, { { 0, 4 }, { 9, 20 } }));
         key ('v');
@@ -375,11 +375,39 @@ public:
                     && region.fadeIn == 2 * rate && region.fadeOut == 4 * rate);
         }
 
+        beginTest ("a duplicate's header, range and height handle target its own row");
+        reset();
+        const auto dub = c.duplicateTrack (tracks.front().id);
+        expect (! dub.isNull() && tracks.size() == 4 && tracks[1].id == dub);
+        if (dub.isNull()) return;
+        const float dubTop = static_cast<float> (timeline->laneTop (1));
+        gesture (*headers, { 60, dubTop + 12 });
+        expect (c.getSelection().tracks == std::vector<juce::Uuid> { dub });
+        gesture (*headers, { 38, dubTop + 32 });
+        expect (tracks[1].recArm && ! tracks[0].recArm);
+        range (3, 8, 1);
+        expect (c.getSelection().isRange() && c.getSelection().tracks == std::vector<juce::Uuid> { dub });
+        const Point edge { 100, static_cast<float> (timeline->laneTop (2) - 1) };
+        gesture (*headers, edge, { edge.translated (0, 20) });
+        expect (tracks[1].height == Track::defaultHeight + 20 && tracks[0].height == Track::defaultHeight);
+        expect (timeline->getHeightHandle() == 1 && c.deleteTrack (dub) && timeline->getHeightHandle() == -1);
+
+        beginTest ("a device input header arms its own track and leaves the mixer's input switch alone");
+        engine.prepare (rate, 64, juce::BigInteger (1));
+        const auto direct = c.addInputTrack (0, false);
+        expect (tracks.size() == 4 && tracks.back().id == direct);
+        if (direct.isNull()) return;
+        const auto directTop = static_cast<float> (timeline->laneTop (3));
+        const bool mixerOn = c.isChannelOn (tracks.front().id);
+        gesture (*headers, { 38, directTop + 32 });
+        gesture (*headers, { 69, directTop + 32 });
+        expect (tracks.back().recArm && ! tracks.front().recArm && ! c.isChannelOn (direct) && c.isChannelOn (tracks.front().id) == mixerOn);
+
         beginTest ("mixed lane heights share ruler, hit, selection, header and scroll boundaries");
         reset();
-        c.setTrackHeight (tracks[0].channelId, 56);
-        c.setTrackHeight (tracks[1].channelId, 367);
-        c.setTrackHeight (tracks[2].channelId, 189);
+        c.setTrackHeight (tracks[0].id, 56);
+        c.setTrackHeight (tracks[1].id, 367);
+        c.setTrackHeight (tracks[2].id, 189);
         timeline->setSize (timeline->getWidth(), 230);
         timeline->setScrollY (42);
         const int secondTop = look::rulerHeight + 56 - 42, thirdTop = secondTop + 367;
@@ -392,7 +420,7 @@ public:
         expectEquals (timeline->rowAt (thirdTop + 188), 2);
         expectEquals (timeline->rowAt (thirdTop + 189), -1);
         gesture (*headers, { 60, static_cast<float> (secondTop + 12) });
-        expect (c.getSelection().tracks == std::vector<juce::Uuid> { tracks[1].channelId });
+        expect (c.getSelection().tracks == std::vector<juce::Uuid> { tracks[1].id });
         const auto upper = Point (65, static_cast<float> (secondTop + 2 + (367 - 6) / 2 - 1));
         gesture (*timeline, upper, { upper.translated (20, 0) });
         expect (c.getSelection().isRange() && ! c.canUndo());
@@ -446,7 +474,7 @@ public:
             expect (taller != nullptr && shorter != nullptr);
             if (taller != nullptr && shorter != nullptr)
             {
-                c.setTrackHeight (tracks[1].channelId, 200);   // one dragged taller before
+                c.setTrackHeight (tracks[1].id, 200);   // one dragged taller before
                 expect (c.save().wasOk() && ! c.isDirty());
                 const auto pps = timeline->getPixelsPerSecond();
                 const bool couldUndo = c.canUndo();

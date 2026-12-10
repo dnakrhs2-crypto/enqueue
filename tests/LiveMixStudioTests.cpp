@@ -99,7 +99,8 @@ struct RecordingSession
 {
     Temp temp;
     LiveMixSettings settings { temp.path.getChildFile ("settings") };
-    MixEngine mix { mapping() };
+    const juce::String ringName = mapping();
+    MixEngine mix { ringName };
     MixDocument doc { mix };
     StudioController control { mix.getStudio(), doc, settings };
 
@@ -122,7 +123,7 @@ struct RecordingSession
     void arm()
     {
         control.syncChannels();
-        control.setRecArm (doc.getSession().channels.front().id, true);
+        control.setRecArm (control.getSession().tracks.front().id, true);
     }
     bool take()
     {
@@ -174,7 +175,7 @@ public:
     {
         beginTest ("split and clear keep source offsets, outer fades and later timeline positions");
         Session s; s.tracks.resize (3);
-        const auto a = s.tracks[0].channelId, b = s.tracks[1].channelId, d = s.tracks[2].channelId;
+        const auto a = s.tracks[0].id, b = s.tracks[1].id, d = s.tracks[2].id;
         auto original = clipAt (10, 40, 5);
         original.fadeIn = 9; original.fadeOut = 12;
         s.tracks[0].clips = { original, clipAt (70, 10) };
@@ -240,7 +241,7 @@ public:
 
     void files()
     {
-        beginTest ("JSON v1 round-trips audio paths, track controls and edit coordinates");
+        beginTest ("JSON v2 round-trips audio paths, track controls and edit coordinates");
         Temp temp;
         const auto dir = temp.path.getChildFile ("session");
         dir.createDirectory();
@@ -258,14 +259,24 @@ public:
         expect (juce::File::isAbsolutePath (clips[1]["file"].toString()));
         Session loaded;
         expect (SessionFile::load (file, loaded).wasOk());
-        auto* t = loaded.findTrack (track.channelId);
+        auto* t = loaded.findTrack (track.id);
         expect (t && t->solo && ! t->recArm && t->stereo && t->name == track.name);
         if (! t || t->clips.size() != 2) return;
         expect (t->clips[0].file == a.file && t->clips[0].id == a.id && t->clips[1].file == b.file);
         expect (t->clips[0].sourceStart == 3 && t->clips[0].fadeOut == 5 && loaded.playhead == 23 && loaded.sampleRate == 44100);
+
+        beginTest ("v1 tracks take their identity from the mic and keep their regions");
+        auto legacy = json.clone();
+        legacy.getDynamicObject()->setProperty ("version", 1);
+        legacy["tracks"][0].getDynamicObject()->removeProperty ("id");
+        legacy["tracks"][0].getDynamicObject()->removeProperty ("duplicateNumber");
+        expect (file.replaceWithText (juce::JSON::toString (legacy)) && SessionFile::load (file, loaded).wasOk());
+        expect (loaded.tracks.size() == 1 && loaded.tracks[0].id == track.channelId
+                && loaded.tracks[0].channelId == track.channelId && loaded.tracks[0].duplicateNumber == 0
+                && loaded.findClip (a.id).first == &loaded.tracks[0]);
         beginTest ("invalid version, broken JSON and invalid clip bounds leave the current session intact");
         auto wrong = juce::JSON::parse (file);
-        wrong.getDynamicObject()->setProperty ("version", 2);
+        wrong.getDynamicObject()->setProperty ("version", Session::version + 1);
         file.replaceWithText (juce::JSON::toString (wrong));
         expect (SessionFile::load (file, loaded).failed() && loaded.findClip (a.id).second != nullptr);
         file.replaceWithText ("{");
@@ -274,7 +285,7 @@ public:
         broken["tracks"][0]["clips"][0].getDynamicObject()->setProperty ("length", -1);
         file.replaceWithText (juce::JSON::toString (broken));
         expect (SessionFile::load (file, loaded).failed() && loaded.playhead == 23);
-        expect (Edit::remove (loaded, { 0, loaded.length(), { track.channelId } }) && loaded.length() == 0);
+        expect (Edit::remove (loaded, { 0, loaded.length(), { track.id } }) && loaded.length() == 0);
         expect (SessionFile::save (loaded, file).wasOk() && SessionFile::load (file, loaded).wasOk()
                 && loaded.rateEstablished && loaded.sampleRate == 44100);
     }
@@ -293,7 +304,7 @@ public:
         expect (! syncTracks (s, { c, b }));
         expect (syncTracks (s, { a, c, b }) && s.tracks[0].hasChannel && s.tracks[0].recArm && s.tracks[0].clips.size() == 1);
         std::vector<ChannelInfo> live (9);
-        expect (syncTracks (s, live) && s.tracks.size() == Session::maxTracks + 3);
+        expect (syncTracks (s, live) && s.tracks.size() == MixSession::maxChannels + 3);
         expect (std::count_if (s.tracks.begin(), s.tracks.end(), [] (const auto& t) { return t.hasChannel; }) == 8);
     }
 
@@ -368,6 +379,15 @@ public:
         expect (write (-1.0f) && file.setLastModificationTime (juce::Time::getCurrentTime() + juce::RelativeTime::seconds (5)));
         expect (close.readSamples (file, 8000, 500, 0, got) && exact (got, 8000, -1.0f, 4096, 8192.0f), "a rewritten file is read again");
     }
+    void duplicateEdits();
+    void duplicateFiles();
+    void duplicateMedia();
+    void deviceTracks();
+    void deviceInputs();
+    void reopenArmedInputs();
+    void mixerStereoPairs();
+    void duplicateOfflineTracks();
+    void overdub();
     void engine();
     void exports();
     void controller();
@@ -385,6 +405,483 @@ public:
 private:
     Group group;
 };
+
+void StudioTests::duplicateEdits()
+{
+    beginTest ("a duplicate shares each source file, copies the region edits and starts unarmed below its siblings");
+    Temp temp;
+    Session s;
+    ChannelInfo mic { {}, juce::String::fromUTF8 ("메인 마이크"), true }, room { {}, "Room", false };
+    syncTracks (s, { mic, room });
+    auto guide = wave (temp.path, "Guide", 0.25f, -0.5f, 2, 64);
+    guide.sourceStart = 4; guide.length = 20; guide.fadeIn = 3; guide.fadeOut = 6;
+    auto later = guide;
+    later.id = juce::Uuid(); later.position = 45; later.name = "Chorus";
+    auto& own = s.tracks.front();
+    own.clips = { guide, later };
+    own.height = 131;
+    own.recArm = own.solo = own.mute = true;
+    expect (own.id == mic.id && own.kind() == TrackKind::channel && ! Edit::deleteTrack (s, mic.id));
+    const auto two = Edit::duplicateTrack (s, mic.id);
+    expect (! two.isNull() && s.tracks.size() == 3 && s.tracks[1].id == two && s.tracks[2].id == room.id);
+    if (! s.findTrack (two)) return;
+    const auto& copy = *s.findTrack (two);
+    expect (copy.kind() == TrackKind::channelDuplicate && copy.channelId == mic.id && copy.duplicateNumber == 2 && copy.name == mic.name + " 2");
+    expect (copy.stereo && copy.hasChannel && copy.height == 131 && ! copy.recArm && ! copy.solo && ! copy.mute);
+    expect (copy.clips.size() == 2 && valid (s));
+    if (copy.clips.size() != 2) return;
+    for (size_t i = 0; i < copy.clips.size(); ++i)
+    {
+        const auto& a = s.tracks[0].clips[i];
+        const auto& b = copy.clips[i];
+        expect (a.id != b.id && a.file == b.file && a.fileChannels == b.fileChannels && a.fileLength == b.fileLength
+                && a.sourceStart == b.sourceStart && a.length == b.length && a.position == b.position
+                && a.fadeIn == b.fadeIn && a.fadeOut == b.fadeOut && a.name == b.name);
+    }
+    s.findTrack (two)->height = 172;
+    History history;
+    history.push (s);
+    const auto three = Edit::duplicateTrack (s, two);
+    expect (! three.isNull() && three != two && s.tracks.size() == 4 && s.tracks[2].id == three
+            && s.tracks[2].name == mic.name + " 3" && s.tracks[2].height == 172 && s.tracks[3].id == room.id);
+    expect (history.undo (s) && ! s.findTrack (three) && s.findTrack (two));
+    expect (history.redo (s) && s.findTrack (three) && ! s.findTrack (three)->recArm);
+
+    beginTest ("cut, paste and split on a duplicate leave its sibling's overlapping region intact");
+    Clipboard board;
+    history.push (s);
+    expect (Edit::cut (s, { 0, 20, { mic.id } }, board) && s.tracks[0].clips.size() == 1
+            && s.findTrack (two)->clips.front().length == 20 && history.undo (s));
+    expect (Edit::cut (s, { 2, 8, { two } }, board) && Edit::paste (s, board, { 30, 30, { two } }));
+    expect (Edit::split (s, { 33, 33, { two } }) && valid (s));
+    const auto& pieces = s.findTrack (two)->clips;
+    expect (pieces.size() == 5 && pieces[2].position == 30 && pieces[2].sourceStart == 6
+            && pieces[3].position == 33 && pieces[3].sourceStart == 9 && pieces[3].length == 3);
+    expect (s.tracks[0].clips.size() == 2 && s.tracks[0].clips[0].id == guide.id && s.tracks[0].clips[0].length == 20);
+
+    beginTest ("numbers are reused without reordering siblings; renamed, removed and returning mics move as groups");
+    expect (Edit::deleteTrack (s, two));
+    const auto reused = Edit::duplicateTrack (s, three);
+    expect (! reused.isNull() && reused != two && s.tracks[2].id == reused && s.tracks[2].name == mic.name + " 2");
+    mic.name = "Booth"; mic.stereo = false;
+    expect (syncTracks (s, { room, mic }) && s.tracks[0].id == room.id && s.tracks[1].id == mic.id
+            && s.tracks[2].id == three && s.tracks[2].name == "Booth 3" && ! s.tracks[2].stereo
+            && s.tracks[3].id == reused && s.tracks[3].name == "Booth 2" && ! syncTracks (s, { room, mic }));
+    expect (syncTracks (s, { mic, room }) && syncTracks (s, { room }) && s.tracks[0].id == room.id
+            && s.tracks[1].id == mic.id && s.tracks[2].id == three && s.tracks[3].id == reused
+            && std::none_of (s.tracks.begin() + 1, s.tracks.end(), [] (const Track& t) { return t.hasChannel; }));
+    expect (Edit::duplicateTrack (s, three).isNull() && ! Edit::deleteTrack (s, mic.id) && Edit::deleteTrack (s, reused));
+    expect (syncTracks (s, { mic, room }) && s.tracks[1].id == three && s.tracks[1].hasChannel && s.tracks[0].clips[0].id == guide.id);
+}
+
+void StudioTests::duplicateFiles()
+{
+    beginTest ("session and backup keep distinct track ids, the shared input, duplicate numbers and clip ownership");
+    Temp temp;
+    const auto file = temp.path.getChildFile ("Dubs.lmrec");
+    ChannelInfo mic { {}, "Mic", false };
+    Session s;
+    syncTracks (s, { mic });
+    const auto two = Edit::duplicateTrack (s, mic.id);
+    const auto three = Edit::duplicateTrack (s, mic.id);
+    const auto take = wave (temp.path, "Mic 2_01", 0.25f, 0, 1, 64);
+    expect (Edit::placeTake (s, two, take));
+    const juce::Time stamp (2026, 11, 10, 10, 0);
+    const auto backup = temp.path.getChildFile ("Session File Backups/Dubs.bak." + stamp.formatted ("%Y-%m-%d_%H-%M-%S") + ".lmrec");
+    expect (SessionFile::save (s, file).wasOk() && SessionFile::backup (s, file, stamp).wasOk());
+    Session loaded;
+    for (const auto& path : { file, backup })
+    {
+        const auto json = juce::JSON::parse (path);
+        const auto row = json["tracks"][1];
+        expect (json["version"] == juce::var (2) && row["id"].toString() == two.toString()
+                && row["channelId"].toString() == mic.id.toString() && row["duplicateNumber"] == juce::var (2));
+        juce::File original;
+        expect (SessionFile::load (path, loaded, &original).wasOk() && original == file);
+        const auto* lane = loaded.findTrack (two);
+        expect (loaded.tracks.size() == 3 && loaded.tracks[2].id == three && lane && lane->channelId == mic.id
+                && lane->duplicateNumber == 2 && lane->name == "Mic 2" && lane->clips.size() == 1
+                && lane->clips[0].id == take.id && lane->clips[0].file == take.file);
+    }
+
+    beginTest ("reject duplicate track ids, a second primary and repeated numbers within a channel");
+    const auto saved = juce::JSON::parse (file);
+    const auto rejects = [&] (int row, const char* field, const juce::var& value)
+    {
+        auto bad = saved.clone();
+        bad["tracks"][row].getDynamicObject()->setProperty (field, value);
+        return file.replaceWithText (juce::JSON::toString (bad)) && SessionFile::load (file, loaded).failed();
+    };
+    expect (rejects (2, "id", two.toString()));
+    expect (rejects (1, "duplicateNumber", 0));
+    expect (rejects (2, "duplicateNumber", 2));
+    expect (loaded.findClip (take.id).first == loaded.findTrack (two));
+
+    beginTest ("24 duplicates leave room for all eight current mics and retained tracks still reopen");
+    std::vector<ChannelInfo> live (MixSession::maxChannels);
+    live.front() = mic;
+    for (int i = 2; i < Session::maxAddedTracks; ++i)
+        expect (! Edit::duplicateTrack (s, mic.id).isNull());
+    expect (Edit::duplicateTrack (s, two).isNull());
+    expect (syncTracks (s, live) && s.tracks.size() == Session::maxRecordingTracks && s.tracks[24].duplicateNumber == 25);
+    expect (SessionFile::save (s, file).wasOk() && SessionFile::load (file, loaded).wasOk() && loaded.tracks.size() == 32);
+    live.front().id = juce::Uuid();
+    expect (syncTracks (s, live) && ! s.findTrack (two)->hasChannel && Edit::duplicateTrack (s, live.front().id).isNull());
+    expect (SessionFile::save (s, file).wasOk() && SessionFile::load (file, loaded).wasOk() && loaded.tracks.size() == 33);
+    auto excess = s;
+    excess.tracks.emplace_back();   // ninth live primary
+    expect (SessionFile::save (excess, file).wasOk() && SessionFile::load (file, loaded).failed());
+    auto& extra = excess.tracks.back();
+    extra.channelId = live.front().id;
+    extra.duplicateNumber = 2;      // 25th duplicate, with an available number for this mic
+    expect (SessionFile::save (excess, file).wasOk() && SessionFile::load (file, loaded).failed());
+    expect (Edit::deleteTrack (s, three) && ! Edit::duplicateTrack (s, live.front().id).isNull());
+    expect (SessionFile::save (s, file).wasOk() && SessionFile::load (file, loaded).wasOk());
+}
+
+void StudioTests::duplicateMedia()
+{
+    beginTest ("two tracks sharing a take survive a move on first save, a copy on Save As and reopening each session");
+    RecordingSession rig;
+    auto& c = rig.control;
+    expect (rig.take() && rig.clips().size() == 1);
+    if (rig.clips().empty()) return;
+    const auto original = rig.clips().front();
+    const auto primary = c.getSession().tracks.front().id;
+    const auto dub = c.duplicateTrack (primary);
+    const auto* copy = c.getSession().findTrack (dub);
+    expect (copy && copy->clips.size() == 1 && copy->clips[0].file == original.file && copy->clips[0].id != original.id);
+    if (! copy || copy->clips.size() != 1) return;
+    const auto copyId = copy->clips.front().id;
+    const auto first = rig.temp.path.getChildFile ("First/Voice.lmrec");
+    const auto other = rig.temp.path.getChildFile ("Other/Voice.lmrec");
+    const auto moved = first.getSiblingFile ("Audio Files").getChildFile (original.file.getFileName());
+    const auto copied = other.getSiblingFile ("Audio Files").getChildFile (original.file.getFileName());
+    expect (c.saveAs (first).wasOk() && ! original.file.exists() && moved.existsAsFile());
+    expect (c.undo() && ! c.getSession().findTrack (dub) && rig.clips().front().file == moved);
+    expect (c.redo() && c.getSession().findClip (copyId).second && c.getSession().findClip (copyId).second->file == moved);
+    for (const auto& file : { first, other })
+    {
+        if (file == other) expect (c.saveAs (other).wasOk() && moved.hasIdenticalContentTo (copied));
+        expect (c.open (file).wasOk());
+        const auto expected = file == first ? moved : copied;
+        expect (expected.getParentDirectory().getNumberOfChildFiles (juce::File::findFiles, "*.wav") == 1);
+        for (const auto id : { original.id, copyId })
+        {
+            const auto [track, clip] = c.getSession().findClip (id);
+            expect (track && track->id == (id == original.id ? primary : dub) && clip && clip->file == expected);
+            if (! clip) return;
+            std::vector<float> low, high;
+            expect (dispatchUntil ([&] { return rig.mix.getStudio().getPeaks().get (clip->file, 0, 64, 1, 0, low, high); })
+                    && low.front() == 0.25f && high.front() == 0.25f);
+        }
+    }
+    beginTest ("export writes the shared region once per track under the two track names");
+    ExportOptions options;
+    options.folder = rig.temp.path;
+    const auto exported = exportTracks (c.getSession(), options);
+    expect (exported.result.wasOk() && exported.files.size() == 2);
+    if (exported.files.size() == 2)
+        expect (exported.files[0].getFileName() == "Vocal.wav" && exported.files[1].getFileName() == "Vocal 2.wav"
+                && exported.files[0].hasIdenticalContentTo (exported.files[1]));
+}
+
+void StudioTests::deviceTracks()
+{
+    beginTest ("device inputs follow live mixer groups in creation order and keep separate mono and stereo numbers");
+    Temp temp;
+    Session s;
+    ChannelInfo mic { {}, "Vocal", false }, room { {}, "Room", false };
+    syncTracks (s, { mic, room });
+    const auto channelDub = Edit::duplicateTrack (s, mic.id);
+    syncTracks (s, { mic });
+    const auto mono = Edit::addInputTrack (s, 2, false);
+    const auto pair = Edit::addInputTrack (s, 2, true);
+    const auto another = Edit::addInputTrack (s, 2, false);
+    expect (s.tracks.size() == 6 && s.tracks[0].id == mic.id && s.tracks[1].id == channelDub && s.tracks[2].id == mono
+            && s.tracks[3].id == pair && s.tracks[4].id == another && s.tracks[5].id == room.id);
+    if (s.tracks.size() != 6) return;
+    const auto monoName = trf ("입력 {0}", "3");
+    expect (s.tracks[2].name == monoName && s.tracks[3].name == trf ("입력 {0}", "3-4") && s.tracks[4].name == monoName + " 2");
+    expect (s.tracks[2].kind() == TrackKind::deviceInput && s.tracks[2].channelId.isNull() && ! s.tracks[2].hasChannel
+            && ! s.tracks[2].recArm && s.tracks[2].clips.empty() && s.tracks[2].deviceInputFirst == 2 && s.tracks[3].stereo);
+    expect (Edit::deleteTrack (s, another));
+    const auto guide = wave (temp.path, "Input guide", 0.5f, 0, 1, 32);
+    expect (Edit::placeTake (s, mono, guide));
+    const auto dub = Edit::duplicateTrack (s, mono);
+    const auto* copied = s.findTrack (dub);
+    expect (copied && copied->kind() == TrackKind::deviceInput && copied->name == monoName + " 2" && copied->clips.size() == 1
+            && copied->clips[0].file == guide.file && copied->clips[0].id != guide.id && valid (s));
+    expect (syncTracks (s, { room }) && s.tracks[0].id == room.id && s.tracks[1].id == mono && s.tracks[2].id == pair
+            && s.tracks[3].id == dub && s.tracks[4].id == mic.id && ! s.tracks[4].hasChannel && s.tracks[5].id == channelDub);
+    expect (syncTracks (s, { mic }) && s.tracks[2].id == mono && s.tracks[5].id == room.id);
+    expect (Edit::addInputTrack (s, -1, false).isNull() && Edit::addInputTrack (s, 63, true).isNull());
+    const auto lastMono = Edit::addInputTrack (s, 63, false);
+    const auto lastPair = Edit::addInputTrack (s, 62, true);
+    const auto top = juce::uint64 (1) << 63;
+    expect (! lastMono.isNull() && ! lastPair.isNull() && s.findTrack (lastMono)->hasRecordingInput (top)
+            && ! s.findTrack (lastPair)->hasRecordingInput (top) && s.findTrack (lastPair)->hasRecordingInput (top | (top >> 1)));
+
+    beginTest ("version 2 stores physical tracks and their regions in sessions and backups, rejecting mixed or invalid inputs");
+    const auto file = temp.path.getChildFile ("Inputs.lmrec");
+    expect (SessionFile::save (s, file).wasOk() && SessionFile::backup (s, file, juce::Time::getCurrentTime()).wasOk());
+    auto files = file.getSiblingFile ("Session File Backups").findChildFiles (juce::File::findFiles, false, "*.lmrec");
+    expectEquals (files.size(), 1);
+    files.add (file);
+    Session loaded;
+    for (const auto& path : files)
+    {
+        expect (SessionFile::load (path, loaded).wasOk());
+        const auto* input = loaded.findTrack (pair);
+        const auto* clone = loaded.findTrack (dub);
+        expect (input && input->kind() == TrackKind::deviceInput && input->stereo && input->deviceInputFirst == 2
+                && clone && ! clone->stereo && clone->duplicateNumber == 2 && clone->clips.size() == 1
+                && clone->clips[0].file == guide.file && loaded.findClip (guide.id).first == loaded.findTrack (mono));
+    }
+    const auto saved = juce::JSON::parse (file);
+    const auto row = saved["tracks"][3];
+    expect (saved["version"] == juce::var (2) && row["id"].toString() == pair.toString() && row["stereo"] == juce::var (true)
+            && row["deviceInputFirst"] == juce::var (2) && ! row.hasProperty ("channelId") && ! row.hasProperty ("hasChannel"));
+    const auto rejects = [&] (int index, const char* field, const juce::var& value)
+    {
+        auto bad = saved.clone();
+        bad["tracks"][index].getDynamicObject()->setProperty (field, value);
+        return file.replaceWithText (juce::JSON::toString (bad)) && SessionFile::load (file, loaded).failed();
+    };
+    expect (rejects (2, "deviceInputFirst", -1) && rejects (2, "deviceInputFirst", 64) && rejects (3, "deviceInputFirst", 63));
+    expect (rejects (2, "deviceInputFirst", 2.5) && rejects (0, "deviceInputFirst", 0));
+    expect (rejects (2, "channelId", mic.id.toString()) && rejects (3, "hasChannel", false) && rejects (4, "duplicateNumber", 0));
+
+    beginTest ("device tracks and channel duplicates share 24 slots, including after saving and reopening");
+    for (int added = static_cast<int> (s.tracks.size()) - 2; added < Session::maxAddedTracks; ++added)
+        expect (! Edit::addInputTrack (s, 1, false).isNull());
+    expect (! Edit::canAddTrack (s) && s.tracks.size() == Session::maxAddedTracks + 2 && Edit::addInputTrack (s, 2, true).isNull()
+            && Edit::duplicateTrack (s, mic.id).isNull() && Edit::duplicateTrack (s, mono).isNull());
+    expect (SessionFile::save (s, file).wasOk() && SessionFile::load (file, loaded).wasOk());
+    auto extra = *s.findTrack (pair);
+    extra.id = juce::Uuid(); extra.deviceInputFirst = 0;
+    s.tracks.push_back (extra);
+    expect (SessionFile::save (s, file).wasOk() && SessionFile::load (file, loaded).failed());
+    expect (Edit::deleteTrack (loaded, channelDub) && ! Edit::addInputTrack (loaded, 0, true).isNull());
+}
+
+void StudioTests::deviceInputs()
+{
+    beginTest ("the input picker uses the channel-card labels and lists the mixer channels using either side");
+    RecordingSession rig;
+    auto& c = rig.control;
+    const auto mic = rig.doc.getSession().channels.front().id;
+    rig.doc.setChannelInput (mic, 2, true);
+    const auto choices = c.getInputChoices();
+    expect (choices.size() == 96);
+    if (choices.size() != 96) return;
+    const juce::StringArray vocal { "Vocal" }, names { "Analog L", "Analog R" };
+    expect (! choices[2].stereo && choices[2].first == 2 && choices[2].label == "3" && choices[2].channelNames == vocal
+            && choices[3].channelNames == vocal && choices[1].channelNames.isEmpty());
+    expect (choices[65].stereo && choices[65].first == 2 && choices[65].label == "3-4" && choices[65].channelNames == vocal
+            && choices.back().first == 62 && choices.back().label == "63-64");
+    expect (deviceChannelLabel (1, false, names) == "2  Analog R" && deviceChannelLabel (0, true, names) == "1-2  Analog L");
+    rig.doc.setChannelInput (mic, 0, false);
+    c.windowOpened();
+    c.setCollabSource (StudioEngine::CollabSource::raw);
+    const auto& s = c.getSession();
+    expect (c.canAddInputTrack());
+    const auto mono = c.addInputTrack (2, false);
+    const auto pair = c.addInputTrack (2, true);
+    expect (! mono.isNull() && ! pair.isNull() && c.isDirty() && c.undo() && ! s.findTrack (pair) && s.findTrack (mono)
+            && c.redo() && s.findTrack (pair) && s.findTrack (pair)->clips.empty());
+    if (! s.findTrack (mono) || ! s.findTrack (pair)) return;
+    c.toggleChannelOn (pair);
+    expect (! c.isChannelOn (pair) && rig.doc.getSession().findChannel (mic)->on && rig.doc.getSession().channels.size() == 1);
+
+    beginTest ("arming follows the active physical inputs, including both sides of a stereo pair at the same rate");
+    rig.mix.prepare (48000, 64, juce::BigInteger (0x5));   // enabled physical inputs 1 and 3
+    c.setRecArm (pair, true);
+    c.setRecArm (mono, true);
+    expect (s.findTrack (mono)->recArm && ! s.findTrack (pair)->recArm && ! c.hasRecordingInput (*s.findTrack (pair)));
+    rig.mix.prepare (48000, 64, juce::BigInteger (0xd));   // enabled 1, 3, 4, packed in three callback buffers
+    c.setRecArm (pair, true);
+    c.setRecArm (mic, true);
+    expect (c.hasRecordingInput (*s.findTrack (pair)) && s.findTrack (pair)->recArm && c.canDuplicateTrack (mono));
+
+    beginTest ("mixer and standalone mono/stereo takes share frame zero of each block; unused live inputs do not reach any output");
+    constexpr int frames = 480, start = 19;
+    juce::AudioBuffer<float> input (3, frames), output (2, frames);
+    input.clear();
+    const auto render = [&] {
+        rig.mix.renderBlock (input.getArrayOfReadPointers(), 3, output.getArrayOfWritePointers(), 2, frames);
+    };
+    rig.doc.setChannelOn (mic, false);
+    render();   // finish the mic OFF ramp
+    rig.mix.setObsEnabled (true);
+    ObsRing obs (rig.ringName);
+    collab::CollabTransport transport;
+    rig.mix.getCollab().attach (transport);
+    rig.mix.getCollab().setConnected (true);
+    for (int i = 0; i < frames; ++i)
+    {
+        input.setSample (0, i, (i % 17 + 1) / 128.0f);
+        input.setSample (1, i, (i % 47 + 1) / 128.0f);
+        input.setSample (2, i, -(i % 53 + 1) / 128.0f);
+    }
+    c.setPlayhead (start);
+    expect (c.record().isEmpty() && c.isRecording());
+    expect (! c.canAddInputTrack() && c.addInputTrack (4, false).isNull() && ! c.canDeleteTrack (mono)
+            && ! c.deleteTrack (mono) && ! c.canDuplicateTrack (pair) && c.duplicateTrack (pair).isNull());
+    render();
+    auto live = rig.mix.getStudio().takesInProgress();
+    expect (live.size() == 3 && std::all_of (live.begin(), live.end(), [=] (const auto& take) {
+        return take.second.position == start && take.second.length == frames;
+    }));
+    expect (output.getMagnitude (0, frames) == 0.0f && obs.silent());
+    int packets = 0;
+    rig.mix.getCollab().drain ([&] (const collab::Header& h, const uint8_t* data) {
+        ++packets;
+        expect (packetEquals (h, data, 0, 0));
+    });
+    expect (packets > 0 && c.readInputLevel (mono, 0) == input.getMagnitude (1, 0, frames)
+            && c.readInputLevel (pair, 1) == input.getMagnitude (2, 0, frames));
+    c.stop();
+    for (const auto id : { mic, mono, pair })
+    {
+        const auto* t = s.findTrack (id);
+        expect (t && t->clips.size() == 1);
+        if (! t || t->clips.size() != 1) return;
+        const auto& take = t->clips.front();
+        auto r = readWave (take.file);
+        expect (take.position == start && take.length == frames && take.name == t->name + "_01" && r
+                && r->bitsPerSample == 24 && r->sampleRate == 48000 && r->lengthInSamples == frames && r->numChannels == (id == pair ? 2u : 1u));
+        if (! r || r->lengthInSamples != frames) return;
+        const auto pcm = decoded (*r);
+        bool same = true;
+        for (int ch = 0; ch < pcm.getNumChannels(); ++ch)
+            for (int i = 0; i < frames; ++i)
+                same &= pcm.getSample (ch, i) == input.getSample ((id == mic ? 0 : 1) + ch, i);
+        expect (same, t->name);
+    }
+
+    beginTest ("recorded device tracks retain their takes through delete, undo, offline playback and export");
+    const auto takeId = s.findTrack (pair)->clips[0].id;
+    c.setSelection ({ start, start + frames, { pair } });
+    expect (c.deleteTrack (pair) && c.getSelection().tracks.empty() && c.undo() && s.findClip (takeId).first == s.findTrack (pair));
+    rig.mix.prepare (48000, 64, juce::BigInteger (1));
+    expect (! s.findTrack (mono)->recArm && ! s.findTrack (pair)->recArm && ! c.hasRecordingInput (*s.findTrack (pair)));
+    c.setRecArm (pair, true);
+    expect (! s.findTrack (pair)->recArm && c.canDeleteTrack (pair));
+    c.setSolo (pair, true);
+    c.setPlayhead (start);
+    c.togglePlay();
+    rig.mix.renderBlock (nullptr, 0, output.getArrayOfWritePointers(), 2, frames);
+    bool stereoPlays = true;
+    for (int i = 0; i < frames; ++i)
+        stereoPlays &= output.getSample (0, i) == input.getSample (1, i) && output.getSample (1, i) == input.getSample (2, i);
+    expect (stereoPlays);
+    c.stop();
+    ExportOptions options;
+    options.folder = rig.temp.path;
+    const auto exported = exportTracks (s, options);
+    expect (exported.result.wasOk() && exported.files.size() == 3
+            && exported.folder.getChildFile (s.findTrack (pair)->name + ".wav").existsAsFile());
+    rig.mix.prepare (48000, 64, juce::BigInteger (0xd));
+    render();
+    expect (! s.findTrack (pair)->recArm && c.readInputLevel (pair, 1) == input.getMagnitude (2, 0, frames));
+    c.windowClosed();
+    render();
+    expect (c.readInputLevel (pair, 1) == 0.0f);
+}
+
+void StudioTests::reopenArmedInputs()
+{
+    beginTest ("armed device inputs survive a buffer change and only a missing input disarms on reopen");
+    RecordingSession rig;
+    auto& c = rig.control;
+    const auto& s = c.getSession();
+    const juce::BigInteger both (3);
+    rig.mix.prepare (48000, 64, both);
+    const auto one = c.addInputTrack (0, false), two = c.addInputTrack (1, false);
+    expect (! one.isNull() && ! two.isNull());
+    if (one.isNull() || two.isNull()) return;
+    c.setRecArm (one, true);
+    c.setRecArm (two, true);
+    rig.mix.shutdown();
+    expect (s.findTrack (one)->recArm && s.findTrack (two)->recArm && ! c.hasRecordingInput (*s.findTrack (two)));
+    rig.mix.prepare (48000, 128, both);
+    expect (s.findTrack (one)->recArm && s.findTrack (two)->recArm);
+    expect (c.record().isEmpty());
+    juce::AudioBuffer<float> input (2, 64), out (2, 64);
+    input.clear();
+    input.setSample (1, 0, 0.5f);
+    rig.mix.renderBlock (input.getArrayOfReadPointers(), 2, out.getArrayOfWritePointers(), 2, 64);
+    c.stop();
+    expect (s.findTrack (one)->clips.size() == 1 && s.findTrack (two)->clips.size() == 1);
+
+    rig.mix.shutdown();
+    rig.mix.prepare (48000, 128, juce::BigInteger (1));
+    expect (s.findTrack (one)->recArm && ! s.findTrack (two)->recArm);
+}
+
+void StudioTests::mixerStereoPairs()
+{
+    beginTest ("two mixer channels on stereo 2-3 offer one ordered input choice with both names");
+    RecordingSession rig;
+    auto& c = rig.control;
+    const auto vocal = rig.doc.getSession().channels.front().id;
+    const auto room = rig.doc.addChannel();
+    rig.doc.renameChannel (room, "Room");
+    rig.mix.prepare (48000, 64, juce::BigInteger (15));
+    rig.doc.setChannelInput (vocal, 1, false);
+    const auto standardCount = c.getInputChoices().size();
+    rig.doc.setChannelInput (vocal, 1, true);
+    rig.doc.setChannelInput (room, 1, true);
+    const auto choices = c.getInputChoices();
+    const auto isTwoThree = [] (const auto& item) { return item.stereo && item.first == 1; };
+    expect (choices.size() == standardCount + 1 && std::count_if (choices.begin(), choices.end(), isTwoThree) == 1);
+    const auto pair = std::find_if (choices.begin(), choices.end(), isTwoThree);
+    if (pair != choices.end())
+    {
+        expect (pair != choices.begin() && (pair - 1)->stereo && (pair - 1)->first == 0
+                && pair + 1 != choices.end() && (pair + 1)->stereo && (pair + 1)->first == 2);
+        expect (pair->label == "2-3" && pair->channelNames == juce::StringArray { "Vocal", "Room" });
+        const auto id = c.addInputTrack (pair->first, pair->stereo);
+        const auto* t = c.getSession().findTrack (id);
+        expect (t && t->kind() == TrackKind::deviceInput && t->deviceInputFirst == 1 && t->stereo && c.hasRecordingInput (*t));
+    }
+    rig.mix.prepare (48000, 64, juce::BigInteger (3));   // input 3 is absent
+    const auto limited = c.getInputChoices();
+    expect (std::none_of (limited.begin(), limited.end(), isTwoThree));
+}
+
+void StudioTests::duplicateOfflineTracks()
+{
+    beginTest ("a session opened on a smaller device can duplicate regions from device and mixer tracks");
+    RecordingSession rig;
+    auto& c = rig.control;
+    auto recorded = c.getSession();
+    const auto mic = recorded.tracks.front().id;
+    rig.doc.setChannelInput (mic, 2, false);
+    const auto input = Edit::addInputTrack (recorded, 2, false);
+    expect (Edit::placeTake (recorded, mic, wave (rig.temp.path, "Mixer guide", 0.25f, 0, 1, 64))
+            && Edit::placeTake (recorded, input, wave (rig.temp.path, "Input guide", 0.5f, 0, 1, 64)));
+    const auto file = rig.temp.path.getChildFile ("Voices.lmrec");
+    rig.mix.prepare (48000, 64, juce::BigInteger (3));
+    expect (SessionFile::save (recorded, file).wasOk() && c.open (file).wasOk());
+    const auto& s = c.getSession();
+    for (const auto sourceId : { input, mic })
+    {
+        expect (c.canDuplicateTrack (sourceId));
+        const auto copyId = c.duplicateTrack (sourceId);
+        const auto* source = s.findTrack (sourceId);
+        const auto* copy = s.findTrack (copyId);
+        expect (source && copy && source->clips.size() == 1 && copy->clips.size() == 1
+                && source->clips[0].file == copy->clips[0].file && source->clips[0].id != copy->clips[0].id);
+        if (sourceId == input && source && copy)
+        {
+            c.setRecArm (sourceId, true);
+            c.setRecArm (copyId, true);
+            expect (! source->recArm && ! copy->recArm);
+        }
+    }
+}
 
 void StudioTests::engine()
 {
@@ -433,7 +930,7 @@ void StudioTests::engine()
         for (int t = 0; t < 2; ++t)
         {
             const auto& take = takes[static_cast<size_t> (t)];
-            expect (take.first == m.channels[static_cast<size_t> (t)].id && take.second.position == 19);
+            expect (take.first == s.tracks[static_cast<size_t> (t)].id && take.second.position == 19);
             auto reader = readWave (take.second.file);
             expect (reader && reader->bitsPerSample == 24 && reader->numChannels == static_cast<unsigned> (t + 1)
                     && reader->sampleRate == 48000 && reader->lengthInSamples == input.getNumSamples());
@@ -640,6 +1137,103 @@ void StudioTests::engine()
         render(); render();
         expectWithinAbsoluteError (sent[239], 0.125f, 1.0e-6f);
     }
+}
+
+void StudioTests::overdub()
+{
+    beginTest ("duplicating a mic is one session edit; both headers switch the same mixer channel");
+    RecordingSession rig;
+    auto& c = rig.control;
+    const auto& s = c.getSession();
+    const auto mic = rig.doc.getSession().channels.front().id;
+    const auto micName = juce::String::fromUTF8 ("메인 마이크");
+    rig.doc.renameChannel (mic, micName);
+    const auto folder = rig.temp.path.getChildFile ("Dubbing");
+    expect (folder.createDirectory().wasOk() && c.useFolder (folder).wasOk());
+    const auto own = s.tracks.front().id;
+    expect (c.canDuplicateTrack (own) && ! c.canDeleteTrack (own) && ! c.deleteTrack (own));
+    const auto dub = c.duplicateTrack (own);
+    expect (! dub.isNull() && c.isDirty() && rig.doc.getSession().channels.size() == 1);
+    if (! s.findTrack (dub)) return;
+    c.setSelection ({ 0, 0, { dub } });
+    expect (c.undo() && ! c.isDirty() && ! c.canUndo() && c.getSelection().tracks.empty());
+    expect (c.redo() && c.canDuplicateTrack (dub) && c.canDeleteTrack (dub) && s.findTrack (dub)->clips.empty());
+    c.toggleChannelOn (dub);
+    expect (! c.isChannelOn (own) && ! c.isChannelOn (dub) && ! rig.doc.getSession().findChannel (mic)->on);
+    c.toggleChannelOn (own);
+    expect (c.isChannelOn (own) && c.isChannelOn (dub) && rig.doc.getSession().findChannel (mic)->on);
+
+    beginTest ("two armed rows of one mic produce separate PCM24 files with the same raw frames");
+    c.setRecArm (own, true);
+    c.setRecArm (dub, true);
+    constexpr int frames = 64;
+    rig.mix.setMonitorMuted (true);
+    rig.mix.prepare (48000, frames);   // start with live monitoring fully muted to measure region playback
+    juce::AudioBuffer<float> input (1, frames), out (2, frames);
+    for (int i = 0; i < frames; ++i) input.setSample (0, i, (i + 1) / 256.0f);
+    const auto render = [&] { rig.mix.renderBlock (input.getArrayOfReadPointers(), 1, out.getArrayOfWritePointers(), 2, frames); };
+    expect (c.record().isEmpty() && c.isRecording());
+    expect (! c.canDuplicateTrack (own) && ! c.canDeleteTrack (dub) && c.duplicateTrack (own).isNull() && ! c.deleteTrack (dub));
+    render();
+    auto live = rig.mix.getStudio().takesInProgress();
+    expect (live.size() == 2 && live[0].first == own && live[1].first == dub
+            && live[0].second.length == frames && live[1].second.length == frames);
+    c.stop();
+    expect (s.findTrack (own)->clips.size() == 1 && s.findTrack (dub)->clips.size() == 1);
+    if (s.findTrack (own)->clips.empty() || s.findTrack (dub)->clips.empty()) return;
+    const auto guide = s.findTrack (own)->clips.front(), firstDub = s.findTrack (dub)->clips.front();
+    expect (guide.file.getFileName() == micName + "_01.wav" && firstDub.file.getFileName() == micName + " 2_01.wav");
+    for (const auto& clip : { guide, firstDub })
+    {
+        auto wav = readWave (clip.file);
+        expect (wav && wav->bitsPerSample == 24 && wav->sampleRate == 48000 && wav->numChannels == 1 && wav->lengthInSamples == frames);
+        if (! wav || wav->lengthInSamples != frames) return;
+        const auto raw = decoded (*wav);
+        expect (std::equal (input.getReadPointer (0), input.getReadPointer (0) + frames, raw.getReadPointer (0)));
+    }
+
+    beginTest ("punching only the duplicate plays the original region and replaces only the duplicate's region");
+    c.setPlayhead (0);
+    c.setRecArm (own, false);
+    expect (! s.findTrack (own)->recArm && s.findTrack (dub)->recArm && c.record().isEmpty());
+    input.applyGain (-1.0f);
+    render();
+    live = rig.mix.getStudio().takesInProgress();
+    expect (live.size() == 1 && live.front().first == dub && live.front().second.position == 0 && live.front().second.length == frames);
+    for (int ch = 0; ch < 2; ++ch)
+        expect (std::equal (input.getReadPointer (0), input.getReadPointer (0) + frames, out.getReadPointer (ch),
+                            [] (float in, float played) { return played == -in; }));
+    c.stop();
+    expect (s.findTrack (own)->clips.front().id == guide.id && s.findTrack (dub)->clips.size() == 1 && ! s.findClip (firstDub.id).second);
+    const auto finalDub = s.findTrack (dub)->clips.front();
+    expect (finalDub.file.getFileName() == micName + " 2_02.wav" && finalDub.position == 0 && finalDub.length == frames);
+    auto wav = readWave (finalDub.file);
+    expect (wav && wav->lengthInSamples == frames);
+    if (wav && wav->lengthInSamples == frames)
+    {
+        const auto raw = decoded (*wav);
+        expect (std::equal (input.getReadPointer (0), input.getReadPointer (0) + frames, raw.getReadPointer (0)));
+    }
+    ExportOptions options; options.folder = rig.temp.path.getChildFile ("Export");
+    const auto result = exportTracks (s, options);
+    expect (result.result.wasOk() && result.files.size() == 2
+            && result.files[0].getFileName() == micName + ".wav" && result.files[1].getFileName() == micName + " 2.wav");
+
+    beginTest ("deleting a duplicate prunes the selection; one undo restores its identity, controls and recorded region");
+    c.setTrackHeight (dub, 170);
+    c.setSolo (dub, true);
+    c.setMute (dub, true);
+    expect (! s.findTrack (own)->solo && ! s.findTrack (own)->mute && s.findTrack (own)->height == Track::defaultHeight);
+    c.setRecArm (own, true);
+    expect (c.save().wasOk() && c.open (c.getFile()).wasOk() && ! s.findTrack (own)->recArm && ! s.findTrack (dub)->recArm);
+    c.setSelection ({ 0, frames, { own, dub } });
+    expect (c.deleteTrack (dub) && c.isDirty() && ! s.findTrack (dub) && c.getSelection().tracks == std::vector<juce::Uuid> { own });
+    expect (c.undo() && ! c.canUndo() && ! c.isDirty() && s.findTrack (dub));
+    const auto* restored = s.findTrack (dub);
+    expect (restored && restored->clips.size() == 1 && restored->clips.front().id == finalDub.id && restored->clips.front().file == finalDub.file
+            && restored->height == 170 && restored->solo && restored->mute);
+    c.setSelection ({ 0, frames, { dub } });
+    expect (c.redo() && ! s.findTrack (dub) && c.getSelection().tracks.empty());
 }
 
 void StudioTests::exports()
@@ -937,7 +1531,7 @@ void StudioTests::firstSave()
     const auto fileId = original.getFileIdentifier();
     const auto working = control.getWorkingFolder();
     expect (control.getExportFolder() == working);   // a session not saved yet exports beside its takes
-    const auto track = control.getSession().tracks.front().channelId;
+    const auto track = control.getSession().tracks.front().id;
     control.setSelection ({ 24, 24, { track } });
     expect (control.split() && control.setFades (rig.clips().front().id, 6, 0) && control.undo());
     control.setSelection ({ 4, 12, { track } });
@@ -1045,7 +1639,7 @@ void StudioTests::saveRollback()
         lock.reset();
         expectRestored();
     }
-    control.setSelection ({ 64, 128, { control.getSession().tracks.front().channelId } });
+    control.setSelection ({ 64, 128, { control.getSession().tracks.front().id } });
     expect (control.remove() && rig.clips().size() == 1);
     {
         auto locked = second.createOutputStream(); // now only undo refers to this take
@@ -1086,7 +1680,7 @@ void StudioTests::savedCopy()
     const auto lost = rig.clips().back().file, kept = rig.clips().front().file;
     expect (lost.deleteFile() && kept.existsAsFile());
     expect (control.setFades (rig.clips().back().id, 0, 6) && control.save().wasOk());   // its region still there
-    control.setSelection ({ 64, 128, { control.getSession().tracks.front().channelId } });
+    control.setSelection ({ 64, 128, { control.getSession().tracks.front().id } });
     expect (control.remove() && rig.clips().size() == 1 && control.save().wasOk());      // only undo holds it now
     const auto elsewhere = rig.temp.path.getChildFile ("missing copy/Vocal.lmrec");
     expect (control.saveAs (elsewhere).wasOk()
@@ -1108,7 +1702,7 @@ void StudioTests::recordingEdits()
     expect (rig.take() && rig.clips().size() == 1);
     if (rig.clips().empty()) return;
     const auto original = rig.clips().front();
-    const auto track = control.getSession().tracks.front().channelId;
+    const auto track = control.getSession().tracks.front().id;
     expect (control.setFades (original.id, 5, 6) && control.undo() && control.canUndo() && control.canRedo());
     expect (control.record().isEmpty() && control.isRecording());
     control.setSelection ({ 5, 13, { track } });
@@ -1151,7 +1745,7 @@ void StudioTests::deviceRate()
     RecordingSession rig;
     auto& c = rig.control;
     c.newSession();
-    const auto track = c.getSession().tracks.front().channelId;
+    const auto track = c.getSession().tracks.front().id;
     c.setSelection ({ 480000, 576000, { track } });
     rig.mix.prepare (96000, 64);
     c.windowOpened();
@@ -1176,7 +1770,7 @@ void StudioTests::punchIn()
     RecordingSession rig;
     auto& c = rig.control;
     auto session = c.getSession();
-    const auto id = session.tracks.front().channelId;
+    const auto id = session.tracks.front().id;
     session.tracks.front().clips = { wave (rig.temp.path, "Guide", 0.375f, 0, 1, 48000) };
     const auto file = rig.temp.path.getChildFile ("punch/Session.lmrec");
     expect (SessionFile::save (session, file).wasOk() && c.open (file).wasOk());
@@ -1219,7 +1813,7 @@ void StudioTests::folders()
     auto& c = rig.control;
     const auto parent = rig.temp.path.getChildFile ("Sessions");
     const auto folder = parent.getChildFile ("  First session");
-    beginTest ("empty folder immediately owns a clean v1 session with a sanitised name and the current mics");
+    beginTest ("empty folder immediately owns a clean v2 session with a sanitised name and the current mics");
     expect (c.getSessionChooserDirectory() == rig.temp.path);
     expect (folder.createDirectory().wasOk());
     rig.doc.addChannel();
@@ -1277,7 +1871,7 @@ void StudioTests::backups()
     const auto fileAt = [&] (int step) {
         return backups.getChildFile ("Voice.bak." + (start + juce::RelativeTime::minutes (3 * step)).formatted ("%Y-%m-%d_%H-%M-%S") + ".lmrec");
     };
-    const auto id = c.getSession().tracks.front().channelId;
+    const auto id = c.getSession().tracks.front().id;
     c.windowOpened();
     tick (0);
     expect (! backups.exists());
@@ -1330,7 +1924,7 @@ void StudioTests::backups()
     const auto oldFile = c.getFile();
     const auto relativeTake = rig.clips().front().file.getRelativePathFrom (folder);
     const auto json = juce::JSON::parse (fileAt (19));
-    expect (json["version"] == juce::var (1) && json["originalSessionFile"].toString() == oldFile.getFileName()
+    expect (json["version"] == juce::var (2) && json["originalSessionFile"].toString() == oldFile.getFileName()
             && json["tracks"][0]["clips"][0]["file"].toString() == relativeTake.replaceCharacter ('\\', '/'));
     c.newSession();
     const auto moved = rig.temp.path.getChildFile ("Moved");
@@ -1350,7 +1944,7 @@ void StudioTests::heightsAndStop()
 {
     RecordingSession rig;
     auto& c = rig.control;
-    const auto id = c.getSession().tracks.front().channelId;
+    const auto id = c.getSession().tracks.front().id;
     const auto file = rig.temp.path.getChildFile ("Height/Height.lmrec");
     beginTest ("track height is clamped, saved and independent of edit history and channel sync");
     c.setTrackHeight (id, 10);
@@ -1416,10 +2010,11 @@ void StudioTests::imports()
     const auto session = rig.temp.path.getChildFile ("Import");
     const auto sources = rig.temp.path.getChildFile ("Sources");
     const auto audio = session.getChildFile ("Audio Files");
-    const auto row1 = rig.doc.addChannel();
     rig.doc.addChannel();
     expect (session.createDirectory().wasOk() && sources.createDirectory().wasOk() && c.useFolder (session).wasOk());
-    const auto row0 = c.getSession().tracks.front().channelId;
+    const auto row0 = c.getSession().tracks.front().id;
+    const auto row1 = c.duplicateTrack (row0);
+    expect (! row1.isNull() && c.save().wasOk() && c.open (c.getFile()).wasOk());
     const auto signal = [] (int channel, int frame, int rate) {
         return static_cast<float> (0.3 * std::sin (juce::MathConstants<double>::twoPi * (channel + 1) * 440 * frame / rate));
     };
@@ -1568,6 +2163,15 @@ void StudioTests::imports()
     }
 }
 
+static StudioTests duplicateGroup ("Duplicate track edits", &StudioTests::duplicateEdits);
+static StudioTests duplicateFileGroup ("Duplicate track files", &StudioTests::duplicateFiles);
+static StudioTests duplicateMediaGroup ("Duplicated regions", &StudioTests::duplicateMedia);
+static StudioTests deviceTrackGroup ("Device input tracks", &StudioTests::deviceTracks);
+static StudioTests deviceInputGroup ("Device input recording", &StudioTests::deviceInputs);
+static StudioTests reopenArmedInputsGroup ("Reopen armed inputs", &StudioTests::reopenArmedInputs);
+static StudioTests mixerStereoPairsGroup ("Mixer stereo input pairs", &StudioTests::mixerStereoPairs);
+static StudioTests duplicateOfflineTracksGroup ("Duplicate offline tracks", &StudioTests::duplicateOfflineTracks);
+static StudioTests overdubGroup ("Overdub", &StudioTests::overdub);
 static StudioTests importGroup ("Audio import", &StudioTests::imports);
 static StudioTests folderGroup ("Session folders", &StudioTests::folders);
 static StudioTests backupGroup ("Automatic backups", &StudioTests::backups);

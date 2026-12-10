@@ -3,6 +3,7 @@
 #include "../Localisation.h"
 #include "../recording/RecordingTypes.h"
 #include <juce_events/juce_events.h>
+#include <array>
 
 namespace gocue::livemix::studio
 {
@@ -22,7 +23,7 @@ public:
         const bool solo = std::any_of (s.tracks.begin(), s.tracks.end(), [] (const auto& t) { return t.solo; });
         for (const auto& t : s.tracks)
             if (! t.clips.empty() && t.clips.back().end() > from && ! t.mute && (! solo || t.solo)
-                && std::none_of (recording.begin(), recording.end(), [&] (const auto& take) { return take.first == t.channelId; }))
+                && std::none_of (recording.begin(), recording.end(), [&] (const auto& take) { return take.first == t.id; }))
             {
                 readers.emplace_back (t);
                 end = std::max (end, t.clips.back().end());
@@ -94,6 +95,12 @@ private:
 
 enum class End { running, stop, device, overflow, disk };
 
+// JUCE packs enabled physical inputs into the callback's pointer array, in device order.
+int inputBufferIndex (juce::uint64 active, int first) noexcept
+{
+    return juce::countNumberOfBits (active & ((juce::uint64 (1) << first) - 1));
+}
+
 class Capture final : private juce::Thread
 {
 public:
@@ -110,17 +117,19 @@ public:
             if (t->writer.createdFile() && t->written.load() == 0) t->clip.file.deleteFile();
         }
     }
-    juce::Result open (const Session& s, const juce::File& folder, Frames from)
+    juce::Result open (const Session& s, const juce::File& folder, Frames from, juce::uint64 activeInputs)
     {
         const auto cannotWrite = [&] { return juce::Result::fail (trf ("녹음 폴더에 쓸 수 없습니다. {0}", folder.getFullPathName())); };
         if (folder == juce::File() || folder.createDirectory().failed()) return cannotWrite();
         int lanes = 0;
         for (const auto& t : s.tracks)
-            if (t.recArm && t.hasChannel)
+            if (t.recArm && t.hasRecordingInput (activeInputs))
             {
-                if (tracks.size() == Session::maxTracks) break;
+                if (tracks.size() == Session::maxRecordingTracks) break;
                 auto& dest = *tracks.emplace_back (std::make_unique<Target>());
-                dest.id = t.channelId;
+                dest.trackId = t.id;
+                dest.channelId = t.channelId;
+                if (t.kind() == TrackKind::deviceInput) dest.deviceBuffer = inputBufferIndex (activeInputs, t.deviceInputFirst);
                 dest.clip.fileChannels = t.stereo ? 2 : 1;
                 dest.clip.position = from;
                 dest.lane = lanes;
@@ -146,8 +155,8 @@ public:
     }
     bool running() const noexcept { return ending.load() == End::running; }
 
-    // The graph lock already covers begin/input/commit. One FIFO reservation covers every armed channel.
-    void begin (int n) noexcept
+    // The graph lock already covers begin/input/commit. One FIFO reservation covers every armed track.
+    void begin (const float* const* inputs, int numInputs, int offset, int n) noexcept
     {
         count1 = count2 = 0;
         if (! running()) return;
@@ -158,22 +167,19 @@ public:
             end (End::overflow);
             return;
         }
-        for (auto& target : tracks) target->received = false;
+        for (auto& t : tracks)
+        {
+            t->received = false;
+            if (inputs && t->deviceBuffer >= 0 && t->deviceBuffer + t->clip.fileChannels <= numInputs)
+                receive (*t, inputs + t->deviceBuffer, offset);
+        }
     }
-    void input (const juce::Uuid& id, const juce::AudioBuffer<float>& source) noexcept
+    void input (const juce::Uuid& channelId, const juce::AudioBuffer<float>& source) noexcept
     {
         if (count1 + count2 == 0) return;
         for (auto& t : tracks)
-            if (t->id == id)
-            {
-                for (int ch = 0; ch < t->clip.fileChannels; ++ch)
-                {
-                    samples.copyFrom (t->lane + ch, index1, source, ch, 0, count1);
-                    if (count2) samples.copyFrom (t->lane + ch, index2, source, ch, count1, count2);
-                }
-                t->received = true;
-                break;
-            }
+            if (t->deviceBuffer < 0 && t->channelId == channelId)
+                receive (*t, source.getArrayOfReadPointers(), 0);
     }
     void commit() noexcept
     {
@@ -195,7 +201,7 @@ public:
         {
             auto clip = t->clip;
             clip.length = clip.fileLength = final ? t->written.load() : captured.load();
-            if (! final || clip.length > 0) result.emplace_back (t->id, std::move (clip));
+            if (! final || clip.length > 0) result.emplace_back (t->trackId, std::move (clip));
         }
         return result;
     }
@@ -208,13 +214,24 @@ public:
 private:
     struct Target
     {
-        juce::Uuid id;
+        juce::Uuid trackId, channelId;
+        int deviceBuffer = -1;
         Clip clip;
         int lane = 0;
         bool received = false;
         audio::WaveWriter writer;
         std::atomic<Frames> written { 0 };
     };
+    void receive (Target& t, const float* const* inputs, int offset) noexcept
+    {
+        if (! inputs[0] || (t.clip.fileChannels == 2 && ! inputs[1])) return;
+        for (int ch = 0; ch < t.clip.fileChannels; ++ch)
+        {
+            samples.copyFrom (t.lane + ch, index1, inputs[ch] + offset, count1);
+            if (count2) samples.copyFrom (t.lane + ch, index2, inputs[ch] + offset + count1, count2);
+        }
+        t.received = true;
+    }
     bool write (int start, int count)
     {
         for (auto& t : tracks)
@@ -290,6 +307,8 @@ struct StudioEngine::Impl
     std::unique_ptr<Playback> player;
     std::unique_ptr<Capture> capture;
     std::atomic<int> source { -1 };
+    std::atomic<juce::uint64> activeInputs { 0 }, meteredInputs { 0 };
+    std::array<std::atomic<float>, MixSession::maxDeviceChannels> inputPeaks {};
     double rate = 0, ratio = 1, recordedRate = 0;
     int block = 0;
     unsigned generation = 0;
@@ -307,13 +326,16 @@ StudioEngine::~StudioEngine()
 }
 PeakStore& StudioEngine::getPeaks() noexcept { return impl->peaks; }
 void StudioEngine::useGraphLock (juce::CriticalSection& lock) { impl->lock = &lock; }
-void StudioEngine::prepare (double rate, int block)
+void StudioEngine::prepare (double rate, int block, const juce::BigInteger& activeInputs)
 {
+    const auto mask = activeInputs.getBitRangeAsInt (0, 32) | (juce::uint64 (activeInputs.getBitRangeAsInt (32, 32)) << 32);
     bool notifyController;
     {
         const juce::ScopedLock guard (*impl->lock);
         if (impl->capture) impl->capture->end (End::device);
-        notifyController = (impl->playing && ! impl->capture) || (rate > 0 && rate != impl->rate);
+        notifyController = (impl->playing && ! impl->capture) || (rate > 0 && rate != impl->rate) || mask != activeDeviceInputs();
+        impl->activeInputs.store (mask, std::memory_order_relaxed);
+        for (auto& peak : impl->inputPeaks) peak.store (0.0f, std::memory_order_relaxed);
         impl->playing = false;   // keep the last rendered cursor until the controller handles the stop
         impl->rate = rate;
         impl->block = block;
@@ -321,11 +343,16 @@ void StudioEngine::prepare (double rate, int block)
     if (notifyController)
     {
         auto* messages = juce::MessageManager::getInstanceWithoutCreating();
-        if (messages && messages->isThisTheMessageThread()) deviceRateChanges.sendSynchronousChangeMessage();
-        else deviceRateChanges.sendChangeMessage();
+        if (messages && messages->isThisTheMessageThread()) deviceChanges.sendSynchronousChangeMessage();
+        else deviceChanges.sendChangeMessage();
     }
 }
-void StudioEngine::deviceStopped() { prepare (0, 0); }
+void StudioEngine::deviceStopped() { prepare (0, 0, {}); }
+juce::uint64 StudioEngine::activeDeviceInputs() const noexcept { return impl->activeInputs.load (std::memory_order_relaxed); }
+float StudioEngine::readDeviceInputLevel (int first) noexcept
+{
+    return impl->inputPeaks[static_cast<size_t> (first)].exchange (0.0f, std::memory_order_relaxed);
+}
 double StudioEngine::takeRate() const noexcept { return impl->recordedRate; }
 double StudioEngine::deviceRate() const
 {
@@ -336,6 +363,9 @@ double StudioEngine::deviceRate() const
 void StudioEngine::setSession (const Session& s)
 {
     impl->session = s;
+    juce::uint64 metered = 0;
+    for (const auto& t : s.tracks) metered |= t.deviceInputMask();
+    impl->meteredInputs.store (metered, std::memory_order_relaxed);
     Frames position;
     int block;
     double ratio;
@@ -381,15 +411,17 @@ juce::String StudioEngine::record (Frames from, const juce::File& folder)
     if (impl->capture) return tr ("이전 테이크를 먼저 정지해 주세요.");
     double rate;
     int block;
+    juce::uint64 activeInputs;
     {
         const juce::ScopedLock guard (*impl->lock);
         rate = impl->rate; block = impl->block;
+        activeInputs = activeDeviceInputs();
     }
     if (rate <= 0) return tr ("오디오 장치가 멈춰 있습니다.");
     const auto& s = impl->session;
     if ((s.rateEstablished || s.length() > 0) && s.sampleRate != rate)
         return trf ("장치 레이트({0} Hz)가 세션 레이트({1} Hz)와 다릅니다.", juce::String (rate), juce::String (s.sampleRate));
-    if (std::none_of (s.tracks.begin(), s.tracks.end(), [] (const auto& t) { return t.recArm && t.hasChannel; }))
+    if (std::none_of (s.tracks.begin(), s.tracks.end(), [activeInputs] (const auto& t) { return t.recArm && t.hasRecordingInput (activeInputs); }))
         return tr ("녹음 대기 중인 마이크 트랙이 없습니다.");
     const auto serial = impl->generation + 1;
     auto next = std::make_unique<Capture> (impl->peaks, rate, block,
@@ -405,10 +437,10 @@ juce::String StudioEngine::record (Frames from, const juce::File& folder)
             });
         });
     from = std::max<Frames> (0, from);
-    if (const auto result = next->open (s, folder, from); result.failed()) return result.getErrorMessage();
+    if (const auto result = next->open (s, folder, from, activeInputs); result.failed()) return result.getErrorMessage();
     auto player = std::make_unique<Playback> (s, next->clips (false), from, 1.0, block);
     const juce::ScopedLock guard (*impl->lock);
-    if (impl->rate != rate || impl->block != block) return tr ("녹음 준비 중 오디오 장치가 바뀌었습니다.");
+    if (impl->rate != rate || impl->block != block || activeInputs != activeDeviceInputs()) return tr ("녹음 준비 중 오디오 장치가 바뀌었습니다.");
     impl->generation = serial;
     impl->capture = std::move (next);
     impl->player.swap (player);
@@ -466,13 +498,27 @@ std::optional<StudioEngine::CollabSource> StudioEngine::collabSource() const noe
     const auto s = impl->source.load (std::memory_order_relaxed);
     return s < 0 ? std::nullopt : std::optional (static_cast<CollabSource> (s));
 }
-void StudioEngine::beginChunk (int n) noexcept
+void StudioEngine::beginChunk (const float* const* inputs, int numInputs, int offset, int n) noexcept
 {
-    if (impl->capture) impl->capture->begin (n);
+    if (impl->capture) impl->capture->begin (inputs, numInputs, offset, n);
+    if (! inputs || ! collabSource()) return;   // meters run while the studio window is open
+    const auto active = activeDeviceInputs();
+    auto metered = impl->meteredInputs.load (std::memory_order_relaxed) & active;
+    for (int first = 0; metered != 0; ++first, metered >>= 1)
+    {
+        if ((metered & 1) == 0) continue;
+        const int index = inputBufferIndex (active, first);
+        if (index >= numInputs || ! inputs[index]) continue;
+        const auto range = juce::FloatVectorOperations::findMinAndMax (inputs[index] + offset, n);
+        const float peak = std::max (-range.getStart(), range.getEnd());
+        auto& cell = impl->inputPeaks[static_cast<size_t> (first)];
+        float held = cell.load (std::memory_order_relaxed);
+        while (std::isfinite (peak) && peak > held && ! cell.compare_exchange_weak (held, peak, std::memory_order_relaxed)) {}
+    }
 }
-void StudioEngine::captureRaw (const juce::Uuid& id, const juce::AudioBuffer<float>& input) noexcept
+void StudioEngine::captureRaw (const juce::Uuid& channelId, const juce::AudioBuffer<float>& input) noexcept
 {
-    if (impl->capture) impl->capture->input (id, input);
+    if (impl->capture) impl->capture->input (channelId, input);
 }
 bool StudioEngine::finishChunk (juce::AudioBuffer<float>& output, int n) noexcept
 {

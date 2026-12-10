@@ -138,7 +138,7 @@ public:
         toolbar.setReturnToStart (controller.getReturnToStart());
         showPlaybackMonitor();
         timeline.contentChanged();   // the view stays inside the session; the headers and the bars follow
-        headers.repaint();
+        headers.contentChanged();
         updateTitle();
         owner.exportWindow->refresh();
     }
@@ -319,7 +319,7 @@ public:
     {
         std::vector<std::pair<juce::Uuid, int>> heights;   // first: setTrackHeight publishes the session each time
         for (const auto& track : controller.getSession().tracks)
-            heights.emplace_back (track.channelId, track.height);
+            heights.emplace_back (track.id, track.height);
         for (const auto& [id, height] : heights)
             controller.setTrackHeight (id, juce::roundToInt (bigger ? height * trackSizeStep : height / trackSizeStep));
     }

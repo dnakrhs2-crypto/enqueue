@@ -1,5 +1,29 @@
 [
   {
+    "ko": "입력 {0}",
+    "en": "Input {0}",
+    "ja": "入力 {0}",
+    "where": "livemix/src/studio/StudioModel.cpp"
+  },
+  {
+    "ko": "트랙 추가",
+    "en": "Add track",
+    "ja": "トラック追加",
+    "where": "livemix/src/ui/studio/StudioTrackHeaders.cpp"
+  },
+  {
+    "ko": "트랙 복제",
+    "en": "Duplicate track",
+    "ja": "トラック複製",
+    "where": "livemix/src/ui/studio/StudioTrackHeaders.cpp"
+  },
+  {
+    "ko": "트랙 삭제",
+    "en": "Delete track",
+    "ja": "トラック削除",
+    "where": "livemix/src/ui/studio/StudioTrackHeaders.cpp"
+  },
+  {
     "ko": "새로 만들기",
     "en": "New",
     "ja": "新規作成",

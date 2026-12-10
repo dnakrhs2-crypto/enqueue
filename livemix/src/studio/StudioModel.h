@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../MixModel.h"
 #include <juce_core/juce_core.h>
 
 #include <utility>
@@ -30,35 +31,49 @@ struct Clip
     Frames end() const noexcept { return position + length; }
 };
 
+enum class TrackKind { channel, channelDuplicate, deviceInput };
+
 struct Track
 {
     // maxHeight: a region about as tall as a maximised 1080p window's lanes (gom 2026-12-10 "트랙 확대 더 크게 까지
     // 가능하게 해" - 트랙 크기 is the region's height, not the time zoom); older versions clamp it to their 368 on open
     static constexpr int defaultHeight = 92, minHeight = 56, maxHeight = 800;
-    juce::Uuid channelId;       // the LiveMix mic channel it records (also the track's identity)
-    juce::String name;          // the channel's name (kept when the channel is gone)
-    bool stereo = false;        // the channel's width when last synced: what the next take records
-    bool hasChannel = true;     // false: the channel is gone from the LiveMix session - plays and exports, cannot record
+    juce::Uuid id;
+    juce::Uuid channelId = id;  // null on a device input track
+    int deviceInputFirst = -1;  // physical input number, zero-based; -1 for a mixer channel
+    int duplicateNumber = 0;    // 0 for the unsuffixed name, 2 and up for siblings on the same source
+    juce::String name;
+    bool stereo = false;        // width of the recording input
+    bool hasChannel = true;     // connected to a LiveMix mic channel; always false for a device input
     // ● (gom 2026-12-10 "레코딩 버튼 디폴트는 빠지게"): off on a new track and on every session opened. The transport's,
     // not an edit: no undo step, no unsaved change (the file still carries it, as older versions require)
     bool recArm = false, solo = false, mute = false;
     std::vector<Clip> clips;    // sorted by position, never overlapping
     int height = defaultHeight;
+
+    TrackKind kind() const noexcept
+    {
+        if (deviceInputFirst >= 0) return TrackKind::deviceInput;
+        return id == channelId ? TrackKind::channel : TrackKind::channelDuplicate;
+    }
+    juce::uint64 deviceInputMask() const noexcept;
+    bool hasRecordingInput (juce::uint64 activeDeviceInputs) const noexcept;
 };
 
 struct Session
 {
-    static constexpr int version = 1;
+    static constexpr int version = 2;
     static constexpr const char* fileExtension = ".lmrec";
-    static constexpr int maxTracks = 8;   // = MixSession::maxChannels
+    static constexpr int maxAddedTracks = 24;   // channel duplicates (including orphans) and device input tracks
+    static constexpr int maxRecordingTracks = MixSession::maxChannels + maxAddedTracks;
 
     double sampleRate = 48000.0;
     std::vector<Track> tracks;
     Frames playhead = 0;          // the edit cursor / insertion point, saved with the session
     bool rateEstablished = false; // the first take fixes the rate, even if all its clips are later deleted
 
-    Track* findTrack (const juce::Uuid& channelId) noexcept;
-    const Track* findTrack (const juce::Uuid& channelId) const noexcept;
+    Track* findTrack (const juce::Uuid& trackId) noexcept;
+    const Track* findTrack (const juce::Uuid& trackId) const noexcept;
     /** The clip and its track, or {nullptr, nullptr}. */
     std::pair<Track*, Clip*> findClip (const juce::Uuid& clipId) noexcept;
     std::pair<const Track*, const Clip*> findClip (const juce::Uuid& clipId) const noexcept;
@@ -70,7 +85,7 @@ struct Session
 struct Selection
 {
     Frames start = 0, end = 0;
-    std::vector<juce::Uuid> tracks;   // channel ids, top to bottom
+    std::vector<juce::Uuid> tracks;   // track ids, top to bottom
     bool isRange() const noexcept { return end > start && ! tracks.empty(); }
 };
 
@@ -107,7 +122,15 @@ namespace Edit
     /** Fade handles: clamped so fadeIn + fadeOut <= length. */
     bool setFades (Session&, const juce::Uuid& clip, Frames fadeIn, Frames fadeOut);
     /** A finished take on its track: it covers whatever it lands on (punch-in replaces, nothing shifts). */
-    bool placeTake (Session&, const juce::Uuid& channelId, const Clip& take);
+    bool placeTake (Session&, const juce::Uuid& trackId, const Clip& take);
+    bool canAddTrack (const Session&);
+    /** Adds an empty track fed directly by the specified device input(s). */
+    juce::Uuid addInputTrack (Session&, int first, bool stereo);
+    bool canDuplicateTrack (const Session&, const juce::Uuid& trackId);
+    /** Copies every region with a new clip id and a shared audio file. Returns a null UUID on refusal. */
+    juce::Uuid duplicateTrack (Session&, const juce::Uuid& trackId);
+    /** Removes an added track and its regions. The audio files remain available to undo. */
+    bool deleteTrack (Session&, const juce::Uuid& trackId);
 }
 
 /** Undo / redo by whole-session snapshots (a session is small). */
@@ -128,7 +151,7 @@ private:
     std::vector<Session> undoStack, redoStack;
 };
 
-/** The session file: JSON (UTF-8), version 1. A clip file inside the session file's folder is stored relative to it,
+/** The session file: JSON (UTF-8), reads versions 1 and 2. A clip file inside the session file's folder is stored relative to it,
     any other one absolute. Atomic save (temporary file, then replace). */
 namespace SessionFile
 {
@@ -147,9 +170,8 @@ struct ChannelInfo
     bool stereo = false;
 };
 
-/** Keeps the tracks in step with the LiveMix session's mic channels: their order, names and width. A new channel
-    comes in as a new track, ● off; a track whose channel is gone stays (hasChannel = false) after the others.
-    True when anything changed. */
+/** Orders live mic groups by mixer order and updates their names and widths. Device input tracks follow in
+    creation order, then disconnected mic groups. A new mic starts unarmed. True when anything changed. */
 bool syncTracks (Session&, const std::vector<ChannelInfo>& channels);
 
 } // namespace gocue::livemix::studio

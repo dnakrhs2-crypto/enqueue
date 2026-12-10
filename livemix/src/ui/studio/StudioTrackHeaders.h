@@ -20,6 +20,7 @@ public:
 
     /** The window's timer (30 Hz): the meters, and an I switched in the main window meanwhile. */
     void tick();
+    void contentChanged();
 
     /** The whole name under the mouse when its box shows it shortened; nothing elsewhere. */
     juce::String getTooltip() override;
@@ -49,6 +50,11 @@ private:
     static juce::String shownName (const juce::String& name);
     const Meter* meterFor (const juce::Uuid&) const noexcept;
     void selectTrack (int row, const juce::ModifierKeys&);
+    /** Right-click (gom 2026-12-11 A안): 트랙 추가 ▸ the device inputs, and on a track 트랙 복제 and 트랙 삭제.
+        row -1 = the empty area below the tracks (트랙 추가 only). */
+    void showTrackMenu (int row, juce::Point<int> screenPosition);
+    /** A track just added or duplicated: selected as a click on its name selects it, and scrolled into sight. */
+    void selectAndReveal (const juce::Uuid&);
     void paintTrack (juce::Graphics&, const Track&, int row, int top, bool chosen);
 
     StudioController& controller;
@@ -56,8 +62,7 @@ private:
     std::vector<Meter> meters;
     double lastTick = 0.0;
     juce::MouseCursor heightCursor { look::heightCursor() };
-    bool heightDragging = false;   // the track, its height and the mouse's y when the drag began
-    juce::Uuid heightTrack;
+    juce::Uuid heightTrack = juce::Uuid::null();   // the track, its height and the mouse's y when the drag began
     int heightFrom = 0;
     float heightFromY = 0.0f;
 

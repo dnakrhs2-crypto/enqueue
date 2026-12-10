@@ -53,9 +53,11 @@ public:
         down, here or in the headers. The row whose edge is at 'y' (this component's y, the headers' too), else -1. */
     int heightRowAt (int y) const noexcept;
     /** The edge lit in the lanes and the headers while the mouse is over it or drags it (-1: none). */
-    int getHeightHandle() const noexcept { return heightHandle; }
+    int getHeightHandle() const noexcept { return heightHandle.isNull() ? -1 : rowOf (heightHandle); }
     void setHeightHandle (int row);
     std::function<void()> onHeightHandleChanged;
+    /** A right-click below the last lane, at this screen position: the headers' 트랙 추가 menu. */
+    std::function<void (juce::Point<int>)> onEmptyAreaMenu;
 
     /** The window's timer: the playhead (a page on when it runs off the right while playing), a take growing, peaks
         read since the last tick. */
@@ -88,12 +90,11 @@ private:
     struct Drag
     {
         Zone zone = Zone::none;
-        int row = -1;
+        juce::Uuid track = juce::Uuid::null();
         juce::Uuid clip;
         Frames anchor = 0;   // the timeline frame under the mouse when it went down (may be < 0 left of zero)
         Frames clipPosition = 0, clipEnd = 0, fadeIn = 0, fadeOut = 0;
         bool gesture = false;
-        juce::Uuid track;          // a height drag's track, its height and the mouse's y when it went down
         int height = 0;
         float fromY = 0.0f;
     };
@@ -104,7 +105,7 @@ private:
     Frames frameAt (double x) const noexcept;
     Frames framesPerPixel() const noexcept;
     int rowFor (int y) const noexcept;   // the nearest row (-1 with no tracks)
-    int rowOf (const juce::Uuid& channelId) const noexcept;
+    int rowOf (const juce::Uuid& trackId) const noexcept;
     Hit zoneAt (juce::Point<int>) const;
     juce::MouseCursor cursorFor (Zone) const;
     void selectRows (Frames a, Frames b, int rowA, int rowB);
@@ -133,7 +134,8 @@ private:
     StudioEngine& engine;
     double pps = 10.0, start = 0.0;   // the mock's 10 px a second
     int scrollY = 0;
-    int waveScale = 1, heightHandle = -1;
+    int waveScale = 1;
+    juce::Uuid heightHandle = juce::Uuid::null();
     Drag drag;
     int lastPlayheadX = -100000;
     bool wasPlaying = false, wasRecording = false;

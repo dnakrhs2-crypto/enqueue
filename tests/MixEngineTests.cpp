@@ -1,6 +1,8 @@
 #include "MixEngine.h"
 #include "AudioBackends.h"
 #include "LiveMixSettings.h"
+#include "studio/StudioController.h"
+#include "livemix017/r5/RecorderChecks.h"
 #include "TestGainPlugin.h"
 #include "MuteGroups.h"
 #include "ui/SettingsDialog.h"
@@ -4076,5 +4078,48 @@ public:
     }
 };
 static LiveMixDeviceUiTests liveMixDeviceUiTests;
+
+class StudioInputPickerTests final : public juce::UnitTest
+{
+public:
+    StudioInputPickerTests() : UnitTest ("LiveMix Studio device input picker", "LiveMix") {}
+    void runTest() override
+    {
+        beginTest ("the same studio session follows ASIO and Windows inputs when the open device changes");
+        recording::checks::Temp temp;
+        LiveMixSettings settings (temp.path);
+        MixEngine engine ("Local\\LiveMix.Studio." + juce::Uuid().toString());
+        removeRealMixDeviceTypes (engine);
+        for (const auto* type : { "ASIO", "Windows Audio" })
+            engine.getDeviceManager().addAudioDeviceType (std::make_unique<MixFakeType> (type));
+        MixDocument doc (engine);
+        const auto vocal = doc.getSession().channels.front().id;
+        const auto room = doc.addChannel();
+        doc.renameChannel (vocal, "Vocal"); doc.setChannelInput (vocal, 2, false);
+        doc.renameChannel (room, "Room"); doc.setChannelInput (room, 3, false);
+        studio::StudioController controller (engine.getStudio(), doc, settings);
+        const MixDevice asio { "ASIO", "Good", "Good", 256, 48000 };
+        expect (engine.openDevice (asio).isEmpty());
+        const auto high = controller.addInputTrack (62, true);
+        const auto* track = controller.getSession().findTrack (high);
+        expect (track && controller.hasRecordingInput (*track));
+        if (! track) return;
+        controller.setRecArm (high, true);
+        expect (track->recArm);
+        const auto choices = controller.getInputChoices();
+        expect (choices.size() == 96 && choices[63].label == "64  64" && choices.back().label == "63-64  63"
+                && choices[65].channelNames == juce::StringArray { "Vocal", "Room" });
+
+        expect (engine.openDevice ({ "Windows Audio", "Capture", "", 256, 48000 }).isEmpty());
+        const auto windows = controller.getInputChoices();
+        expect (windows.size() == 12 && windows[7].label == "8  8" && windows.back().label == "7-8  7"
+                && windows[9].channelNames == juce::StringArray { "Vocal", "Room" });
+        expect (! controller.hasRecordingInput (*track) && ! track->recArm);
+        expect (engine.openDevice (asio).isEmpty() && controller.hasRecordingInput (*track) && ! track->recArm);
+        controller.setRecArm (high, true);
+        expect (track->recArm);
+    }
+};
+static StudioInputPickerTests studioInputPickerTests;
 
 } // namespace gocue::tests

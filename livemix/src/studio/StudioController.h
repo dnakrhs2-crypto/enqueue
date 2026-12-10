@@ -88,6 +88,22 @@ public:
     bool canUndo() const noexcept;
     bool canRedo() const noexcept;
 
+    struct InputChoice
+    {
+        int first;   // zero-based physical input
+        bool stereo;
+        juce::String label;              // same text as the channel card
+        juce::StringArray channelNames;  // mixer channels assigned to either input, in mixer order
+    };
+    std::vector<InputChoice> getInputChoices() const;
+    bool canAddInputTrack() const;
+    juce::Uuid addInputTrack (int first, bool stereo);   // empty track, null UUID on refusal
+    bool canDuplicateTrack (const juce::Uuid& trackId) const;
+    bool canDeleteTrack (const juce::Uuid& trackId) const;
+    /** Copies the track's regions on the same input, returning the new track id or a null UUID on refusal. */
+    juce::Uuid duplicateTrack (const juce::Uuid& trackId);
+    bool deleteTrack (const juce::Uuid& trackId);
+
     /** Begins a grab, trim or fade on mouse down. Returns false while recording or if a gesture is already open.
         endGesture() on mouse up adds one undo step if the drag changed the session. */
     bool beginGesture();
@@ -97,7 +113,7 @@ public:
     bool trimEnd (const juce::Uuid& clip, Frames newEnd);
     bool setFades (const juce::Uuid& clip, Frames fadeIn, Frames fadeOut);
     /** Saved with the track, clamped to its height limits, independent of undo/redo. */
-    void setTrackHeight (const juce::Uuid& channelId, int px);
+    void setTrackHeight (const juce::Uuid& trackId, int px);
 
     // Audio import. The worker owns its converted files until the batch is placed in one edit.
     juce::File getImportFolder() const;
@@ -109,16 +125,17 @@ public:
 
     //==============================================================================
     // Track header buttons
-    void setRecArm (const juce::Uuid& channelId, bool);   // ●
-    void setSolo (const juce::Uuid& channelId, bool);     // S
-    void setMute (const juce::Uuid& channelId, bool);     // M
+    bool hasRecordingInput (const Track&) const noexcept;
+    void setRecArm (const juce::Uuid& trackId, bool);   // ●
+    void setSolo (const juce::Uuid& trackId, bool);     // S
+    void setMute (const juce::Uuid& trackId, bool);     // M
     /** I: the LiveMix mic's own ON/OFF (the live sound in the mix, the partner and OBS - exactly the channel card's
         switch); the takes record the raw input either way. */
-    void toggleChannelOn (const juce::Uuid& channelId);
-    bool isChannelOn (const juce::Uuid& channelId) const;
+    void toggleChannelOn (const juce::Uuid& trackId);
+    bool isChannelOn (const juce::Uuid& trackId) const;
 
-    /** The input level of a track's mic for its meter (the raw input, 0..1 peak since the last read). */
-    float readInputLevel (const juce::Uuid& channelId, int side);
+    /** Raw input peak on this side since the last read (0..1), shared by tracks using the same input. */
+    float readInputLevel (const juce::Uuid& trackId, int side);
 
     //==============================================================================
     // 합방으로 보낼 소리 (remembered in the settings; applies only while the window is open)

@@ -833,29 +833,16 @@ inline void fillChannelCombo (juce::ComboBox& combo, const juce::StringArray& na
     combo.clear (juce::dontSendNotification);
     const int count = names.isEmpty() ? fallbackCount : names.size();
 
-    if (pairs)
-    {
-        for (int i = 0; i + 1 < count; i += 2)
-        {
-            const auto label = names.isEmpty() ? juce::String (i + 1) + "-" + juce::String (i + 2)
-                                               : juce::String (i + 1) + "-" + juce::String (i + 2) + "  " + names[i];
-            combo.addItem (label, i + 1);   // item id = first + 1
-        }
-    }
-    else
-    {
-        for (int i = 0; i < count; ++i)
-            combo.addItem (names.isEmpty() ? juce::String (i + 1) : juce::String (i + 1) + "  " + names[i], i + 1);
-    }
+    const int width = pairs ? 2 : 1;
+    for (int i = 0; i + width <= count; i += width)
+        combo.addItem (deviceChannelLabel (i, pairs, names), i + 1);
 }
 
 /** Select a saved input or master pair without changing its route. Direct-output lists use their own policy. */
 inline void selectSavedChannel (juce::ComboBox& combo, const juce::StringArray& names, int first, bool pairs)
 {
     const bool available = first >= 0 && first + (pairs ? 1 : 0) < names.size();
-    auto text = juce::String (first + 1);
-    if (pairs) text += "-" + juce::String (first + 2);
-    if (first >= 0 && first < names.size()) text += "  " + names[first];
+    const auto text = deviceChannelLabel (first, pairs, names);
 
     if (combo.indexOfItemId (first + 1) < 0 && available)
         combo.addItem (text, first + 1);

@@ -34,6 +34,8 @@ juce::String trf (const char* korean, const Values&... values)
 }
 
 juce::String newMicName (int number);
+/** One-based device input/output or pair, followed by the first channel's device name when listed. */
+juce::String deviceChannelLabel (int first, bool stereo, const juce::StringArray& names = {});
 /** Exact factory FX names across supported languages; user-assigned names are not translated. */
 bool isDefaultFxName (const juce::String& name);
 juce::String defaultSessionName();

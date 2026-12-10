@@ -522,7 +522,7 @@ private:
             studio.syncChannels();
             expect (! studio.getSession().tracks.empty());
             if (studio.getSession().tracks.empty()) return;
-            const auto track = studio.getSession().tracks.front().channelId;
+            const auto track = studio.getSession().tracks.front().id;
             studio.setMute (track, true);   // an edit: the session differs from its last state
             expect (studio.isDirty() && ! studio.hasFile());
 
@@ -565,7 +565,7 @@ private:
             // quitting: an unsaved recording session asks in its window; 취소 keeps it, 저장 안 함 drops it
             studio.newSession();   // (a new session: never saved)
             studio.syncChannels();
-            studio.setMute (studio.getSession().tracks.front().channelId, true);
+            studio.setMute (studio.getSession().tracks.front().id, true);
             expect (studio.isDirty() && ! studio.hasFile());
             bool quit = false;
             f.main->secureBeforeQuit ([&] { quit = true; });
@@ -588,7 +588,7 @@ private:
             studio.syncChannels();
             expect (! studio.getSession().tracks.empty());
             if (studio.getSession().tracks.empty()) return;
-            const auto track = studio.getSession().tracks.front().channelId;
+            const auto track = studio.getSession().tracks.front().id;
             const auto ext = livemix::studio::Session::fileExtension;
             const auto file = f.scratch.folder.getChildFile ("Voice").getChildFile (juce::String ("Voice") + ext);
             expect (file.getParentDirectory().createDirectory().wasOk() && studio.saveAs (file).wasOk());

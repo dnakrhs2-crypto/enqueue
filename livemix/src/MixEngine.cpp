@@ -613,13 +613,13 @@ int MixEngine::getXRunCount() const
 }
 
 //==============================================================================
-void MixEngine::prepare (double newSampleRate, int newBlockSize)
+void MixEngine::prepare (double newSampleRate, int newBlockSize, const juce::BigInteger& activeInputs)
 {
     newBlockSize = juce::jmax (16, newBlockSize);
     const juce::ScopedLock sl (lock);
     if (sampleRate.load() != newSampleRate) ++recordingFormatEpoch;
     recorder.prepareFormat ({ newSampleRate, newBlockSize, recordingFormatEpoch });
-    studioEngine.prepare (newSampleRate, newBlockSize);
+    studioEngine.prepare (newSampleRate, newBlockSize, activeInputs);
     transport.prepare (newSampleRate);
     sampleRate.store (newSampleRate, std::memory_order_relaxed);
     blockSize.store (newBlockSize, std::memory_order_relaxed);
@@ -762,7 +762,7 @@ void MixEngine::renderBlock (const float* const* inputs, int numInputs, float* c
         const auto studioSource = studioEngine.collabSource();
         const bool sendRaw = studioSource == studio::StudioEngine::CollabSource::raw;
         if (sendRaw) studioSend.clear (0, n);
-        studioEngine.beginChunk (n);
+        studioEngine.beginChunk (inputs, numInputs, offset, n);
         const int numFx = juce::jmin (maxFx, (int) fxNodes.size());
 
         for (int f = 0; f < numFx; ++f)
@@ -1136,8 +1136,9 @@ void MixEngine::audioDeviceAboutToStart (juce::AudioIODevice* device)
     // prepare() publishes the new rate or rewinds the v2 source clock; the transport
     // must see the new device latency when it detects either restart signal.
     collab.setDeviceLatencyMs (inputMs, juce::jmax (0.0, getLatencyMs() - inputMs));
-    prepare (sr > 0.0 ? sr : 48000.0, bs > 0 ? bs : 256);
-    numDeviceInputs.store (device->getActiveInputChannels().countNumberOfSetBits(), std::memory_order_relaxed);
+    const auto activeInputs = device->getActiveInputChannels();
+    prepare (sr > 0.0 ? sr : 48000.0, bs > 0 ? bs : 256, activeInputs);
+    numDeviceInputs.store (activeInputs.countNumberOfSetBits(), std::memory_order_relaxed);
     numDeviceOutputs.store (isSplitMonitor() ? 2 : device->getActiveOutputChannels().countNumberOfSetBits(), std::memory_order_relaxed);
     deviceRunning.store (device->isOpen(), std::memory_order_release);   // JUCE's ASIO reset starts the callback even when the reopen failed
     if (! device->isOpen()) studioEngine.deviceStopped();

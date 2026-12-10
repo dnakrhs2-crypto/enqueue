@@ -120,8 +120,8 @@ public:
     bool getSendTransport() const noexcept { return transport.getSendTransport(); }
     int getXRunCount() const;
 
-    /** Offline preparation (the callback does the same when the device starts). */
-    void prepare (double newSampleRate, int newBlockSize);
+    /** Offline preparation (the callback supplies the physical input mask when the device starts). */
+    void prepare (double newSampleRate, int newBlockSize, const juce::BigInteger& activeInputs = {});
     /** Renders one block: the outputs are cleared and then written. Inputs / outputs may have fewer channels than
         the graph refers to (those refer to silence / go nowhere). */
     void renderBlock (const float* const* inputs, int numInputs, float* const* outputs, int numOutputs, int numSamples);
