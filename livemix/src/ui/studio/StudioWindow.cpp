@@ -26,6 +26,7 @@ namespace gocue::livemix::studio
 namespace
 {
 constexpr int firstWidth = 1200, firstHeight = 800, minWidth = 820, minHeight = 420;
+constexpr double trackSizeStep = 1.5;   // 트랙 크기 + / −: each click, every region this much taller / shorter
 
 /** The window takes keys, not text: with Korean input on 한, Windows' input method took G / H / R into a syllable
     before the window saw the key, and they did nothing (gom 2026-12-10 "한영 상태에서도 확대 축소"). JUCE turns the
@@ -80,7 +81,7 @@ public:
             controller.setReturnToStart (on);
             toolbar.setReturnToStart (controller.getReturnToStart());
         };
-        toolbar.onZoom = [this] (bool in) { timeline.zoom (in ? 2.0 : 0.5); };   // as H / G and the bottom bar's + / −
+        toolbar.onTrackSize = [this] (bool bigger) { sizeTracks (bigger); };
         timeline.onViewChanged = [this]
         {
             headers.repaint();
@@ -294,6 +295,19 @@ public:
     void focusLost (FocusChangeType) override
     {
         spaceHeld = false;   // released elsewhere
+    }
+
+    /** 트랙 크기 + / −: every track's region a step taller or shorter, each from its own height (one dragged taller
+        stays the tallest), within Track::minHeight..maxHeight. Like dragging a region's bottom edge it is saved with
+        the session and is not an edit. gom 2026-12-10: "트랙크기가 확대 축소가아니라 리전 크기를 조절하는걸
+        말한거야" - the time zoom stays on G / H and the bottom bar's + / −. */
+    void sizeTracks (bool bigger)
+    {
+        std::vector<std::pair<juce::Uuid, int>> heights;   // first: setTrackHeight publishes the session each time
+        for (const auto& track : controller.getSession().tracks)
+            heights.emplace_back (track.channelId, track.height);
+        for (const auto& [id, height] : heights)
+            controller.setTrackHeight (id, juce::roundToInt (bigger ? height * trackSizeStep : height / trackSizeStep));
     }
 
     void focusGained (FocusChangeType) override

@@ -4,13 +4,13 @@ namespace gocue::livemix::studio
 {
 namespace
 {
-constexpr int zoomButtonWidth = 30;   // 트랙 크기 + and −
+constexpr int sizeButtonWidth = 30;   // 트랙 크기 + and −
 constexpr int minStatusWidth = 200;   // minimumWidth(): the status line's room in the narrowest window
 } // namespace
 
 StudioToolbar::StudioToolbar()
-    : time (look::timeText (0.0)), caption (tr ("합방으로 보낼 소리")), zoomCaption (tr ("트랙 크기")),
-      plugin (tr ("플러그인 소리")), raw (tr ("원음")), zoomIn ("+"), zoomOut (juce::String::charToString (0x2212)),
+    : time (look::timeText (0.0)), caption (tr ("합방으로 보낼 소리")), sizeCaption (tr ("트랙 크기")),
+      plugin (tr ("플러그인 소리")), raw (tr ("원음")), sizeUp ("+"), sizeDown (juce::String::charToString (0x2212)),
       exportButton (tr ("내보내기"))
 {
     stop.onClick = [this] { if (onStop) onStop(); };
@@ -19,11 +19,11 @@ StudioToolbar::StudioToolbar()
     returnToStart.onClick = [this] { if (onReturnToStart) onReturnToStart (returnToStart.getToggleState()); };
     plugin.onClick = [this] { if (onCollabSource) onCollabSource (StudioEngine::CollabSource::plugin); };
     raw.onClick = [this] { if (onCollabSource) onCollabSource (StudioEngine::CollabSource::raw); };
-    zoomIn.onClick = [this] { if (onZoom) onZoom (true); };
-    zoomOut.onClick = [this] { if (onZoom) onZoom (false); };
+    sizeUp.onClick = [this] { if (onTrackSize) onTrackSize (true); };
+    sizeDown.onClick = [this] { if (onTrackSize) onTrackSize (false); };
     exportButton.onClick = [this] { if (onExport) onExport(); };
-    zoomIn.setIcon (look::icon::plus);
-    zoomOut.setIcon (look::icon::minus);
+    sizeUp.setIcon (look::icon::plus);
+    sizeDown.setIcon (look::icon::minus);
 
     stop.setComponentID ("studio-stop");
     play.setComponentID ("studio-play");
@@ -36,15 +36,15 @@ StudioToolbar::StudioToolbar()
     returnToStart.setTooltip (returnToStart.getTitle());
     plugin.setComponentID ("studio-collab-plugin");
     raw.setComponentID ("studio-collab-raw");
-    zoomIn.setComponentID ("studio-track-size-plus");
-    zoomOut.setComponentID ("studio-track-size-minus");
+    sizeUp.setComponentID ("studio-track-size-plus");
+    sizeDown.setComponentID ("studio-track-size-minus");
     exportButton.setComponentID ("studio-export");
     message.setComponentID ("studio-message");
 
     for (auto* button : { static_cast<juce::Component*> (&stop), static_cast<juce::Component*> (&play),
                           static_cast<juce::Component*> (&record), static_cast<juce::Component*> (&returnToStart),
                           static_cast<juce::Component*> (&plugin), static_cast<juce::Component*> (&raw),
-                          static_cast<juce::Component*> (&zoomIn), static_cast<juce::Component*> (&zoomOut),
+                          static_cast<juce::Component*> (&sizeUp), static_cast<juce::Component*> (&sizeDown),
                           static_cast<juce::Component*> (&exportButton) })
         addAndMakeVisible (button);
 
@@ -137,11 +137,11 @@ void StudioToolbar::resized()
     plugin.setBounds (354, 36, c.pluginWidth, 24);
     raw.setBounds (354 + c.pluginWidth + 1, 36, c.rawWidth, 24);
 
-    zoomDivider = c.zoomWell.getX() - 15;
-    zoomCaptionBox = c.zoomCaption;
-    zoomWellBox = c.zoomWell;
-    zoomIn.setBounds (c.zoomWell.getX() + 4, 36, zoomButtonWidth, 24);
-    zoomOut.setBounds (c.zoomWell.getX() + 4 + zoomButtonWidth + 1, 36, zoomButtonWidth, 24);
+    sizeDivider = c.sizeWell.getX() - 15;
+    sizeCaptionBox = c.sizeCaption;
+    sizeWellBox = c.sizeWell;
+    sizeUp.setBounds (c.sizeWell.getX() + 4, 36, sizeButtonWidth, 24);
+    sizeDown.setBounds (c.sizeWell.getX() + 4 + sizeButtonWidth + 1, 36, sizeButtonWidth, 24);
 
     const int exportWidth = exportButton.widthFor (14);
     exportButton.setBounds (getWidth() - 12 - exportWidth, 27, exportWidth, 24);
@@ -161,9 +161,9 @@ StudioToolbar::Cells StudioToolbar::cells() const
 
     // 트랙 크기 [+ | −] in the next cell, built like 합방으로 보낼 소리 (gom 2026-12-10 "합방으로 보낼 소리 옆칸에 넣어
     // 트랙크기 + -"), past a divider like the transport's
-    const int zoomLeft = juce::jmax (c.well.getRight(), c.caption.getRight()) + 30;
-    c.zoomCaption = { zoomLeft, 12, juce::GlyphArrangement::getStringWidthInt (look::words (11.0f), zoomCaption) + 4, 16 };
-    c.zoomWell = { zoomLeft, 32, 1 + 3 + zoomButtonWidth + 1 + zoomButtonWidth + 3 + 1, 32 };
+    const int sizeLeft = juce::jmax (c.well.getRight(), c.caption.getRight()) + 30;
+    c.sizeCaption = { sizeLeft, 12, juce::GlyphArrangement::getStringWidthInt (look::words (11.0f), sizeCaption) + 4, 16 };
+    c.sizeWell = { sizeLeft, 32, 1 + 3 + sizeButtonWidth + 1 + sizeButtonWidth + 3 + 1, 32 };
     return c;
 }
 
@@ -186,7 +186,7 @@ void StudioToolbar::paint (juce::Graphics& g)
     g.setColour (divider);
     g.fillRect (192, 1, 1, getHeight() - 4);
     g.fillRect (335, 1, 1, getHeight() - 4);
-    g.fillRect (zoomDivider, 1, 1, getHeight() - 4);
+    g.fillRect (sizeDivider, 1, 1, getHeight() - 4);
 
     g.setColour (counterFace);
     g.fillRect (counterBox);
@@ -198,9 +198,9 @@ void StudioToolbar::paint (juce::Graphics& g)
     g.setColour (captionText);
     g.setFont (words (11.0f));
     g.drawText (caption, captionBox, juce::Justification::centredLeft, false);
-    g.drawText (zoomCaption, zoomCaptionBox, juce::Justification::centredLeft, false);
+    g.drawText (sizeCaption, sizeCaptionBox, juce::Justification::centredLeft, false);
 
-    for (const auto& well : { wellBox, zoomWellBox })
+    for (const auto& well : { wellBox, sizeWellBox })
     {
         g.setColour (wellFace);
         g.fillRect (well);

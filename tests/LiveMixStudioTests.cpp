@@ -1297,14 +1297,14 @@ void StudioTests::heightsAndStop()
     expect (c.getSession().findTrack (added)->height == 92);
     c.setTrackHeight (added, 151);
     c.setTrackHeight (id, 1000);
-    expect (c.undo() && ! c.canUndo() && c.getSession().findTrack (id)->height == 368 && c.getSession().findTrack (added)->height == 151);
-    expect (c.redo() && c.getSession().findTrack (id)->height == 368 && c.getSession().findTrack (added)->height == 151);
+    expect (c.undo() && ! c.canUndo() && c.getSession().findTrack (id)->height == Track::maxHeight && c.getSession().findTrack (added)->height == 151);
+    expect (c.redo() && c.getSession().findTrack (id)->height == Track::maxHeight && c.getSession().findTrack (added)->height == 151);
     expect (c.save().wasOk() && c.open (file).wasOk() && c.getSession().findTrack (added)->height == 151);
     auto json = juce::JSON::parse (file);
     json["tracks"][0].getDynamicObject()->removeProperty ("height");
     json["tracks"][1].getDynamicObject()->setProperty ("height", juce::int64 (1) << 40);
     expect (file.replaceWithText (juce::JSON::toString (json)) && c.open (file).wasOk());
-    expect (c.getSession().findTrack (id)->height == 92 && c.getSession().findTrack (added)->height == 368);
+    expect (c.getSession().findTrack (id)->height == 92 && c.getSession().findTrack (added)->height == Track::maxHeight);
 
     beginTest ("local record key defaults to R, an explicit clear stays empty, and an earlier binding survives reopening");
     const auto prefs = rig.temp.path.getChildFile ("settings");

@@ -32,7 +32,9 @@ struct Clip
 
 struct Track
 {
-    static constexpr int defaultHeight = 92, minHeight = 56, maxHeight = 368;
+    // maxHeight: a region about as tall as a maximised 1080p window's lanes (gom 2026-12-10 "트랙 확대 더 크게 까지
+    // 가능하게 해" - 트랙 크기 is the region's height, not the time zoom); older versions clamp it to their 368 on open
+    static constexpr int defaultHeight = 92, minHeight = 56, maxHeight = 800;
     juce::Uuid channelId;       // the LiveMix mic channel it records (also the track's identity)
     juce::String name;          // the channel's name (kept when the channel is gone)
     bool stereo = false;        // the channel's width when last synced: what the next take records

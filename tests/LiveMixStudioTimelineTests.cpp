@@ -409,6 +409,44 @@ public:
         expect (! c.isDirty() && c.open (file).wasOk());
         expect (tracks[0].height == Track::defaultHeight + 40 && tracks[1].height == Track::maxHeight);
 
+        beginTest ("트랙 크기 + / − make every region a step taller / shorter from its own height; the time zoom stays");
+        reset();   // gom 2026-12-10: "트랙크기가 확대 축소가아니라 리전 크기를 조절하는걸 말한거야"
+        content.resized();
+        timeline->setScrollY (0);
+        {
+            auto* taller = dynamic_cast<juce::Button*> (findDeep (content, "studio-track-size-plus"));
+            auto* shorter = dynamic_cast<juce::Button*> (findDeep (content, "studio-track-size-minus"));
+            expect (taller != nullptr && shorter != nullptr);
+            if (taller != nullptr && shorter != nullptr)
+            {
+                c.setTrackHeight (tracks[1].channelId, 200);   // one dragged taller before
+                expect (c.save().wasOk() && ! c.isDirty());
+                const auto pps = timeline->getPixelsPerSecond();
+                const bool couldUndo = c.canUndo();
+                const auto heights = [&]
+                {
+                    std::vector<int> h;
+                    for (const auto& t : tracks)
+                        h.push_back (t.height);
+                    return h;
+                };
+                taller->onClick();
+                expect (heights() == std::vector<int> { 138, 300, 138 }, "each region 1.5 times its own height");
+                expect (c.isDirty() && c.canUndo() == couldUndo, "saved with the session, not an edit");
+                expectEquals (timeline->laneTop (1), look::rulerHeight + 138);
+                shorter->onClick();
+                expect (heights() == std::vector<int> { Track::defaultHeight, 200, Track::defaultHeight });
+                for (int i = 0; i < 12; ++i)
+                    taller->onClick();
+                expect (heights() == std::vector<int> (3, Track::maxHeight));
+                expectEquals (timeline->laneTop (1), look::rulerHeight + Track::maxHeight);
+                for (int i = 0; i < 12; ++i)
+                    shorter->onClick();
+                expect (heights() == std::vector<int> (3, Track::minHeight));
+                expectWithinAbsoluteError (timeline->getPixelsPerSecond(), pps, 1.0e-9);   // G / H's, untouched
+            }
+        }
+
         beginTest ("G / H zoom along the time; the bottom bar's buttons and Ctrl+Alt+[ / ] size the waveforms 1..32 times");
         reset();
         const auto pps = timeline->getPixelsPerSecond();

@@ -20,7 +20,7 @@ public:
     std::function<void()> onStop, onPlay, onRecord, onExport;
     std::function<void (StudioEngine::CollabSource)> onCollabSource;
     std::function<void (bool)> onReturnToStart;   // the button under ▶ clicked: lit = back to where playing started
-    std::function<void (bool)> onZoom;            // 트랙 크기 + (true) or − (false): along the time, as H and G
+    std::function<void (bool)> onTrackSize;       // 트랙 크기 + (true) or − (false): every track's region taller / shorter
 
     /** The counter (repaints only when the shown milliseconds change). */
     void setTime (double seconds);
@@ -45,9 +45,9 @@ private:
     /** The cells left of the status line: none moves with the bar's width. */
     struct Cells
     {
-        juce::Rectangle<int> caption, well, zoomCaption, zoomWell;
+        juce::Rectangle<int> caption, well, sizeCaption, sizeWell;
         int pluginWidth = 0, rawWidth = 0;
-        int statusLeft() const { return juce::jmax (zoomWell.getRight(), zoomCaption.getRight()) + 16; }
+        int statusLeft() const { return juce::jmax (sizeWell.getRight(), sizeCaption.getRight()) + 16; }
     };
     Cells cells() const;
 
@@ -55,14 +55,14 @@ private:
     void setMessageText (const juce::String&);
 
     juce::String time;
-    const juce::String caption, zoomCaption;
+    const juce::String caption, sizeCaption;
     TransportButton stop { TransportButton::Kind::stop }, play { TransportButton::Kind::play }, record { TransportButton::Kind::record };
     ReturnButton returnToStart;
-    PtTextButton plugin, raw, zoomIn, zoomOut, exportButton;
+    PtTextButton plugin, raw, sizeUp, sizeDown, exportButton;
     text::TwoLineMessage message;
     bool messageIsWarning = false;
-    juce::Rectangle<int> counterBox, captionBox, wellBox, zoomCaptionBox, zoomWellBox;
-    int zoomDivider = 0;
+    juce::Rectangle<int> counterBox, captionBox, wellBox, sizeCaptionBox, sizeWellBox;
+    int sizeDivider = 0;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (StudioToolbar)
 };
