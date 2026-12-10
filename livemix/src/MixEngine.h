@@ -317,6 +317,13 @@ private:
     std::atomic<bool> monitorRestartRequested { false }; // an input restart while the monitor is unpublished
     MixDevice openedDevice;
     int openCount = 0;   // openDevice() calls (message thread)
+    // The device last opened on purpose, brought back when it stops on its own and leaves no device open: an
+    // interface that drops off USB for a second comes back by itself, but JUCE's ASIO reset reopens it once, before it
+    // is back, and then gives up (the bar's "no audio device" until the operator picks it again). Message thread.
+    MixDevice recoverDevice;
+    double recoverDueMs = 0.0;   // Time::getMillisecondCounterHiRes() of the next try; 0 = not scheduled yet
+    int recoverTries = 0;
+    void recoverStoppedDevice();
     std::atomic<bool> splitMonitor { false }, stereoOutputsOnly { false };
 
     juce::CriticalSection lock;   // the node lists and the buffers: held by the callback, taken briefly by edits

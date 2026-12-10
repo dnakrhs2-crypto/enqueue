@@ -380,6 +380,9 @@ juce::String MixEngine::openDevice (const MixDevice& requested)
     stereoOutputsOnly.store (! wanted.isAsio(), std::memory_order_relaxed);
     ensureCallback();
     openedDevice = getOpenDevice();
+    recoverDevice = openedDevice;   // what recoverStoppedDevice() brings back, at the rate and buffer it runs at now
+    recoverDueMs = 0.0;
+    recoverTries = 0;
     return {};
 }
 
@@ -519,6 +522,7 @@ juce::String MixEngine::openSessionDevice (const MixDevice& device)
 void MixEngine::shutdown()
 {
     stopTimer();
+    recoverDevice = {};
     recorder.requestStop(); // stop accepting new recording input before joining the device callback
     removeCallback();
     studioEngine.deviceStopped();
@@ -537,8 +541,36 @@ bool MixEngine::isMonitorRunning() const noexcept
                                 : getNumDeviceOutputs() > 0);
 }
 
+void MixEngine::recoverStoppedDevice()
+{
+    // Only with no device open at all: one that is open (a driver's control panel on screen, a split monitor being
+    // rebuilt) is left to its own handling.
+    if (recoverDevice.input.isEmpty() || isDeviceRunning() || getOpenDevice().input.isNotEmpty())
+    {
+        recoverDueMs = 0.0;
+        recoverTries = 0;
+        return;
+    }
+    const double now = juce::Time::getMillisecondCounterHiRes();
+    if (recoverDueMs <= 0.0)
+    {
+        recoverDueMs = now + 1000.0;   // the first try a second after the stop: the interface is still coming back
+        return;
+    }
+    if (now < recoverDueMs) return;
+
+    const auto wanted = recoverDevice;
+    if (openDevice (wanted).isEmpty()) return;   // running again; openDevice() cleared the schedule
+
+    // not back yet: every second, from the tenth try every 5 s (a driver loads for each try while it is unplugged)
+    ++recoverTries;
+    recoverDueMs = juce::Time::getMillisecondCounterHiRes() + (recoverTries < 10 ? 1000.0 : 5000.0);
+    if (openedDevice.input.isEmpty()) openedDevice = wanted;   // as before the try: the settings' restart still knows it
+}
+
 void MixEngine::timerCallback()
 {
+    recoverStoppedDevice();
     if (! isSplitMonitor() || monitor == nullptr || ! isDeviceRunning()) return;
     auto* input = deviceManager.getCurrentAudioDevice();
     auto* type = findType (openedDevice.type);

@@ -190,6 +190,14 @@ namespace
     struct MixPrivateMethod { friend typename Tag::Type member (Tag) { return method; } };
     template struct MixPrivateMethod<PollMonitorMaintenance, &MixEngine::timerCallback>;
 
+    // when the engine next tries to reopen a device that stopped on its own: set in the past, the next tick tries now
+    struct RecoverDue
+    {
+        using Type = double MixEngine::*;
+        friend Type member (RecoverDue);
+    };
+    template struct MixPrivateMethod<RecoverDue, &MixEngine::recoverDueMs>;
+
     // the settings as the app's 설정 menu opens them, wired to its own device callbacks
     struct ShowAppSettings
     {
@@ -3778,6 +3786,132 @@ public:
                 expect (chosen == 1 && failed == 1, "no restart, no callback: " + juce::String (chosen) + "/" + juce::String (failed));
             }
             SettingsDialog::closeIfOpen();
+        }
+
+        // 12/10: a TOPPING E2x2 on a user's PC dropped off USB for about a second every few hours (Windows logged it
+        // surprise-removed and back within the second). JUCE's ASIO reset reopened it once, before it was back, and left
+        // no device open: the bar said there was no audio device until the operator picked it again.
+        beginTest ("a device that stops on its own and leaves none open is reopened as it ran once it is back");
+        {
+            MixEngine engine;
+            removeRealMixDeviceTypes (engine);
+            auto fake = std::make_unique<MixFakeType> ("ASIO");
+            auto* asio = fake.get();
+            asio->asioNames = { "Good", "Other" };
+            engine.getDeviceManager().addAudioDeviceType (std::move (fake));
+            auto& recoverDue = engine.*member (RecoverDue {});
+            auto tick = [&engine] { (engine.*member (PollMonitorMaintenance {})) (); };
+            auto drop = [&engine]   // the reset that found the interface gone: closed, its callback told so
+            {
+                if (auto* device = engine.getDeviceManager().getCurrentAudioDevice()) device->close();
+            };
+
+            recoverDue = 1.0;
+            tick();   // nothing opened yet: nothing to bring back
+            expect (asio->records.empty());
+
+            expect (engine.openDevice ({ "ASIO", "Good", "Good", 512, 44100.0 }).isEmpty());
+            const auto created = asio->records.size();
+            recoverDue = 1.0;
+            tick();   // running: nothing to do
+            expectEquals ((int) asio->records.size(), (int) created);
+
+            drop();
+            expect (! engine.isDeviceRunning());
+            expect (engine.getOpenDevice().input.isEmpty(), "no device open: the bar's no audio device");
+            tick();   // the first try a second later: the interface is still coming back
+            expectEquals ((int) asio->records.size(), (int) created);
+            expect (recoverDue > juce::Time::getMillisecondCounterHiRes());
+
+            asio->failNextOpens = 2;   // still gone for two tries
+            int opens = engine.getOpenCount();
+            for (int i = 0; i < 2; ++i)
+            {
+                recoverDue = 1.0;
+                tick();
+                expect (! engine.isDeviceRunning());
+                expect (recoverDue > juce::Time::getMillisecondCounterHiRes(), "the next try is scheduled");
+            }
+            expectEquals (engine.getOpenCount(), opens + 2);
+            recoverDue = 1.0;
+            tick();   // back: as it ran, not at the driver's defaults
+            expect (engine.isDeviceRunning());
+            expectEquals (engine.getOpenCount(), opens + 3);
+            expectEquals (engine.getOpenDevice().input, juce::String ("Good"));
+            expectEquals (engine.getOpenDevice().bufferSize, 512);
+            expectEquals (juce::roundToInt (engine.getOpenDevice().sampleRate), 44100);
+
+            // the device switched to since is the one brought back
+            expect (engine.openDevice ({ "ASIO", "Other", "Other", 256, 48000.0 }).isEmpty());
+            drop();
+            tick();
+            recoverDue = 1.0;
+            tick();
+            expect (engine.isDeviceRunning());
+            expectEquals (engine.getOpenDevice().input, juce::String ("Other"));
+            expectEquals (engine.getOpenDevice().bufferSize, 256);
+            expectEquals (juce::roundToInt (engine.getOpenDevice().sampleRate), 48000);
+
+            // between tries the settings' restart still knows the device
+            drop();
+            asio->failNextOpens = 1;
+            tick();
+            recoverDue = 1.0;
+            tick();
+            expect (! engine.isDeviceRunning());
+            expect (engine.restartDevice().isEmpty());
+            expect (engine.isDeviceRunning());
+            expectEquals (engine.getOpenDevice().input, juce::String ("Other"));
+
+            // the app closing: nothing comes back
+            engine.shutdown();
+            opens = engine.getOpenCount();
+            recoverDue = 1.0;
+            tick();
+            tick();
+            expectEquals (engine.getOpenCount(), opens);
+        }
+        {
+            // in the app: the top bar names the device again
+            MixEngine engine;
+            removeRealMixDeviceTypes (engine);
+            engine.getDeviceManager().addAudioDeviceType (std::make_unique<MixFakeType> ("ASIO"));
+            expect (engine.openDevice ({ "ASIO", "Good", "Good", 256, 48000.0 }).isEmpty());
+            LiveMixSettings settings (directory);
+            MixDocument document (engine);
+            MainComponent main (document, settings);
+            main.setSize (1200, 800);
+            std::function<RepickComboBox* (juce::Component&)> findRepick = [&] (juce::Component& c) -> RepickComboBox*
+            {
+                if (auto* box = dynamic_cast<RepickComboBox*> (&c)) return box;
+                for (auto* child : c.getChildren())
+                    if (auto* found = findRepick (*child)) return found;
+                return nullptr;
+            };
+            struct AppListener : juce::ChangeListener   // as Main.cpp wires it: the device manager's changes reach the window
+            {
+                explicit AppListener (MainComponent& m) : window (m) {}
+                void changeListenerCallback (juce::ChangeBroadcaster*) override { window.deviceChanged(); }
+                MainComponent& window;
+            } listener { main };
+            engine.getDeviceManager().addChangeListener (&listener);
+            auto* topBox = findRepick (main);
+            expect (topBox != nullptr, "the top bar's device box");
+            if (topBox != nullptr)
+            {
+                expectEquals (topBox->getText(), juce::String ("Good"));
+                if (auto* device = engine.getDeviceManager().getCurrentAudioDevice()) device->close();
+                engine.getDeviceManager().sendChangeMessage();   // as JUCE's ASIO reset tells it
+                (engine.*member (PollMonitorMaintenance {})) ();
+                dispatchFor (50);
+                expectEquals (topBox->getSelectedId(), 0);
+                engine.*member (RecoverDue {}) = 1.0;
+                (engine.*member (PollMonitorMaintenance {})) ();
+                dispatchFor (50);
+                expect (engine.isDeviceRunning());
+                expectEquals (topBox->getText(), juce::String ("Good"));
+            }
+            engine.getDeviceManager().removeChangeListener (&listener);
         }
 
         beginTest ("switching to ASIO: while choosing, a device changed elsewhere is shown and the choice stays; an ASIO one ends it");
