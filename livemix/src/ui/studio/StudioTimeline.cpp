@@ -2,12 +2,17 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace gocue::livemix::studio
 {
 namespace
 {
-constexpr double minPixelsPerSecond = 0.05, maxPixelsPerSecond = 3000.0;
+// down to single samples (gom 2026-12-10 "트랙 확대 더 크게"): 8 px a sample at 48 kHz
+constexpr double minPixelsPerSecond = 0.05, maxPixelsPerSecond = 384000.0;
+// frames a pixel below which the waveform comes from the samples, not the peaks: one peak spans more than a pixel
+// there, and a click would stand as wide as its 256 frames (review 2026-12-10); below the second, a line through them
+constexpr double sampleColumnsBelow = (double) PeakStore::framesPerPeak, sampleLineBelow = 4.0;
 constexpr float wheelNotch = 0.46875f;   // JUCE's delta for one notch of a Windows mouse wheel (120 / 256)
 
 // a region inside its 92 px lane (rec_window.html): 2 px down, 86 tall, a 1 px edge and a 1 px ring, the 16 px name
@@ -41,7 +46,12 @@ void fillWave (juce::Graphics& g, juce::Rectangle<int> band, int x0, const std::
         const auto lo = mins[(size_t) i], hi = maxs[(size_t) i];
         if (hi < lo)
             return mid;   // a column with no samples
-        return mid - juce::jlimit (-1.0f, 1.0f, (top ? hi : lo) * gain) * half;
+        const float upper = mid - juce::jlimit (-1.0f, 1.0f, hi * gain) * half;
+        const float lower = mid - juce::jlimit (-1.0f, 1.0f, lo * gain) * half;
+        // a value that holds over the column (a flat top, a clipped or enlarged peak at the band's edge) keeps a
+        // 1 px line instead of an outline with nothing inside
+        const float centre = (upper + lower) * 0.5f, reach = juce::jmax (0.5f, (lower - upper) * 0.5f);
+        return top ? centre - reach : centre + reach;
     };
 
     juce::Path p;
@@ -128,7 +138,7 @@ double StudioTimeline::xOf (Frames f) const noexcept
 
 int StudioTimeline::xi (Frames f) const noexcept
 {
-    return (int) juce::jlimit (-1.0e8, 1.0e8, std::floor (xOf (f) + 0.5));
+    return (int) juce::jlimit (-4.0e6, 4.0e6, std::floor (xOf (f) + 0.5));   // within JUCE's 24.8 fixed point
 }
 
 Frames StudioTimeline::frameAt (double x) const noexcept
@@ -565,9 +575,15 @@ void StudioTimeline::paintRegion (juce::Graphics& g, const Clip& c, Frames from,
                         : k == 0 ? body.withHeight (bodyHeight / 2)
                                  : body.withTrimmedTop (bodyHeight / 2);
 
-        if (cx1 > cx0 && f1 > f0
-            && engine.getPeaks().get (c.file, c.sourceStart + (f0 - c.position), f1 - f0, cx1 - cx0, k, mins, maxs))
-            fillWave (g, band, cx0, mins, maxs, style.wave, (float) waveScale);
+        const double perPixel = rate() / pps;
+        if (cx1 > cx0 && f1 > f0)
+        {
+            if (perPixel < sampleLineBelow)
+                paintSampleLine (g, band, c, from, to, cx0, cx1, k, style.wave);
+            else if (perPixel < sampleColumnsBelow ? sampleColumns (c, f0, f1, cx1 - cx0, k)
+                     : engine.getPeaks().get (c.file, c.sourceStart + (f0 - c.position), f1 - f0, cx1 - cx0, k, mins, maxs))
+                fillWave (g, band, cx0, mins, maxs, style.wave, (float) waveScale);
+        }
 
         if (cx1 > cx0)
         {
@@ -618,28 +634,84 @@ void StudioTimeline::paintFade (juce::Graphics& g, double x0, double x1, int lan
         return;
 
     // the gain the engine applies (look::fadeGain), and the part it takes away shaded above it
+    // only the part in view: deep in, a fade runs far past the window (and JUCE's 24.8 fixed point)
+    const auto view = g.getClipBounds();
+    const double v0 = juce::jmax (x0, (double) view.getX() - 2.0), v1 = juce::jmin (x1, (double) view.getRight() + 2.0);
+    if (v1 - v0 < 0.5)
+        return;
     const float top = (float) (laneY + fadeTop), bottom = (float) (laneY + clipHeight);
-    const int steps = juce::jlimit (1, 64, (int) ((x1 - x0) / 3.0));
+    const int steps = juce::jlimit (1, 64, (int) ((v1 - v0) / 3.0));
     juce::Path line;
     for (int i = 0; i <= steps; ++i)
     {
-        const float u = (float) i / (float) steps;
-        const float x = (float) (x0 + (x1 - x0) * u);
+        const double x = v0 + (v1 - v0) * (double) i / (double) steps;
+        const float u = (float) ((x - x0) / (x1 - x0));
         const float y = bottom - fadeGain (fadeIn ? u : 1.0f - u) * (bottom - top);
         if (i == 0)
-            line.startNewSubPath (x, y);
+            line.startNewSubPath ((float) x, y);
         else
-            line.lineTo (x, y);
+            line.lineTo ((float) x, y);
     }
 
     juce::Path shade (line);
-    shade.lineTo ((float) x1, top);
-    shade.lineTo ((float) x0, top);
+    shade.lineTo ((float) v1, top);
+    shade.lineTo ((float) v0, top);
     shade.closeSubPath();
 
     g.setColour (fadeShade);
     g.fillPath (shade);
     g.setColour (fadeLine);
+    g.strokePath (line, juce::PathStrokeType (1.0f));
+}
+
+bool StudioTimeline::sampleColumns (const Clip& c, Frames f0, Frames f1, int width, int channel)
+{
+    const auto frames = f1 - f0;
+    if (width <= 0 || frames <= 0 || frames > std::numeric_limits<int>::max()
+        || ! engine.getPeaks().readSamples (c.file, c.sourceStart + (f0 - c.position), (int) frames, channel, samples))
+        return false;
+    mins.assign ((size_t) width, 1.0f);
+    maxs.assign ((size_t) width, -1.0f);   // a column with no samples
+    // the same integer column edges as PeakStore::get
+    const auto edge = [=] (int x) { return (frames / width) * x + ((frames % width) * x) / width; };
+    for (int x = 0; x < width; ++x)
+    {
+        const auto a = edge (x), b = juce::jmin (frames, juce::jmax (a + 1, edge (x + 1)));
+        if (a >= frames)
+            continue;
+        const auto range = juce::FloatVectorOperations::findMinAndMax (samples.data() + a, (int) (b - a));
+        mins[(size_t) x] = range.getStart();
+        maxs[(size_t) x] = range.getEnd();
+    }
+    return true;
+}
+
+void StudioTimeline::paintSampleLine (juce::Graphics& g, juce::Rectangle<int> band, const Clip& c, Frames from, Frames to,
+                                      int cx0, int cx1, int channel, juce::Colour colour)
+{
+    // one sample past each side of the view, so the line runs on to its edges
+    const auto a = juce::jlimit (from, to - 1, frameAt (cx0) - 1), b = juce::jlimit (from, to - 1, frameAt (cx1) + 1);
+    if (b < a || b - a >= std::numeric_limits<int>::max())
+        return;
+    const auto count = (int) (b - a + 1);
+    if (! engine.getPeaks().readSamples (c.file, c.sourceStart + (a - c.position), count, channel, samples))
+        return;
+    const float mid = (float) band.getY() + (float) band.getHeight() * 0.5f;
+    const float half = (float) band.getHeight() * 0.5f * 0.94f;
+    const auto y = [&] (int i) { return mid - juce::jlimit (-1.0f, 1.0f, samples[(size_t) i] * (float) waveScale) * half; };
+
+    juce::Graphics::ScopedSaveState state (g);
+    g.reduceClipRegion (juce::Rectangle<int> (cx0, band.getY(), cx1 - cx0, band.getHeight()));
+    g.setColour (colour);
+    if (count == 1)
+    {
+        g.fillRect (juce::Rectangle<float> ((float) xOf (a), y (0) - 0.5f, (float) juce::jmax (1.0, pps / rate()), 1.0f));
+        return;
+    }
+    juce::Path line;
+    line.startNewSubPath ((float) xOf (a), y (0));
+    for (int i = 1; i < count; ++i)
+        line.lineTo ((float) xOf (a + i), y (i));
     g.strokePath (line, juce::PathStrokeType (1.0f));
 }
 

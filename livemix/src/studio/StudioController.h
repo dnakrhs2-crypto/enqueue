@@ -50,8 +50,11 @@ public:
     void newSession();                         // clears the hidden window's session after discarding
     /** The Windows folder picker opens in the last session's parent, or at the simple recording location. */
     juce::File getSessionChooserDirectory() const;
-    /** Opens the newest direct .lmrec, or creates a file-backed session in an empty or a new dated folder. */
-    juce::Result useFolder (const juce::File&);
+    /** Opens the newest direct .lmrec (openExisting), or creates a file-backed session in an empty or a new dated
+        folder. 새로 만들기 (gom 2026-12-10) always creates. */
+    juce::Result useFolder (const juce::File&, bool openExisting = true);
+    /** The folder 불러오기 opens in: the last session's own folder, else as getSessionChooserDirectory(). */
+    juce::File getLastSessionDirectory() const;
     juce::Result open (const juce::File& sessionFile);
     juce::Result save();                       // needs hasFile()
     juce::Result saveAs (const juce::File& sessionFile);
@@ -128,8 +131,12 @@ public:
     void exportAsync (const ExportOptions&, std::function<void (double)> progress,
                       std::function<void (const ExportResult&)> done);
     bool isExporting() const noexcept;
-    /** The 저장 위치 the export window starts with (the last one used, else the 간단 레코딩 저장 위치). */
+    /** The 저장 위치 the export window starts with: the session's folder (gom 2026-12-10), or the folder an export of
+        this session used instead; a session never saved: the 간단 레코딩 저장 위치. */
     juce::File getExportFolder() const;
+    /** Goes up with every session started or opened, the same file again too: what was shown for the last one (an
+        export's result, a folder picked for it) is not for this one. */
+    int getSessionGeneration() const noexcept;
 
     //==============================================================================
     /** The LiveMix session's mic channels changed (added, removed, renamed, stereo): the tracks follow. */

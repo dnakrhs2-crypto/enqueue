@@ -200,6 +200,10 @@ namespace icon
     constexpr const char* waveSine = "M21 12h-2c-.894 0 -1.662 -.857 -1.761 -2c-.296 -3.45 -.749 -6 -2.749 -6s-2.5 3.582 -2.5 8"
                                      "s-.5 8 -2.5 8s-2.452 -2.547 -2.749 -6c-.1 -1.147 -.867 -2 -1.763 -2h-2";
     constexpr const char* separatorHorizontal = "M4 12l16 0M8 8l4 -4l4 4M16 16l-4 4l-4 -4";
+    // the [레코딩] menu's 새로 만들기 and 불러오기 (Tabler's folder-plus and folder-open, from tabler-icons main)
+    constexpr const char* folderPlus = "M12 19h-7a2 2 0 0 1 -2 -2v-11a2 2 0 0 1 2 -2h4l3 3h7a2 2 0 0 1 2 2v3.5M16 19h6M19 16v6";
+    constexpr const char* folderOpen = "M5 19l2.757 -7.351a1 1 0 0 1 .936 -.649h12.307a1 1 0 0 1 .986 1.164l-.996 5.211"
+                                       "a2 2 0 0 1 -1.964 1.625h-14.026a2 2 0 0 1 -2 -2v-11a2 2 0 0 1 2 -2h4l3 3h7a2 2 0 0 1 2 2v2";
 
     inline juce::Path path (const char* svg) { return juce::Drawable::parseSVGPath (svg); }
 

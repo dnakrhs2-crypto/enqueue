@@ -121,6 +121,10 @@ private:
     void paintRegion (juce::Graphics&, const Clip&, Frames from, Frames to, int laneY, int clipHeight, const look::RegionLook&, bool named,
                       juce::Rectangle<int> area);
     void paintFade (juce::Graphics&, double x0, double x1, int laneY, int clipHeight, bool fadeIn);
+    // closer than the peaks reach: the clip's own samples, as min / max columns or, past a few a pixel, as a line
+    bool sampleColumns (const Clip&, Frames f0, Frames f1, int width, int channel);
+    void paintSampleLine (juce::Graphics&, juce::Rectangle<int> band, const Clip&, Frames from, Frames to, int cx0, int cx1,
+                          int channel, juce::Colour);
     void paintTake (juce::Graphics&, const Clip& take, int laneY, int clipHeight, juce::Rectangle<int> area);
     void paintRange (juce::Graphics&, juce::Rectangle<int> area);
     void paintPlayhead (juce::Graphics&);
@@ -135,7 +139,7 @@ private:
     bool wasPlaying = false, wasRecording = false;
     Frames lastTakeEnd = -1;
     juce::uint32 lastFullRepaint = 0;
-    std::vector<float> mins, maxs;
+    std::vector<float> mins, maxs, samples;
     juce::Path caret;
     juce::MouseCursor selectCursor, grabCursor, trimStartCursor, trimEndCursor, fadeInCursor, fadeOutCursor, heightCursor;
 

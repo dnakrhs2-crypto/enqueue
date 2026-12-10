@@ -3,7 +3,9 @@
 
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <juce_events/juce_events.h>
+#include <algorithm>
 #include <array>
+#include <limits>
 #include <map>
 #include <mutex>
 
@@ -95,7 +97,43 @@ struct PeakStore::Impl
         }));
     }
 
+    // readSamples(), message thread only: blocks of each file's samples, the least recently drawn dropped first
+    struct SampleFile
+    {
+        juce::int64 bytes = -1;
+        juce::Time modified;
+        Frames length = 0;
+        int channels = 0;
+        std::map<Frames, std::pair<juce::AudioBuffer<float>, juce::uint64>> blocks;   // block index -> samples, last use
+    };
+    static constexpr int sampleBlock = 8192;
+    // at most 64 MB of stereo blocks: the samples drawn up to 256 frames a pixel (StudioTimeline) of 8 stereo tracks
+    // across a 2560 px view stay in, so a repaint does not read them again
+    static constexpr size_t maxSampleBlocks = 1024;
+    void dropOldestSampleBlock()
+    {
+        SampleFile* holder = nullptr;
+        Frames index = 0;
+        auto oldest = std::numeric_limits<juce::uint64>::max();
+        for (auto& entry : samples)
+            for (auto& block : entry.second.blocks)
+                if (block.second.second < oldest)
+                {
+                    oldest = block.second.second;
+                    holder = &entry.second;
+                    index = block.first;
+                }
+        if (holder != nullptr)
+        {
+            holder->blocks.erase (index);
+            --sampleBlocks;
+        }
+    }
+
     PeakStore& owner;
+    std::map<juce::File, SampleFile> samples;
+    size_t sampleBlocks = 0;
+    juce::uint64 sampleClock = 0;
     std::shared_ptr<int> lifetime = std::make_shared<int> (0);
     std::atomic<bool> pending { false }, quitting { false };
     std::mutex lock;
@@ -142,6 +180,59 @@ bool PeakStore::get (const juce::File& file, Frames start, Frames frames, int wi
         }
         mins[static_cast<size_t> (x)] = range.low;
         maxs[static_cast<size_t> (x)] = range.high;
+    }
+    return true;
+}
+
+bool PeakStore::readSamples (const juce::File& file, Frames start, int count, int channel, std::vector<float>& out)
+{
+    out.assign (static_cast<size_t> (std::max (0, count)), 0.0f);
+    if (count <= 0 || start < 0 || channel < 0 || channel > 1) return false;
+    {
+        const std::lock_guard guard (impl->lock);   // a take still recording draws from its live peaks
+        const auto it = impl->files.find (file);
+        if (it != impl->files.end() && it->second && it->second->live) return false;
+    }
+    auto& s = impl->samples[file];
+    const auto bytes = file.getSize();
+    const auto modified = file.getLastModificationTime();
+    std::unique_ptr<juce::AudioFormatReader> source;   // closed again on return
+    if (s.bytes != bytes || s.modified != modified)
+    {
+        impl->sampleBlocks -= s.blocks.size();
+        s = {};
+        s.bytes = bytes;
+        s.modified = modified;
+        source = audio::openWave (file);
+        if (source)
+        {
+            s.length = source->lengthInSamples;
+            s.channels = source->numChannels > 1 ? 2 : 1;
+        }
+    }
+    if (channel >= s.channels || start > s.length - count) return false;
+    for (auto at = start; at < start + count;)
+    {
+        const auto index = at / Impl::sampleBlock;
+        const auto first = index * Impl::sampleBlock;
+        auto it = s.blocks.find (index);
+        if (it == s.blocks.end())
+        {
+            if (! source) source = audio::openWave (file);
+            const auto n = static_cast<int> (std::min<Frames> (Impl::sampleBlock, s.length - first));
+            juce::AudioBuffer<float> block (s.channels, n);
+            if (! source || ! source->read (&block, 0, n, first, true, true)) return false;
+            if (impl->sampleBlocks >= Impl::maxSampleBlocks) impl->dropOldestSampleBlock();
+            it = s.blocks.emplace (index, std::make_pair (std::move (block), juce::uint64 {})).first;
+            ++impl->sampleBlocks;
+        }
+        it->second.second = ++impl->sampleClock;
+        const auto& block = it->second.first;
+        const auto from = static_cast<int> (at - first);
+        const auto n = static_cast<int> (std::min<Frames> (block.getNumSamples() - from, start + count - at));
+        if (n <= 0) return false;
+        std::copy_n (block.getReadPointer (channel, from), n, out.data() + (at - start));
+        at += n;
     }
     return true;
 }

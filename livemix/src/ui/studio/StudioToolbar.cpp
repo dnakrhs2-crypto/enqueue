@@ -2,10 +2,16 @@
 
 namespace gocue::livemix::studio
 {
+namespace
+{
+constexpr int zoomButtonWidth = 30;   // 트랙 크기 + and −
+constexpr int minStatusWidth = 200;   // minimumWidth(): the status line's room in the narrowest window
+} // namespace
 
 StudioToolbar::StudioToolbar()
-    : time (look::timeText (0.0)), caption (tr ("합방으로 보낼 소리")),
-      plugin (tr ("플러그인 소리")), raw (tr ("원음")), exportButton (tr ("내보내기"))
+    : time (look::timeText (0.0)), caption (tr ("합방으로 보낼 소리")), zoomCaption (tr ("트랙 크기")),
+      plugin (tr ("플러그인 소리")), raw (tr ("원음")), zoomIn ("+"), zoomOut (juce::String::charToString (0x2212)),
+      exportButton (tr ("내보내기"))
 {
     stop.onClick = [this] { if (onStop) onStop(); };
     play.onClick = [this] { if (onPlay) onPlay(); };
@@ -13,7 +19,11 @@ StudioToolbar::StudioToolbar()
     returnToStart.onClick = [this] { if (onReturnToStart) onReturnToStart (returnToStart.getToggleState()); };
     plugin.onClick = [this] { if (onCollabSource) onCollabSource (StudioEngine::CollabSource::plugin); };
     raw.onClick = [this] { if (onCollabSource) onCollabSource (StudioEngine::CollabSource::raw); };
+    zoomIn.onClick = [this] { if (onZoom) onZoom (true); };
+    zoomOut.onClick = [this] { if (onZoom) onZoom (false); };
     exportButton.onClick = [this] { if (onExport) onExport(); };
+    zoomIn.setIcon (look::icon::plus);
+    zoomOut.setIcon (look::icon::minus);
 
     stop.setComponentID ("studio-stop");
     play.setComponentID ("studio-play");
@@ -26,13 +36,16 @@ StudioToolbar::StudioToolbar()
     returnToStart.setTooltip (returnToStart.getTitle());
     plugin.setComponentID ("studio-collab-plugin");
     raw.setComponentID ("studio-collab-raw");
+    zoomIn.setComponentID ("studio-track-size-plus");
+    zoomOut.setComponentID ("studio-track-size-minus");
     exportButton.setComponentID ("studio-export");
     message.setComponentID ("studio-message");
 
     for (auto* button : { static_cast<juce::Component*> (&stop), static_cast<juce::Component*> (&play),
                           static_cast<juce::Component*> (&record), static_cast<juce::Component*> (&returnToStart),
-                          static_cast<juce::Component*> (&plugin),
-                          static_cast<juce::Component*> (&raw), static_cast<juce::Component*> (&exportButton) })
+                          static_cast<juce::Component*> (&plugin), static_cast<juce::Component*> (&raw),
+                          static_cast<juce::Component*> (&zoomIn), static_cast<juce::Component*> (&zoomOut),
+                          static_cast<juce::Component*> (&exportButton) })
         addAndMakeVisible (button);
 
     message.setFont (look::words (12.0f, false));
@@ -118,18 +131,47 @@ void StudioToolbar::resized()
     record.setBounds (286, 14, 35, 24);
     returnToStart.setBounds (246, 42, 35, 24);
 
-    const int pluginWidth = plugin.widthFor (12), rawWidth = raw.widthFor (12);
-    captionBox = { 350, 12, juce::GlyphArrangement::getStringWidthInt (look::words (11.0f), caption) + 4, 16 };
-    wellBox = { 350, 32, 1 + 3 + pluginWidth + 1 + rawWidth + 3 + 1, 32 };
-    plugin.setBounds (354, 36, pluginWidth, 24);
-    raw.setBounds (354 + pluginWidth + 1, 36, rawWidth, 24);
+    const auto c = cells();
+    captionBox = c.caption;
+    wellBox = c.well;
+    plugin.setBounds (354, 36, c.pluginWidth, 24);
+    raw.setBounds (354 + c.pluginWidth + 1, 36, c.rawWidth, 24);
+
+    zoomDivider = c.zoomWell.getX() - 15;
+    zoomCaptionBox = c.zoomCaption;
+    zoomWellBox = c.zoomWell;
+    zoomIn.setBounds (c.zoomWell.getX() + 4, 36, zoomButtonWidth, 24);
+    zoomOut.setBounds (c.zoomWell.getX() + 4 + zoomButtonWidth + 1, 36, zoomButtonWidth, 24);
 
     const int exportWidth = exportButton.widthFor (14);
     exportButton.setBounds (getWidth() - 12 - exportWidth, 27, exportWidth, 24);
 
     // the status line: two lines at most, centred on the buttons' middle (y 39) like one line was
-    const int left = juce::jmax (wellBox.getRight(), captionBox.getRight()) + 16, height = message.heightFor (2);
+    const int left = c.statusLeft(), height = message.heightFor (2);
     message.setBounds (left, 39 - height / 2, juce::jmax (0, exportButton.getX() - 16 - left), height);
+}
+
+StudioToolbar::Cells StudioToolbar::cells() const
+{
+    Cells c;
+    c.pluginWidth = plugin.widthFor (12);
+    c.rawWidth = raw.widthFor (12);
+    c.caption = { 350, 12, juce::GlyphArrangement::getStringWidthInt (look::words (11.0f), caption) + 4, 16 };
+    c.well = { 350, 32, 1 + 3 + c.pluginWidth + 1 + c.rawWidth + 3 + 1, 32 };
+
+    // 트랙 크기 [+ | −] in the next cell, built like 합방으로 보낼 소리 (gom 2026-12-10 "합방으로 보낼 소리 옆칸에 넣어
+    // 트랙크기 + -"), past a divider like the transport's
+    const int zoomLeft = juce::jmax (c.well.getRight(), c.caption.getRight()) + 30;
+    c.zoomCaption = { zoomLeft, 12, juce::GlyphArrangement::getStringWidthInt (look::words (11.0f), zoomCaption) + 4, 16 };
+    c.zoomWell = { zoomLeft, 32, 1 + 3 + zoomButtonWidth + 1 + zoomButtonWidth + 3 + 1, 32 };
+    return c;
+}
+
+int StudioToolbar::minimumWidth() const
+{
+    // the status line's room at the narrowest: "녹음 대기 중인 마이크 트랙이 없습니다." and the rate a take needs
+    // ("장치 레이트(192000 Hz)가 세션 레이트(44100 Hz)와 다릅니다.") whole in two lines
+    return cells().statusLeft() + minStatusWidth + 16 + exportButton.widthFor (14) + 12;
 }
 
 void StudioToolbar::paint (juce::Graphics& g)
@@ -144,6 +186,7 @@ void StudioToolbar::paint (juce::Graphics& g)
     g.setColour (divider);
     g.fillRect (192, 1, 1, getHeight() - 4);
     g.fillRect (335, 1, 1, getHeight() - 4);
+    g.fillRect (zoomDivider, 1, 1, getHeight() - 4);
 
     g.setColour (counterFace);
     g.fillRect (counterBox);
@@ -155,10 +198,14 @@ void StudioToolbar::paint (juce::Graphics& g)
     g.setColour (captionText);
     g.setFont (words (11.0f));
     g.drawText (caption, captionBox, juce::Justification::centredLeft, false);
+    g.drawText (zoomCaption, zoomCaptionBox, juce::Justification::centredLeft, false);
 
-    g.setColour (wellFace);
-    g.fillRect (wellBox);
-    bevel (g, wellBox, wellDark, wellLight, wellLight, wellDark);
+    for (const auto& well : { wellBox, zoomWellBox })
+    {
+        g.setColour (wellFace);
+        g.fillRect (well);
+        bevel (g, well, wellDark, wellLight, wellLight, wellDark);
+    }
 }
 
 } // namespace gocue::livemix::studio

@@ -26,6 +26,11 @@ public:
     bool get (const juce::File& file, Frames start, Frames frames, int width, int channel,
               std::vector<float>& mins, std::vector<float>& maxs);
 
+    /** Message thread: the file's own samples [start, start + count) of channel 0 or 1, for drawing closer than the
+        peaks reach (gom 2026-12-10 "트랙 확대 더 크게"). Read in blocks kept for the next paint; the file is not held
+        open (a save moves it). False while the take still records, for a channel the file lacks or past its end. */
+    bool readSamples (const juce::File& file, Frames start, int count, int channel, std::vector<float>& out);
+
     /** Message thread: newly read or recorded peaks are ready (repaint). */
     std::function<void()> onChange;
 

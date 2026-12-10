@@ -37,7 +37,9 @@ struct Track
     juce::String name;          // the channel's name (kept when the channel is gone)
     bool stereo = false;        // the channel's width when last synced: what the next take records
     bool hasChannel = true;     // false: the channel is gone from the LiveMix session - plays and exports, cannot record
-    bool recArm = true, solo = false, mute = false;
+    // ● (gom 2026-12-10 "레코딩 버튼 디폴트는 빠지게"): off on a new track and on every session opened. The transport's,
+    // not an edit: no undo step, no unsaved change (the file still carries it, as older versions require)
+    bool recArm = false, solo = false, mute = false;
     std::vector<Clip> clips;    // sorted by position, never overlapping
     int height = defaultHeight;
 };
@@ -144,7 +146,7 @@ struct ChannelInfo
 };
 
 /** Keeps the tracks in step with the LiveMix session's mic channels: their order, names and width. A new channel
-    comes in as a new track, armed; a track whose channel is gone stays (hasChannel = false) after the others.
+    comes in as a new track, ● off; a track whose channel is gone stays (hasChannel = false) after the others.
     True when anything changed. */
 bool syncTracks (Session&, const std::vector<ChannelInfo>& channels);
 

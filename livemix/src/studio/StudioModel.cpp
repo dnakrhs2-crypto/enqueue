@@ -284,9 +284,12 @@ namespace
 bool restore (std::vector<Session>& from, std::vector<Session>& to, Session& current)
 {
     if (from.empty()) return false;
-    for (auto& track : from.back().tracks)
+    for (auto& track : from.back().tracks)   // the height and the ● are not edits: they stay as they are
         if (const auto* now = current.findTrack (track.channelId))
+        {
             track.height = now->height;
+            track.recArm = now->recArm;
+        }
     to.push_back (std::move (current));
     current = std::move (from.back());
     from.pop_back();

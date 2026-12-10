@@ -10,13 +10,36 @@
 #include "StudioToolbar.h"
 #include "StudioTrackHeaders.h"
 
+#include <algorithm>
 #include <utility>
+
+#if JUCE_WINDOWS
+ #ifndef NOMINMAX
+  #define NOMINMAX
+ #endif
+ #include <windows.h>
+ #include <imm.h>
+#endif
 
 namespace gocue::livemix::studio
 {
 namespace
 {
 constexpr int firstWidth = 1200, firstHeight = 800, minWidth = 820, minHeight = 420;
+
+/** The window takes keys, not text: with Korean input on 한, Windows' input method took G / H / R into a syllable
+    before the window saw the key, and they did nothing (gom 2026-12-10 "한영 상태에서도 확대 축소"). JUCE turns the
+    input method off only after a text box had the focus; this window has none, so it is turned off here. */
+void keysNotText (juce::Component& window)
+{
+   #if JUCE_WINDOWS
+    if (auto* peer = window.getPeer())
+        if (peer->findCurrentTextInputTarget() == nullptr)
+            ImmAssociateContext (static_cast<HWND> (peer->getNativeHandle()), nullptr);
+   #else
+    juce::ignoreUnused (window);
+   #endif
+}
 }
 
 //==============================================================================
@@ -57,6 +80,7 @@ public:
             controller.setReturnToStart (on);
             toolbar.setReturnToStart (controller.getReturnToStart());
         };
+        toolbar.onZoom = [this] (bool in) { timeline.zoom (in ? 2.0 : 0.5); };   // as H / G and the bottom bar's + / −
         timeline.onViewChanged = [this]
         {
             headers.repaint();
@@ -195,6 +219,9 @@ public:
         g.fillAll (look::laneFace);
     }
 
+    /** The toolbar's narrowest (its status line keeps room for why a take did not start). */
+    int minimumWidth() const { return toolbar.minimumWidth(); }
+
     void resized() override
     {
         auto r = getLocalBounds();
@@ -267,6 +294,11 @@ public:
     void focusLost (FocusChangeType) override
     {
         spaceHeld = false;   // released elsewhere
+    }
+
+    void focusGained (FocusChangeType) override
+    {
+        keysNotText (owner);   // each time the window comes back, whatever happened to it meanwhile
     }
 
     //==============================================================================
@@ -367,7 +399,7 @@ public:
             const auto use = [safe, parent, folder]
             {
                 if (! safe) return;
-                const auto result = safe->controller.useFolder (folder);
+                const auto result = safe->controller.useFolder (folder, false);   // 새로 만들기: never an older session there
                 if (result.failed())
                 {
                     safe->sessionOpenFailed (result, parent);
@@ -398,39 +430,63 @@ private:
 
     void openSession()
     {
+        openSessionFile (controller.hasFile() ? controller.getFile().getParentDirectory() : controller.getLastSessionDirectory(),
+                         &owner);
+    }
+
+    /** The open dialog at 'initial' (a folder, or a file there picked already). The window shows the session opened. */
+    void openSessionFile (const juce::File& initial, juce::Component* over)
+    {
         if (controller.isRecording())
             return;
 
-        const auto folder = controller.hasFile() ? controller.getFile().getParentDirectory()
-                                                 : controller.getWorkingFolder().getParentDirectory();
-        chooser = std::make_unique<juce::FileChooser> (tr ("세션 열기"), folder, juce::String ("*") + Session::fileExtension);
+        chooser = std::make_unique<juce::FileChooser> (tr ("세션 열기"), initial, juce::String ("*") + Session::fileExtension,
+                                                        true, false, over);
         juce::Component::SafePointer<Content> safe (this);
+        juce::Component::SafePointer<juce::Component> parent (over);
         chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
-                              [safe] (const juce::FileChooser& fc)
+                              [safe, parent] (const juce::FileChooser& fc)
         {
             const auto file = fc.getResult();
-            if (safe == nullptr || file == juce::File())
+            if (safe == nullptr)
                 return;
-
-            safe->withSessionSecured ([safe, file]
+            if (file == juce::File())
+            {
+                if (safe->owner.isVisible()) safe->owner.open (parent);
+                return;
+            }
+            const auto use = [safe, parent, file]
             {
                 if (safe == nullptr)
                     return;
                 const auto result = safe->controller.open (file);
                 if (result.failed())
                 {
-                    safe->sessionOpenFailed (result, nullptr);
+                    safe->sessionOpenFailed (result, parent);
                     return;
                 }
                 safe->timeline.setScrollY (0);
-                if (! safe->owner.isVisible()) safe->owner.open();
+                safe->owner.open (parent);
                 safe->refresh();
                 safe->timeline.revealPlayhead();
-            });
+            };
+            if (safe->owner.isVisible()) safe->withSessionSecured (use);
+            else use();
         });
     }
 
 public:
+    /** 불러오기 (gom 2026-12-10 "기존꺼 불러오려면 세션폴더를 또지정해야됨"): the open dialog where the last session is,
+        the newest session there picked already - 열기 (Enter) goes on with it. */
+    void loadSession (juce::Component* over)
+    {
+        const auto folder = controller.getLastSessionDirectory();
+        const auto sessions = folder.findChildFiles (juce::File::findFiles, false, juce::String ("*") + Session::fileExtension);
+        const auto newest = std::max_element (sessions.begin(), sessions.end(), [] (const juce::File& a, const juce::File& b)
+                                              { return a.getLastModificationTime() < b.getLastModificationTime(); });
+        openSessionFile (newest != sessions.end() ? *newest : folder, over);
+    }
+
     void save (std::function<void (bool)> then = {})
     {
         if (controller.isRecording())
@@ -536,7 +592,7 @@ StudioWindow::StudioWindow (MixDocument& document, LiveMixSettings& settings)
     content = new Content (*this, *controller, document.getEngine().getStudio(), settings);
     setContentOwned (content, false);
     setResizable (true, false);
-    setResizeLimits (minWidth, minHeight, 32768, 32768);
+    setResizeLimits (juce::jmax (minWidth, content->minimumWidth()), minHeight, 32768, 32768);
     setSize (firstWidth, firstHeight);
 
     controller->onChanged = [this] { content->refresh(); };
@@ -575,6 +631,7 @@ void StudioWindow::open (juce::Component* over)
 
     const bool wasVisible = isVisible();
     setVisible (true);
+    keysNotText (*this);
     toFront (true);   // also out of the taskbar
     if (! wasVisible)
     {
@@ -595,9 +652,49 @@ void StudioWindow::closeButtonPressed()
     });
 }
 
+juce::PopupMenu StudioWindow::sessionMenu()
+{
+    const auto icon = [] (const char* svg)
+    {
+        auto image = std::make_unique<juce::DrawablePath>();
+        image->setPath (look::icon::path (svg));
+        image->setFill (juce::Colours::transparentBlack);
+        image->setStrokeFill (Palette::text);
+        image->setStrokeType (juce::PathStrokeType (2.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        return image;
+    };
+    juce::PopupMenu menu;
+    menu.addItem (juce::PopupMenu::Item (tr ("새로 만들기")).setID (1).setImage (icon (look::icon::folderPlus)));
+    menu.addItem (juce::PopupMenu::Item (tr ("불러오기")).setID (2).setImage (icon (look::icon::folderOpen)));
+    return menu;
+}
+
+void StudioWindow::showSessionMenu (juce::Component& item, juce::Component* over, std::function<void()> closed)
+{
+    juce::Component::SafePointer<StudioWindow> safe (this);
+    juce::Component::SafePointer<juce::Component> parent (over);
+    sessionMenu().showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&item),
+                                 [safe, parent, closed = std::move (closed)] (int chosen)
+    {
+        if (closed)
+            closed();
+        if (safe == nullptr)
+            return;
+        if (chosen == 1)
+            safe->chooseSessionFolder (parent.getComponent());
+        else if (chosen == 2)
+            safe->loadSession (parent.getComponent());
+    });
+}
+
 void StudioWindow::chooseSessionFolder (juce::Component* over)
 {
     content->chooseSessionFolder (over);
+}
+
+void StudioWindow::loadSession (juce::Component* over)
+{
+    content->loadSession (over);
 }
 
 void StudioWindow::hideWindow()

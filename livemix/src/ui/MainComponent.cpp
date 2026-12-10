@@ -1556,10 +1556,16 @@ studio::StudioWindow& MainComponent::getStudioWindow()
 void MainComponent::showStudioWindow()
 {
     auto& window = getStudioWindow();
-    // gom 12/9: the save folder first, every time - also with the window open (another session); a take being
-    // recorded is only brought to the front
-    if (window.isVisible() && window.getController().isRecording()) window.open (this);
-    else window.chooseSessionFolder (this);
+    // gom 12/10: 새로 만들기 or 불러오기 first, in a menu under [레코딩] ("C로가자"), every time - also with the window
+    // open (another session); a take being recorded only brings the window to the front
+    if (window.isVisible() && window.getController().isRecording())
+    {
+        window.open (this);
+        return;
+    }
+    studioMenuItem.setMenuOpen (true);
+    juce::Component::SafePointer<MainComponent> safe (this);
+    window.showSessionMenu (studioMenuItem, this, [safe] { if (safe != nullptr) safe->studioMenuItem.setMenuOpen (false); });
 }
 
 void MainComponent::withSessionSecured (std::function<void()> action)

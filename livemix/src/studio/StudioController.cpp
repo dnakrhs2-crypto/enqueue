@@ -18,7 +18,7 @@ auto fields (const Clip& c)
 {
     return std::tie (c.id, c.file, c.fileChannels, c.fileLength, c.sourceStart, c.length, c.position, c.fadeIn, c.fadeOut, c.name);
 }
-auto fields (const Track& t) { return std::tie (t.channelId, t.name, t.stereo, t.hasChannel, t.recArm, t.solo, t.mute, t.height); }
+auto fields (const Track& t) { return std::tie (t.channelId, t.name, t.stereo, t.hasChannel, t.solo, t.mute, t.height); }   // not the ●
 bool sameContents (const Session& a, const Session& b)
 {
     if (a.rateEstablished != b.rateEstablished || (a.rateEstablished && a.sampleRate != b.sampleRate)) return false;
@@ -146,6 +146,9 @@ struct StudioController::Impl : private juce::ChangeListener, juce::Timer
         clipboard = {};
         selection = { session.playhead, session.playhead, {} };
         sync();
+        for (auto& t : session.tracks) t.recArm = false;   // every session opens with all ● off (gom 2026-12-10)
+        exportFolder = juce::File();
+        ++generation;
         if (! session.tracks.empty()) selection.tracks.push_back (session.tracks.front().channelId);
         saved = session;
         rememberFile (path);
@@ -214,6 +217,7 @@ struct StudioController::Impl : private juce::ChangeListener, juce::Timer
     History history;
     std::optional<Session> gesture;
     juce::File file, working;
+    juce::File exportFolder;   // where an export of this session went, when not the session's own folder
     bool open = false, restored = false, transportStarted = false, takeStarted = false;
     Frames origin = 0;
     std::shared_ptr<int> lifetime = std::make_shared<int> (0);
@@ -222,6 +226,7 @@ struct StudioController::Impl : private juce::ChangeListener, juce::Timer
     std::shared_ptr<StudioImport> importing;
     std::atomic<bool> cancelling { false };
     bool exporting = false;
+    int generation = 0;   // getSessionGeneration()
 };
 
 StudioController::StudioController (StudioEngine& e, MixDocument& d, LiveMixSettings& settings)
@@ -276,14 +281,19 @@ juce::File StudioController::getSessionChooserDirectory() const
     while (! folder.isDirectory() && folder != folder.getParentDirectory()) folder = folder.getParentDirectory();
     return folder;
 }
-juce::Result StudioController::useFolder (const juce::File& folder)
+juce::File StudioController::getLastSessionDirectory() const
+{
+    const juce::File last (impl->settings.getStudioSessionDirectory());
+    return last.isDirectory() ? last : getSessionChooserDirectory();
+}
+juce::Result StudioController::useFolder (const juce::File& folder, bool openExisting)
 {
     if (! folder.isDirectory() || ! folder.hasWriteAccess())
         return juce::Result::fail (trf ("녹음 폴더에 쓸 수 없습니다. {0}", folder.getFullPathName()));
     if (! folder.hasReadAccess())
         return juce::Result::fail (trf ("레코딩 세션을 읽을 수 없습니다. {0}", folder.getFullPathName()));
     const auto files = folder.findChildFiles (juce::File::findFiles, false, "*.lmrec");
-    if (! files.isEmpty())
+    if (openExisting && ! files.isEmpty())
     {
         const auto newest = std::max_element (files.begin(), files.end(), [] (const auto& a, const auto& b) {
             return a.getLastModificationTime() < b.getLastModificationTime();
@@ -366,6 +376,7 @@ juce::Result StudioController::saveAs (const juce::File& file)
     if (file != impl->file)
     {
         if (changeFolder) cancelImport();
+        if (file.getParentDirectory() != impl->file.getParentDirectory()) impl->exportFolder = juce::File();
         impl->rememberFile (file);
     }
     impl->restored = false;
@@ -505,7 +516,16 @@ bool StudioController::setFades (const juce::Uuid& id, Frames in, Frames out)
 {
     return impl->drag ([&] (Session& s) { return Edit::setFades (s, id, in, out); });
 }
-void StudioController::setRecArm (const juce::Uuid& id, bool on) { impl->button (id, &Track::recArm, on); }
+void StudioController::setRecArm (const juce::Uuid& id, bool on)
+{
+    // the transport's, not an edit (a session opens with all ● off): no undo step, no unsaved change
+    auto* track = impl->session.findTrack (id);
+    if (! track || track->recArm == on) return;
+    track->recArm = on;
+    if (impl->gesture)
+        if (auto* before = impl->gesture->findTrack (id)) before->recArm = on;
+    impl->publish();
+}
 void StudioController::setSolo (const juce::Uuid& id, bool on) { impl->button (id, &Track::solo, on); }
 void StudioController::setMute (const juce::Uuid& id, bool on) { impl->button (id, &Track::mute, on); }
 void StudioController::setTrackHeight (const juce::Uuid& id, int px)
@@ -634,10 +654,14 @@ void StudioController::importAudio (juce::Array<juce::File> files)
 }
 juce::File StudioController::getExportFolder() const
 {
-    const auto dir = impl->settings.getStudioExportDirectory();
-    return dir.isEmpty() ? impl->recordingDirectory() : juce::File (dir);
+    // gom 2026-12-10 "내보내기는 세션폴더 만든 곳으로 자동지정": the session's folder, or the one an export of this
+    // session went to instead
+    if (impl->exportFolder != juce::File()) return impl->exportFolder;
+    if (hasFile()) return impl->file.getParentDirectory();
+    return impl->working.isDirectory() ? impl->working : impl->recordingDirectory();
 }
 bool StudioController::isExporting() const noexcept { return impl->exporting; }
+int StudioController::getSessionGeneration() const noexcept { return impl->generation; }
 void StudioController::exportAsync (const ExportOptions& options, std::function<void (double)> progress,
                                     std::function<void (const ExportResult&)> done)
 {
@@ -645,7 +669,7 @@ void StudioController::exportAsync (const ExportOptions& options, std::function<
     if (impl->exporter.joinable()) impl->exporter.join();
     impl->exporting = true;
     impl->exporter = std::thread ([this, session = impl->session, options, weak = std::weak_ptr<int> (impl->lifetime),
-                                   progress = std::move (progress), done = std::move (done)]
+                                   progress = std::move (progress), done = std::move (done), sessionFile = impl->file]
     {
         int lastPercent = -1;
         const auto result = exportTracks (session, options, [this, weak, progress, &lastPercent] (double p)
@@ -658,11 +682,12 @@ void StudioController::exportAsync (const ExportOptions& options, std::function<
             }
             return ! impl->cancelling.load();
         });
-        juce::MessageManager::callAsync ([this, weak, done, result, options]
+        juce::MessageManager::callAsync ([this, weak, done, result, options, sessionFile]
         {
             if (weak.expired()) return;
             impl->exporting = false;
-            if (result.result.wasOk()) impl->settings.setStudioExportDirectory (options.folder.getFullPathName());
+            if (result.result.wasOk() && impl->file == sessionFile)
+                impl->exportFolder = options.folder == sessionFile.getParentDirectory() ? juce::File() : options.folder;
             else if (onMessage) onMessage (result.result.getErrorMessage());
             if (! weak.expired()) impl->changed();
             if (! weak.expired() && done) done (result);

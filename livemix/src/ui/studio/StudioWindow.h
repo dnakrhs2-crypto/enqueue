@@ -30,7 +30,17 @@ public:
     /** Shows the window in front, with the keyboard (Space stops a take at once); the first time 1200 x 800, centred
         on 'over' (LiveMix's window). Also used directly to secure unsaved changes on shutdown. */
     void open (juce::Component* over = nullptr);
+    /** [레코딩] (gom 2026-12-10 "레코딩 누르면 세션 새로만들기 OR 불러오기 버튼이 나와야됨"; of the three shown, the menu:
+        "C로가자"): sessionMenu() hanging from 'item'; the dialogs then go over 'over'. 'closed' when the menu goes away,
+        an item picked or not. */
+    void showSessionMenu (juce::Component& item, juce::Component* over, std::function<void()> closed = {});
+    /** Its two items with Tabler's folder icons: 1 새로 만들기, 2 불러오기. */
+    static juce::PopupMenu sessionMenu();
+    /** 새로 만들기 (also 새 세션, Ctrl+N): a folder, then a new session in it - in a new dated folder there when the folder
+        is not empty; an older session in it is never opened. The window shows it; cancelled, nothing changes. */
     void chooseSessionFolder (juce::Component* over);
+    /** 불러오기: the open dialog in the last session's folder with the newest session there picked. */
+    void loadSession (juce::Component* over);
 
     /** The close button: a take running stops, then a session with unsaved changes is secured as for 새 세션 (a
         file: saved; never saved: 저장 / 저장 안 함 / 취소). 취소 keeps the window open. 저장 안 함 drops the changes

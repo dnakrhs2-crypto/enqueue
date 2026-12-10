@@ -1,4 +1,5 @@
 #include "studio/StudioController.h"
+#include "ui/studio/StudioExportWindow.h"
 #include "MixDocument.h"
 #include "LiveMixSettings.h"
 #include "Localisation.h"
@@ -107,8 +108,15 @@ struct RecordingSession
         juce::AudioBuffer<float> out (2, 64);
         mix.renderBlock (inputs, 1, out.getArrayOfWritePointers(), 2, 64);
     }
+    // every session opens with all ● off (gom 2026-12-10): arm the mic first
+    void arm()
+    {
+        control.syncChannels();
+        control.setRecArm (doc.getSession().channels.front().id, true);
+    }
     bool take()
     {
+        arm();
         if (control.record().isNotEmpty()) return false;
         render();
         control.stop();
@@ -263,17 +271,17 @@ public:
 
     void channels()
     {
-        beginTest ("channel order, names, widths and arms follow the mixer; removed channels retain their takes");
+        beginTest ("channel order, names, widths and arms follow the mixer; new tracks come in with ● off; removed channels retain their takes");
         Session s;
         ChannelInfo a { {}, "A", false }, b { {}, "B", true }, c { {}, "C", false };
-        expect (syncTracks (s, { a, b }) && s.tracks[0].recArm && s.tracks[1].stereo);
-        s.tracks[0].recArm = false;
+        expect (syncTracks (s, { a, b }) && ! s.tracks[0].recArm && ! s.tracks[1].recArm && s.tracks[1].stereo);
+        s.tracks[0].recArm = true;
         s.tracks[0].clips.push_back (clipAt (0, 12));
         a.name = "Mic"; a.stereo = true;
-        expect (syncTracks (s, { b, a }) && s.tracks[1].name == a.name && s.tracks[1].stereo && ! s.tracks[1].recArm);
-        expect (syncTracks (s, { c, b }) && s.tracks[0].recArm && ! s.tracks.back().hasChannel && s.tracks.back().clips.size() == 1);
+        expect (syncTracks (s, { b, a }) && s.tracks[1].name == a.name && s.tracks[1].stereo && s.tracks[1].recArm);
+        expect (syncTracks (s, { c, b }) && ! s.tracks[0].recArm && ! s.tracks.back().hasChannel && s.tracks.back().clips.size() == 1);
         expect (! syncTracks (s, { c, b }));
-        expect (syncTracks (s, { a, c, b }) && s.tracks[0].hasChannel && ! s.tracks[0].recArm && s.tracks[0].clips.size() == 1);
+        expect (syncTracks (s, { a, c, b }) && s.tracks[0].hasChannel && s.tracks[0].recArm && s.tracks[0].clips.size() == 1);
         std::vector<ChannelInfo> live (9);
         expect (syncTracks (s, live) && s.tracks.size() == Session::maxTracks + 3);
         expect (std::count_if (s.tracks.begin(), s.tracks.end(), [] (const auto& t) { return t.hasChannel; }) == 8);
@@ -306,6 +314,49 @@ public:
         expect (dispatchUntil ([&] { return store.get (c.file, 0, 300, 1, 0, low, high); }) && high[0] == 0.125f && onMessageThread);
         { PeakStore shortLived; shortLived.appendLive (c.file, 1, 0, left.data(), nullptr, 30); }
         dispatchUntil ([] { return true; });
+
+        beginTest ("closer than the peaks: the samples themselves across blocks and channels, none past the end or while recording, again when rewritten");
+        const auto file = temp.path.getChildFile ("samples.wav");
+        const auto write = [&] (float sign)
+        {
+            juce::WavAudioFormat format;
+            std::unique_ptr<juce::OutputStream> stream (file.createOutputStream());
+            if (stream == nullptr) return false;
+            auto* raw = dynamic_cast<juce::FileOutputStream*> (stream.get());
+            if (raw == nullptr || ! raw->setPosition (0) || raw->truncate().failed()) return false;
+            auto writer = format.createWriterFor (stream, juce::AudioFormatWriterOptions().withNumChannels (2)
+                .withBitsPerSample (24).withSampleRate (48000));
+            juce::AudioBuffer<float> data (2, 20000);
+            for (int i = 0; i < 20000; ++i)
+            {
+                data.setSample (0, i, sign * (float) (i % 4096) / 8192.0f);
+                data.setSample (1, i, -sign * (float) (i % 1024) / 2048.0f);
+            }
+            return writer != nullptr && writer->writeFromAudioSampleBuffer (data, 0, 20000);
+        };
+        const auto exact = [] (const std::vector<float>& got, int first, float sign, int period, float scale)
+        {
+            bool same = true;
+            for (size_t i = 0; i < got.size(); ++i)
+                same &= std::abs (got[i] - sign * (float) ((first + (int) i) % period) / scale) <= 1.0f / 8388608;
+            return same;
+        };
+        expect (write (1.0f));
+        PeakStore close;
+        std::vector<float> got;
+        expect (close.readSamples (file, 8000, 500, 0, got) && got.size() == 500 && exact (got, 8000, 1.0f, 4096, 8192.0f),
+                "left, across the 8192-frame block edge");
+        expect (close.readSamples (file, 19900, 100, 1, got) && exact (got, 19900, -1.0f, 1024, 2048.0f), "right, up to the last frame");
+        expect (! close.readSamples (file, 19950, 100, 0, got) && ! close.readSamples (file, -1, 10, 0, got));
+        const auto mono = wave (temp.path, "mono", 0.5f, 0, 1, 100);
+        expect (close.readSamples (mono.file, 0, 100, 0, got) && got[99] == 0.5f && ! close.readSamples (mono.file, 0, 100, 1, got));
+        std::array<float, 64> silence {};
+        close.appendLive (file, 2, 0, silence.data(), silence.data(), 64);
+        expect (! close.readSamples (file, 0, 64, 0, got), "a take still recording draws from its live peaks");
+        close.finishLive (file);
+        expect (close.readSamples (file, 0, 64, 0, got) && exact (got, 0, 1.0f, 4096, 8192.0f));
+        expect (write (-1.0f) && file.setLastModificationTime (juce::Time::getCurrentTime() + juce::RelativeTime::seconds (5)));
+        expect (close.readSamples (file, 8000, 500, 0, got) && exact (got, 8000, -1.0f, 4096, 8192.0f), "a rewritten file is read again");
     }
     void engine();
     void exports();
@@ -338,6 +389,7 @@ void StudioTests::engine()
         mix.setMonitorMuted (true);
         Session s;
         syncTracks (s, { { m.channels[0].id, "Mic?", false }, { m.channels[1].id, "Mic?", true } });
+        s.tracks[0].recArm = s.tracks[1].recArm = true;
         auto guide = wave (temp.path, "Guide", 0.125f, 0, 1, 52000);
         s.tracks.emplace_back().hasChannel = false; s.tracks.back().clips = { guide };
         s.tracks[0].clips = { guide }; s.tracks[0].clips[0].id = juce::Uuid();
@@ -649,6 +701,7 @@ void StudioTests::controller()
     StudioController control (mix.getStudio(), doc, settings);
     doc.addChannel(); // a mixer edit before starting through the recording hotkey, with the window closed
     const auto id = doc.getSession().channels.front().id;
+    control.setRecArm (id, true);   // all ● start off (gom 2026-12-10): the first mic only; the added channel stays off
     beginTest ("first take establishes the device rate, every stop advances to its end and one undo removes the take");
     mix.prepare (44100, 120);
     const auto working = control.getWorkingFolder();
@@ -661,11 +714,11 @@ void StudioTests::controller()
     render(); control.togglePlay();
     expect (! control.isRecording() && control.getPlayhead() == 151 && control.isDirty());
     expect (control.getSession().sampleRate == 44100 && control.getSession().tracks[0].clips.size() == 1
-            && control.getSession().tracks[1].clips.size() == 1);
+            && control.getSession().tracks.size() == 2 && control.getSession().tracks[1].clips.empty() && ! control.getSession().tracks[1].recArm);
     expect (control.record().isEmpty()); render(); render(); control.stop();
     expect (control.getPlayhead() == 391 && control.getSession().tracks[0].clips.size() == 2);
     expect (control.undo() && control.getSession().tracks[0].clips.size() == 1 && control.getPlayhead() == 151);
-    expect (control.getSession().tracks[1].clips.size() == 1);
+    expect (control.getSession().tracks[1].clips.empty());
     expect (control.redo() && control.getPlayhead() == 391);
     beginTest ("Space returns playback to the insertion point; saving as a new folder keeps the session portable");
     control.setPlayhead (37); control.togglePlay(); render();
@@ -693,6 +746,8 @@ void StudioTests::controller()
     {
         interrupted = reason.isNotEmpty() && juce::MessageManager::getInstance()->isThisTheMessageThread();
     };
+    expect (! control.getSession().tracks[0].recArm);   // opening a session puts every ● off
+    control.setRecArm (id, true);
     expect (control.record().isEmpty()); render(); render();
     mix.prepare (48000, 120);
     expect (dispatchUntil ([&] { return interrupted; }) && ! control.isRecording() && control.getPlayhead() == 940);
@@ -736,9 +791,9 @@ void StudioTests::controller()
     control.windowClosed();
     expectWithinAbsoluteError (sent(), 0.125f, 1.0e-6f);
     expectEquals (out.getSample (0, 119), closedOutput);
-    beginTest ("export callbacks run on the message thread and both studio settings survive reopening");
+    beginTest ("export callbacks run on the message thread; 저장 위치 starts at the session's folder, keeps this session's export and resets with the next");
     ExportOptions options; options.folder = temp.path.getChildFile ("deliver");
-    expect (control.getExportFolder() == folder);
+    expect (control.getExportFolder() == file.getParentDirectory());
     bool exported = false, correctThread = true;
     double progress = -1;
     control.exportAsync (options, [&] (double p)
@@ -752,9 +807,33 @@ void StudioTests::controller()
     });
     expect (dispatchUntil ([&] { return ! control.isExporting(); }) && exported && correctThread && progress == 1);
     expect (control.getExportFolder() == options.folder);
+    expect (control.open (file).wasOk() && control.getExportFolder() == file.getParentDirectory());
+    {
+        // the export window: its result is this session's; the session opened again (or another) starts clean, an
+        // export still running then included (review 2026-12-10)
+        StudioExportPanel panel (control, settings, {});
+        auto* go = dynamic_cast<juce::Button*> (panel.findChildWithID ("export-start"));
+        auto* result = panel.findChildWithID ("export-open-folder");
+        expect (go != nullptr && result != nullptr);
+        if (go != nullptr && result != nullptr)
+        {
+            go->onClick();
+            expect (dispatchUntil ([&] { return ! control.isExporting(); }) && result->isVisible());
+            expect (control.open (file).wasOk());
+            panel.refresh();
+            expect (! result->isVisible() && control.getExportFolder() == file.getParentDirectory());
+            go->onClick();
+            expect (control.isExporting() && control.open (file).wasOk());
+            expect (dispatchUntil ([&] { return ! control.isExporting(); }));
+            panel.refresh();
+            expect (! result->isVisible());
+        }
+    }
+    control.newSession();
+    expect (control.getExportFolder() == folder);   // never saved and no take: the 간단 레코딩 저장 위치
     settings.saveIfNeeded();
     LiveMixSettings again (temp.path.getChildFile ("settings"));
-    expect (again.getStudioCollabRaw() && again.getStudioExportDirectory() == options.folder.getFullPathName());
+    expect (again.getStudioCollabRaw());
 }
 
 void StudioTests::takeNumbers()
@@ -792,6 +871,7 @@ void StudioTests::firstSave()
     const auto original = rig.clips().front().file;
     const auto fileId = original.getFileIdentifier();
     const auto working = control.getWorkingFolder();
+    expect (control.getExportFolder() == working);   // a session not saved yet exports beside its takes
     const auto track = control.getSession().tracks.front().channelId;
     control.setSelection ({ 24, 24, { track } });
     expect (control.split() && control.setFades (rig.clips().front().id, 6, 0) && control.undo());
@@ -1098,6 +1178,16 @@ void StudioTests::folders()
     expect (c.useFolder (folder).failed() && c.getFile() == newer && c.getPlayhead() == 190);
     expect (c.useFolder (broken).failed() && c.getFile() == newer);
 
+    beginTest ("새로 만들기 never opens a session already in the folder; 불러오기 starts in the last session's own folder");
+    expect (c.getLastSessionDirectory() == folder);
+    expect (c.useFolder (folder, false).wasOk());
+    const auto made = c.getFile().getParentDirectory();
+    expect (made.getParentDirectory() == folder && made.getFileName().startsWith (juce::String::fromUTF8 ("레코딩_"))
+            && c.getFile().existsAsFile() && newer.existsAsFile() && c.getPlayhead() == 0);
+    expect (c.getLastSessionDirectory() == made);
+    const auto empty = parent.getChildFile ("Empty");
+    expect (empty.createDirectory().wasOk() && c.useFolder (empty, false).wasOk() && c.getFile() == empty.getChildFile ("Empty.lmrec"));
+
     beginTest ("a nonempty parent gets distinct dated child sessions; missing remembered folders use the recording default's nearest parent");
     expect (c.useFolder (parent).wasOk());
     const auto first = c.getWorkingFolder();
@@ -1106,7 +1196,7 @@ void StudioTests::folders()
     expect (c.useFolder (parent).wasOk() && c.getWorkingFolder() != first && first.isDirectory());
     expect (c.getSessionChooserDirectory() == parent && c.getFile().existsAsFile());
     rig.settings.setStudioSessionDirectory (parent.getChildFile ("gone").getFullPathName());
-    expect (c.getSessionChooserDirectory() == rig.temp.path);
+    expect (c.getSessionChooserDirectory() == rig.temp.path && c.getLastSessionDirectory() == rig.temp.path);
 }
 
 void StudioTests::backups()
@@ -1126,6 +1216,9 @@ void StudioTests::backups()
     c.windowOpened();
     tick (0);
     expect (! backups.exists());
+    rig.arm();   // ● is not session content: no backup, no unsaved change
+    tick (0);
+    expect (! backups.exists() && ! c.isDirty());
     expect (c.record().isEmpty());
     rig.render();
     tick (1);
@@ -1361,6 +1454,7 @@ void StudioTests::imports()
     expect (finish() && closed && tracks[0].clips.empty() && tracks[1].clips.size() == 1 && c.canRedo());
     expectEquals (audio.getNumberOfChildFiles (juce::File::findFiles), existing.size());
     for (const auto& old : existing) expect (old.existsAsFile());
+    rig.arm();
     expect (c.record().isEmpty());
     c.importAudio ({ mono });
     expect (c.isRecording() && ! c.isImporting());

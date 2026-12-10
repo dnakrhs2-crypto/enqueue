@@ -1,5 +1,23 @@
 [
   {
+    "ko": "새로 만들기",
+    "en": "New",
+    "ja": "新規作成",
+    "where": "livemix/src/ui/studio/StudioWindow.cpp"
+  },
+  {
+    "ko": "불러오기",
+    "en": "Open",
+    "ja": "開く",
+    "where": "livemix/src/ui/studio/StudioWindow.cpp"
+  },
+  {
+    "ko": "트랙 크기",
+    "en": "Track size",
+    "ja": "トラックサイズ",
+    "where": "livemix/src/ui/studio/StudioToolbar.cpp"
+  },
+  {
     "ko": "멈추면 처음 시점으로",
     "en": "Return to start on stop",
     "ja": "停止したら開始位置に戻る",

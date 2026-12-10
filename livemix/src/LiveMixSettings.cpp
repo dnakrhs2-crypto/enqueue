@@ -258,8 +258,6 @@ void LiveMixSettings::setCollabPersonVolume (const juce::String& nickname, float
 
 bool LiveMixSettings::getStudioCollabRaw() const { return settings->getBoolValue ("studioCollabRaw", false); }
 void LiveMixSettings::setStudioCollabRaw (bool raw) { settings->setValue ("studioCollabRaw", raw); }
-juce::String LiveMixSettings::getStudioExportDirectory() const { return settings->getValue ("studioExportDirectory"); }
-void LiveMixSettings::setStudioExportDirectory (const juce::String& path) { settings->setValue ("studioExportDirectory", path); }
 juce::String LiveMixSettings::getStudioSessionDirectory() const { return settings->getValue ("studioSessionDirectory"); }
 void LiveMixSettings::setStudioSessionDirectory (const juce::String& path) { settings->setValue ("studioSessionDirectory", path); }
 juce::String LiveMixSettings::getStudioImportDirectory() const { return settings->getValue ("studioImportDirectory"); }

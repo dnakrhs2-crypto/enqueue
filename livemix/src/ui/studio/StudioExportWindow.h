@@ -51,10 +51,11 @@ private:
     LiveMixSettings& settings;
     std::function<void()> hide;
     recording::Format format = recording::Format::wav;
-    juce::File picked;               // chosen with 변경 (the controller keeps it once an export used it)
+    juce::File picked, pickedFor;    // chosen with 변경 for the session file pickedFor (the controller keeps it once an export used it)
     double progress = 0.0;
     juce::String failure;
     std::optional<ExportResult> done;   // the last export that went well
+    int generation = -1;   // the session (StudioController::getSessionGeneration) 'picked' and 'done' belong to
     std::array<Chip, 2> formats;
     juce::Label formatCaption, directoryCaption, directory, resultFolder;
     text::TwoLineMessage error;   // two lines: the reason, then the file it failed on

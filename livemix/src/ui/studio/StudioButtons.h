@@ -23,6 +23,9 @@ public:
 
     bool isOn() const noexcept { return on; }
 
+    /** An icon in place of the word (트랙 크기's + and −); the word stays the button's name for screen readers. */
+    void setIcon (const char* svg) { glyph = look::icon::path (svg); }
+
     static juce::Font font() { return look::words (12.0f); }
 
     /** The width its word needs with 'padding' on each side, frame included. */
@@ -48,13 +51,21 @@ public:
         else
             bevel (g, r, ptTop, ptDark, ptDark, ptLeft);
 
-        g.setColour (on ? ptOnText : off ? ptOffText : ptText);
+        const auto ink = on ? ptOnText : off ? ptOffText : ptText;
+        if (! glyph.isEmpty())
+        {
+            icon::draw (g, glyph, r.toFloat().translated (0.0f, pressed ? 1.0f : 0.0f).withSizeKeepingCentre (12.0f, 12.0f),
+                        ink, false);
+            return;
+        }
+        g.setColour (ink);
         g.setFont (font());
         g.drawText (getButtonText(), r.translated (0, pressed ? 1 : 0), juce::Justification::centred, false);
     }
 
 private:
     bool on = false;
+    juce::Path glyph;
 };
 
 /** ■ ▶ ●: the mock's transport buttons. ▶ shows sunk while playing, ● red while recording. */

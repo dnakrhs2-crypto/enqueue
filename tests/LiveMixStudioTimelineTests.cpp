@@ -7,6 +7,7 @@
 #include "studio/StudioAudio.h"
 #include "livemix017/r5/RecorderChecks.h"
 #include <windows.h>
+#include <imm.h>
 
 namespace gocue::tests
 {
@@ -30,6 +31,20 @@ Clip makeTake (const juce::File& folder, const juce::String& stem, int channels)
     if (! writer.open (c.file, rate, channels) || ! writer.write (left.data(), right.data(), 20 * rate) || ! writer.close())
         throw std::runtime_error ("could not write studio fixture WAV");
     return c;
+}
+
+/** No input method on the window: with Korean input on 한 it would take G / H / R into a syllable before the window
+    saw the key (gom 2026-12-10 "한영 상태에서도 확대 축소"). */
+bool inputMethodOff (juce::Component& window)
+{
+    auto* peer = window.getPeer();
+    if (peer == nullptr)
+        return false;
+    const auto hwnd = static_cast<HWND> (peer->getNativeHandle());
+    const auto context = ImmGetContext (hwnd);
+    if (context != nullptr)
+        ImmReleaseContext (hwnd, context);
+    return context == nullptr;
 }
 
 juce::MouseEvent mouse (juce::Component& target, Point position, Point down, int modifiers, bool dragged)
@@ -62,10 +77,8 @@ juce::Component* findDeep (juce::Component& root, const juce::String& id)
     return nullptr;
 }
 
-bool cancelFolderChooser()
+bool pumpUntil (const std::function<bool()>& done)
 {
-    const auto title = tr ("레코딩 저장 경로");
-    bool sent = false;
     return recording::checks::waitFor ([&]
     {
         MSG msg {};
@@ -74,15 +87,86 @@ bool cancelFolderChooser()
             TranslateMessage (&msg);
             DispatchMessageW (&msg);
         }
-        if (! sent)
+        return done();
+    });
+}
+
+/** The Windows dialog of this process titled 'title', given to 'act' once it shows until 'act' did its part (closed
+    it); true then, with nothing modal left. */
+bool withDialog (const juce::String& title, const std::function<bool (HWND)>& act)
+{
+    bool acted = false;
+    return pumpUntil ([&]
+    {
+        if (! acted)
             if (const auto dialog = FindWindowW (L"#32770", title.toWideCharPointer()))
             {
                 DWORD pid = 0;
                 GetWindowThreadProcessId (dialog, &pid);
-                if (pid == GetCurrentProcessId()) sent = PostMessageW (dialog, WM_CLOSE, 0, 0) != FALSE;
+                if (pid == GetCurrentProcessId()) acted = act (dialog);
             }
-        return sent && juce::Component::getCurrentlyModalComponent() == nullptr;
+        return acted && juce::Component::getCurrentlyModalComponent() == nullptr;
     });
+}
+
+bool cancelDialog (const juce::String& title)
+{
+    return withDialog (title, [] (HWND dialog) { return PostMessageW (dialog, WM_CLOSE, 0, 0) != FALSE; });
+}
+
+bool cancelFolderChooser() { return cancelDialog (tr ("레코딩 저장 경로")); }
+
+/** An open dialog's file name box (the Edit in its combo box). */
+juce::String fileNameIn (HWND dialog)
+{
+    HWND edit = nullptr;
+    EnumChildWindows (dialog, [] (HWND h, LPARAM found) -> BOOL
+    {
+        wchar_t own[64] {}, parent[64] {};
+        GetClassNameW (h, own, 64);
+        GetClassNameW (GetParent (h), parent, 64);
+        if (juce::String (own) != "Edit" || (juce::String (parent) != "ComboBox" && juce::String (parent) != "ComboBoxEx32"))
+            return TRUE;
+        *reinterpret_cast<HWND*> (found) = h;
+        return FALSE;
+    }, (LPARAM) &edit);
+    wchar_t text[512] {};
+    if (edit != nullptr) GetWindowTextW (edit, text, 512);
+    return juce::String (text);
+}
+
+/** The name the open dialog shows picked, then its 열기 (Enter). */
+bool acceptDialog (const juce::String& title, juce::String& picked)
+{
+    int tries = 0;
+    return withDialog (title, [&] (HWND dialog)
+    {
+        picked = fileNameIn (dialog);
+        if (picked.isEmpty() && ++tries < 40) return false;
+        return PostMessageW (dialog, WM_COMMAND, IDOK, 0) != FALSE;
+    });
+}
+
+/** The menu [레코딩] drops (a modal window of its own) right after it showed: the n-th item picked as the keyboard does
+    (down n times, Enter), or Esc for 0. True when a menu was there to take it. */
+bool pickFromMenu (int n)
+{
+    auto* menu = juce::Component::getCurrentlyModalComponent();
+    if (menu == nullptr)
+        return false;
+    if (n == 0)
+        return menu->keyPressed (juce::KeyPress (juce::KeyPress::escapeKey));
+    for (int i = 0; i < n; ++i)
+        menu->keyPressed (juce::KeyPress (juce::KeyPress::downKey));
+    return menu->keyPressed (juce::KeyPress (juce::KeyPress::returnKey));
+}
+
+juce::StringArray itemNames (const juce::PopupMenu& menu)
+{
+    juce::StringArray names;
+    for (juce::PopupMenu::MenuItemIterator it (menu); it.next();)
+        names.add (it.getItem().text);
+    return names;
 }
 
 class StudioTimelineTests final : public juce::UnitTest
@@ -104,23 +188,45 @@ public:
         main.setLookAndFeel (&theme);
         auto& window = main.getStudioWindow();
         auto& c = window.getController();
-        beginTest ("the main recording menu prompts for the folder every time, the window open or not; cancelling leaves edits and disk alone");
+        beginTest ("the main recording menu drops 새로 만들기 and 불러오기 every time, the window open or not; cancelling leaves edits and disk alone");
         auto* recordingMenu = dynamic_cast<StudioMenuItem*> (main.findChildWithID ("menu-recording"));
         expect (recordingMenu && ! window.isVisible() && ! c.hasFile());
         if (! recordingMenu) return;
+        expect (itemNames (StudioWindow::sessionMenu()) == juce::StringArray { tr ("새로 만들기"), tr ("불러오기") });
+        const auto closed = [&] { return pumpUntil ([&] { return juce::Component::getCurrentlyModalComponent() == nullptr
+                                                                && ! recordingMenu->isMenuOpen(); }); };
         recordingMenu->onClick();
-        expect (! window.isVisible() && cancelFolderChooser() && ! window.isVisible() && ! c.hasFile());
+        expect (recordingMenu->isMenuOpen() && pickFromMenu (0) && closed() && ! window.isVisible(),
+                "Esc closes the menu, [레코딩] no longer lit");
+        recordingMenu->onClick();
+        expect (pickFromMenu (1) && cancelFolderChooser() && ! recordingMenu->isMenuOpen() && ! window.isVisible() && ! c.hasFile());
         const auto initial = temp.path.getChildFile ("Initial");
         expect (initial.createDirectory().wasOk() && c.useFolder (initial).wasOk());
         window.open (&main);
-        recordingMenu->onClick();   // open too: the folder first (another session); cancelled, the open one stays
-        expect (cancelFolderChooser() && window.isVisible() && c.getFile().getParentDirectory() == initial);
+        expect (inputMethodOff (window), "the recording window opens with Windows' input method off: G / H / R work in Korean input");
+        recordingMenu->onClick();   // open too: 새로 만들기 or 불러오기 (another session); cancelled, the open one stays
+        expect (pickFromMenu (1) && cancelFolderChooser() && window.isVisible() && c.getFile().getParentDirectory() == initial);
+        recordingMenu->onClick();
+        expect (pickFromMenu (2) && cancelDialog (tr ("세션 열기")) && window.isVisible()
+                && c.getFile().getParentDirectory() == initial);
         auto& content = *window.getContentComponent();
         const auto onDisk = c.getFile().loadFileAsString();
         c.setMute (c.getSession().tracks.front().channelId, true);
         expect (content.keyPressed (juce::KeyPress ('N', ctrl, 0)) && cancelFolderChooser());
         expect (c.isDirty() && c.getWorkingFolder() == initial && c.getFile().loadFileAsString() == onDisk);
         expect (c.open (c.getFile()).wasOk());
+        // 불러오기 with the window closed: the open dialog where the last session is, the newest session there picked
+        // (gom: "기존꺼 불러오려면 세션폴더를 또지정해야됨"); 열기 opens it and shows the window
+        const auto copy = initial.getChildFile ("Copy.lmrec");
+        expect (SessionFile::save (c.getSession(), copy).wasOk()
+                && copy.setLastModificationTime (juce::Time::getCurrentTime() + juce::RelativeTime::seconds (10)));
+        window.closeButtonPressed();
+        expect (! window.isVisible());
+        recordingMenu->onClick();
+        juce::String picked;
+        expect (pickFromMenu (2) && acceptDialog (tr ("세션 열기"), picked)
+                && pumpUntil ([&] { return window.isVisible() && c.getFile() == copy; }), "불러오기 picked " + picked);
+        expect (picked == "Copy" || picked == "Copy.lmrec", picked);   // the dialog may show it without its extension
         auto* timeline = dynamic_cast<StudioTimeline*> (content.findChildWithID ("studio-timeline"));
         auto* headers = dynamic_cast<StudioTrackHeaders*> (content.findChildWithID ("studio-headers"));
 
@@ -335,6 +441,158 @@ public:
             expect (! c.isDirty() && ! c.canUndo());   // the view only
         }
 
+        beginTest ("H zooms in down to single samples (8 px a sample at 48 kHz) and draws the samples themselves, L over R");
+        reset();
+        content.resized();
+        timeline->setScrollY (0);
+        const auto usual = timeline->getPixelsPerSecond();
+        for (int i = 0; i < 40; ++i)
+            key ('H', 0);
+        expectWithinAbsoluteError (timeline->getPixelsPerSecond(), 384000.0, 1.0e-6);
+        timeline->setStart (5.0);   // inside the takes on rows 1 and 2, clear of fades
+        {
+            const auto shot = timeline->createComponentSnapshot (timeline->getLocalBounds());
+            // how much of a 1 px line lies on the rows around where StudioTimeline puts a band's value (a constant take: the
+            // 256-frame peaks would draw no line at all), off the region's grid lines
+            int x = timeline->getWidth() / 2;
+            while (x % 192 <= 2 || x % 192 >= 190)
+                ++x;
+            const auto line = [&] (int bandTop, int bandHeight, float value)
+            {
+                const float mid = (float) bandTop + (float) bandHeight * 0.5f, half = (float) bandHeight * 0.5f * 0.94f;
+                const int y = (int) std::floor (mid - value * half);
+                const float fill = look::region.fill.getBlue(), wave = look::region.wave.getBlue();
+                float sum = 0;
+                for (int dy = -2; dy <= 2; ++dy)
+                    sum += juce::jlimit (0.0f, 1.0f, ((float) shot.getPixelAt (x, y + dy).getBlue() - fill) / (wave - fill));
+                return sum;
+            };
+            const int body1 = timeline->laneTop (1) + 2 + 1 + 16, body2 = timeline->laneTop (2) + 2 + 1 + 16;   // clipTop, ring, name
+            const int bodyHeight = Track::defaultHeight - 6 - 2 - 16;
+            const auto single = line (body1, bodyHeight, 0.25f);
+            const auto left = line (body2, bodyHeight / 2, 0.25f), right = line (body2 + bodyHeight / 2, bodyHeight - bodyHeight / 2, -0.5f);
+            expect (single > 0.7f && single < 1.6f, "a mono take's samples: a line at 0.25 (" + juce::String (single) + ")");
+            expect (left > 0.7f && left < 1.6f && right > 0.7f && right < 1.6f,
+                    "a stereo take: L at 0.25 over R at -0.5 (" + juce::String (left) + ", " + juce::String (right) + ")");
+        }
+        key ('G', 0);
+        expectWithinAbsoluteError (timeline->getPixelsPerSecond(), 192000.0, 1.0e-6);
+        timeline->zoom (usual / timeline->getPixelsPerSecond());
+        expect (std::abs (timeline->getPixelsPerSecond() - usual) < 1.0e-9 && ! c.isDirty() && ! c.canUndo());
+
+        beginTest ("a held value keeps a 1 px line at every zoom; a one-sample click stays one pixel wide below 256 frames a pixel");
+        {
+            reset();
+            content.resized();
+            timeline->setScrollY (0);
+            const auto before = timeline->getPixelsPerSecond();
+            const float fill = look::region.fill.getBlue(), wave = look::region.wave.getBlue();
+            const auto strength = [&] (const juce::Image& shot, int x, int y)
+            {
+                return juce::jlimit (0.0f, 1.0f, ((float) shot.getPixelAt (x, y).getBlue() - fill) / (wave - fill));
+            };
+            const auto rowOf = [] (int bandTop, int bandHeight, float value)
+            {
+                const float mid = (float) bandTop + (float) bandHeight * 0.5f, half = (float) bandHeight * 0.5f * 0.94f;
+                return (int) std::floor (mid - value * half);
+            };
+            const int body1 = timeline->laneTop (1) + 2 + 1 + 16, body2 = timeline->laneTop (2) + 2 + 1 + 16;   // clipTop, ring, name
+            const int bodyHeight = Track::defaultHeight - 6 - 2 - 16;
+
+            // the constant takes (0.25; L 0.25 over R -0.5) from the peaks, then from the samples on both sides of 256
+            // frames a pixel: before, a value held over a column drew nothing but the faint middle line
+            for (const double speed : { 10.0, 150.0, 640.0, 4800.0 })
+            {
+                timeline->zoom (speed / timeline->getPixelsPerSecond());
+                timeline->setStart (2.0);
+                float single = 0, left = 0, right = 0;
+                const auto drawn = [&]
+                {
+                    const auto shot = timeline->createComponentSnapshot (timeline->getLocalBounds());
+                    // inside the takes (0 .. 20 s), off the regions' grid lines
+                    int x = juce::jmin (timeline->getWidth() / 3, (int) (9.0 * speed));
+                    while (x < timeline->getWidth() - 1 && strength (shot, x, rowOf (body1, bodyHeight, -0.8f)) > 0.05f)
+                        ++x;
+                    const auto line = [&] (int top, int height, float value)
+                    {
+                        float sum = 0;
+                        for (int dy = -2; dy <= 2; ++dy)
+                            sum += strength (shot, x, rowOf (top, height, value) + dy);
+                        return sum;
+                    };
+                    single = line (body1, bodyHeight, 0.25f);
+                    left = line (body2, bodyHeight / 2, 0.25f);
+                    right = line (body2 + bodyHeight / 2, bodyHeight - bodyHeight / 2, -0.5f);
+                    const auto fine = [] (float v) { return v > 0.7f && v < 1.6f; };
+                    return fine (single) && fine (left) && fine (right);
+                };
+                expect (pumpUntil (drawn), juce::String (speed) + " px/s: lines at 0.25, L 0.25, R -0.5 (" + juce::String (single)
+                                           + ", " + juce::String (left) + ", " + juce::String (right) + ")");
+            }
+
+            // a click one sample long at 75 frames a pixel: one column, not the 4 or 5 its 256-frame peak spanned
+            const auto clickFile = folder.getChildFile ("Click.wav");
+            {
+                std::vector<float> silence ((size_t) (2 * rate), 0.0f);
+                silence[(size_t) (rate + 1000)] = 0.9f;
+                audio::WaveWriter writer;
+                expect (writer.open (clickFile, rate, 1) && writer.write (silence.data(), silence.data(), 2 * rate)
+                        && writer.close());
+            }
+            Clip clickClip;
+            clickClip.name = "Click";
+            clickClip.file = clickFile;
+            clickClip.fileChannels = 1;
+            clickClip.fileLength = clickClip.length = 2 * rate;
+            auto clicked = session;
+            clicked.tracks[1].clips = { clickClip };
+            const auto clickSession = temp.path.getChildFile ("Click.lmrec");
+            expect (SessionFile::save (clicked, clickSession).wasOk() && c.open (clickSession).wasOk());
+            timeline->zoom (640.0 / timeline->getPixelsPerSecond());
+            timeline->setStart (0.9);
+            {
+                const auto shot = timeline->createComponentSnapshot (timeline->getLocalBounds());
+                const int clickX = (int) std::floor (((double) (rate + 1000) / rate - 0.9) * 640.0);
+                int wide = 0;
+                for (int x = clickX - 8; x <= clickX + 8; ++x)
+                    if (strength (shot, x, rowOf (body1, bodyHeight, 0.6f)) > 0.5f
+                        && strength (shot, x, rowOf (body1, bodyHeight, -0.8f)) < 0.2f)
+                        ++wide;
+                expect (wide == 1, "a one-sample click at 75 frames a pixel: " + juce::String (wide) + " columns");
+            }
+            reset();
+            timeline->zoom (before / timeline->getPixelsPerSecond());
+        }
+
+        beginTest ("the narrowest 레코딩 window keeps why a take did not start whole in the status line");
+        {
+            auto* message = dynamic_cast<text::TwoLineMessage*> (findDeep (content, "studio-message"));
+            const int narrowest = window.getConstrainer() != nullptr ? window.getConstrainer()->getMinimumWidth() : 0;
+            expect (message != nullptr && narrowest >= 820);
+            if (message != nullptr && narrowest > 0)
+            {
+                const auto size = window.getBounds();
+                window.setSize (narrowest, size.getHeight());
+                const auto noArm = tr ("녹음 대기 중인 마이크 트랙이 없습니다.");
+                const auto otherRate = trf ("장치 레이트({0} Hz)가 세션 레이트({1} Hz)와 다릅니다.", "192000", "44100");
+                const auto shown = [&] (const juce::String& text, int width) { return text::twoLines (message->getFont(), text, width); };
+                const auto needs = [&] (const juce::String& text)
+                {
+                    int width = 400;
+                    while (width > 1 && ! shown (text, width - 1).containsChar (0x2026))
+                        --width;
+                    return width;
+                };
+                logMessage ("narrowest window " + juce::String (narrowest) + " px: status line " + juce::String (message->getWidth())
+                            + " px, needs " + juce::String (needs (noArm)) + " / " + juce::String (needs (otherRate)));
+                key ('R', 0);   // nothing armed
+                expect (message->getText() == noArm && ! message->getShownText().containsChar (0x2026), message->getShownText());
+                expect (! shown (otherRate, message->getWidth()).containsChar (0x2026), shown (otherRate, message->getWidth()));
+                message->setText ({}, juce::dontSendNotification);
+                window.setBounds (size);
+            }
+        }
+
         beginTest ("the button under play sets where the playhead goes when playback stops, lit by default");
         auto* back = dynamic_cast<juce::Button*> (findDeep (content, "studio-return-to-start"));
         expect (back && back->getToggleState() && c.getReturnToStart());
@@ -374,6 +632,7 @@ public:
         main.hotkeyPressed (37);
         expect (! window.isVisible() && ! c.isRecording());
         window.open (&main);
+        c.setRecArm (hot, true);   // every ● starts off (gom 2026-12-10)
         expect (content.findChildWithID ("studio-menu-import") != nullptr);
         expect (! content.keyPressed (juce::KeyPress ('r', ctrl, 0)) && ! c.isRecording());
         juce::TextEditor editor;

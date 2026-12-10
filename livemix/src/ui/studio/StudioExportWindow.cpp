@@ -127,11 +127,21 @@ StudioExportPanel::StudioExportPanel (StudioController& c, LiveMixSettings& s, s
 
 juce::File StudioExportPanel::folder() const
 {
-    return picked != juce::File() ? picked : controller.getExportFolder();
+    return picked != juce::File() && pickedFor == controller.getFile() ? picked : controller.getExportFolder();
 }
 
 void StudioExportPanel::refresh()
 {
+    if (generation != controller.getSessionGeneration())
+    {
+        // another session, or the same one opened again: its own folder, and nothing picked or exported for the last
+        generation = controller.getSessionGeneration();
+        picked = pickedFor = juce::File();
+        done.reset();
+        failure.clear();
+        progress = 0.0;
+    }
+
     const bool running = controller.isExporting();
     for (size_t i = 0; i < formats.size(); ++i)
     {
@@ -255,18 +265,20 @@ void StudioExportPanel::start()
     failure.clear();
     progress = 0.0;
 
+    // an export still running when another session opens belongs to the one it started in
     juce::Component::SafePointer<StudioExportPanel> safe (this);
+    const int started = controller.getSessionGeneration();
     controller.exportAsync (options,
-                            [safe] (double p)
+                            [safe, started] (double p)
                             {
-                                if (safe == nullptr)
+                                if (safe == nullptr || safe->controller.getSessionGeneration() != started)
                                     return;
                                 safe->progress = p;
                                 safe->go.setProgress (p);
                             },
-                            [safe] (const ExportResult& result)
+                            [safe, started] (const ExportResult& result)
                             {
-                                if (safe != nullptr)
+                                if (safe != nullptr && safe->controller.getSessionGeneration() == started)
                                     safe->finished (result);
                             });
     refresh();
@@ -298,6 +310,7 @@ void StudioExportPanel::chooseFolder()
                               if (safe == nullptr || selected.getResult() == juce::File())
                                   return;
                               safe->picked = selected.getResult();
+                              safe->pickedFor = safe->controller.getFile();
                               safe->refresh();
                           });
 }

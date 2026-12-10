@@ -83,8 +83,6 @@ public:
     recording::Options getRecordingOptions() const;
     bool getStudioCollabRaw() const;
     void setStudioCollabRaw (bool);
-    juce::String getStudioExportDirectory() const;
-    void setStudioExportDirectory (const juce::String&);
     juce::String getStudioSessionDirectory() const;
     void setStudioSessionDirectory (const juce::String&);
     juce::String getStudioImportDirectory() const;
