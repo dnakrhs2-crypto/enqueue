@@ -97,13 +97,6 @@ struct MixDevice
     static juce::String readSampleFormat (const juce::var& value);
 };
 
-/** Machine preference for Studio playback. An empty name follows the main output pair. */
-struct PlaybackMonitorChoice
-{
-    juce::String deviceName;
-    int firstOutput = 0;   // zero-based left channel
-};
-
 /** The session file (.livemix): everything the app needs to come back exactly as it was. */
 struct MixSession
 {

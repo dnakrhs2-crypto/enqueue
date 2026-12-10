@@ -1,10 +1,4 @@
 #include "MixEngine.h"
-#include "MixDocument.h"
-#include "LiveMixSettings.h"
-#include "LiveMixPlaybackMonitorTestAccess.h"
-#include "CollabTransport.h"
-#include "studio/StudioController.h"
-#include "livemix017/r5/RecorderChecks.h"
 
 #include <juce_audio_devices/juce_audio_devices.h>
 
@@ -32,33 +26,31 @@ using namespace gocue::livemix;
 #if JUCE_WINDOWS && JUCE_ASIO
 namespace
 {
-    class FakeAsio;
+    // A test-only driver id and name: nothing is installed, the process alone sees it (see FakeAsioRegistration)
+    const CLSID fakeAsioClsid { 0x7c1f0e53, 0x9b2a, 0x4e4b, { 0x8f, 0x2d, 0x4c, 0x1a, 0x5e, 0x0b, 0x9d, 0x11 } };
+    const wchar_t* const fakeAsioClsidText = L"{7C1F0E53-9B2A-4E4B-8F2D-4C1A5E0B9D11}";
+    const char* const fakeAsioName = "LiveMix Fake ASIO";
 
     /** The "hardware" behind every driver instance (JUCE loads a new one for each device object): its clock, and the
         channel count of an ADAT interface - fewer channels at 88.2 / 96 kHz than at 44.1 / 48 kHz. */
     struct FakeAsioHardware
     {
-        const char* name;
-        CLSID clsid;
-        FakeAsio* driver = nullptr;
-        int attempts = 0, loads = 0, duplicateLoads = 0;
-        bool connected = true;
         std::atomic<double> rate { 96000.0 };
         std::atomic<int> arraysTooSmall { 0 };   // createBuffers() got more channels than its array holds
         std::atomic<int> biggestRequest { 0 };
         static long inputsAt (double r)  { return r > 48000.0 ? 4 : 18; }
         static long outputsAt (double r) { return r > 48000.0 ? 4 : 20; }
     };
+    FakeAsioHardware fakeHardware;
 
     class FakeAsio : public IASIO
     {
     public:
-        explicit FakeAsio (FakeAsioHardware& h) : hardware (h) { hardware.driver = this; ++hardware.loads; }
-        ~FakeAsio() { joinCallbacks(); hardware.driver = nullptr; }
+        ~FakeAsio() { joinCallbacks(); }
 
         HRESULT STDMETHODCALLTYPE QueryInterface (REFIID iid, void** out) override
         {
-            if (iid == IID_IUnknown || iid == hardware.clsid)
+            if (iid == IID_IUnknown || iid == fakeAsioClsid)
             {
                 *out = this;
                 AddRef();
@@ -76,7 +68,7 @@ namespace
         }
 
         ASIOBool init (void*) override { return ASIOTrue; }
-        void getDriverName (char* name) override { strcpy_s (name, 32, hardware.name); }
+        void getDriverName (char* name) override { strcpy_s (name, 32, fakeAsioName); }
         long getDriverVersion() override { return 1; }
         void getErrorMessage (char* text) override { text[0] = 0; }
 
@@ -100,29 +92,9 @@ namespace
         }
         ASIOError stop() override { running = false; return ASE_OK; }
 
-        // After JUCE's startup callbacks, the test advances each device clock explicitly. Read back
-        // the driver's physical output channels after JUCE has converted/copied the callback buffers.
-        juce::AudioBuffer<float> render (float leftInput = 0, float rightInput = 0)
-        {
-            joinCallbacks();
-            halfIndex ^= 1;
-            for (const auto& info : activeBuffers)
-                if (info.isInput)
-                    std::fill_n (static_cast<float*> (info.buffers[halfIndex]), frames,
-                                 info.channelNum == 0 ? leftInput : info.channelNum == 1 ? rightInput : 0.0f);
-            callbacks->bufferSwitch (halfIndex, ASIOTrue);
-            juce::AudioBuffer<float> output ((int) FakeAsioHardware::outputsAt (hardware.rate), frames);
-            output.clear();
-            for (const auto& info : activeBuffers)
-                if (! info.isInput)
-                    output.copyFrom (info.channelNum, 0, static_cast<const float*> (info.buffers[halfIndex]), frames);
-            return output;
-        }
-        void requestReset() { callbacks->asioMessage (kAsioResetRequest, 0, nullptr, nullptr); }
-
         ASIOError getChannels (long* ins, long* outs) override
         {
-            const double r = hardware.rate;
+            const double r = fakeHardware.rate;
             *ins = FakeAsioHardware::inputsAt (r);
             *outs = FakeAsioHardware::outputsAt (r);
             return ASE_OK;
@@ -140,11 +112,11 @@ namespace
         {
             return r == 44100.0 || r == 48000.0 || r == 88200.0 || r == 96000.0 ? ASE_OK : ASE_NoClock;
         }
-        ASIOError getSampleRate (ASIOSampleRate* r) override { *r = hardware.rate; return ASE_OK; }
+        ASIOError getSampleRate (ASIOSampleRate* r) override { *r = fakeHardware.rate; return ASE_OK; }
         ASIOError setSampleRate (ASIOSampleRate r) override
         {
             if (canSampleRate (r) != ASE_OK) return ASE_NoClock;
-            hardware.rate = r;
+            fakeHardware.rate = r;
             return ASE_OK;
         }
         ASIOError getClockSources (ASIOClockSource* clocks, long* numSources) override
@@ -165,7 +137,7 @@ namespace
         }
         ASIOError getChannelInfo (ASIOChannelInfo* info) override
         {
-            const double r = hardware.rate;
+            const double r = fakeHardware.rate;
             if (info->channel < 0 || info->channel >= (info->isInput ? FakeAsioHardware::inputsAt (r) : FakeAsioHardware::outputsAt (r)))
                 return ASE_InvalidParameter;
             info->isActive = ASIOFalse;
@@ -178,10 +150,10 @@ namespace
         {
             // JUCE filled 'infos' for every channel before this call: the array must hold them all
             const auto capacity = (long) (_msize (infos) / sizeof (ASIOBufferInfo));
-            if (numChannels > hardware.biggestRequest) hardware.biggestRequest = (int) numChannels;
+            if (numChannels > fakeHardware.biggestRequest) fakeHardware.biggestRequest = (int) numChannels;
             if (numChannels > capacity)
             {
-                ++hardware.arraysTooSmall;
+                ++fakeHardware.arraysTooSmall;
                 return ASE_InvalidMode;
             }
             for (long i = 0; i < numChannels; ++i)
@@ -191,11 +163,9 @@ namespace
                     infos[i].buffers[half] = buffers.back().get();
                 }
             callbacks = cb;
-            activeBuffers.assign (infos, infos + numChannels);
-            frames = (int) bufferSize;
             return ASE_OK;
         }
-        ASIOError disposeBuffers() override { callbacks = nullptr; activeBuffers.clear(); return ASE_OK; }   // storage kept until the driver goes
+        ASIOError disposeBuffers() override { callbacks = nullptr; return ASE_OK; }   // kept until the driver goes
         ASIOError controlPanel() override { return ASE_OK; }
         ASIOError future (long, void*) override { return ASE_InvalidParameter; }
         ASIOError outputReady() override { return ASE_NotPresent; }
@@ -207,9 +177,6 @@ namespace
             if (thread.joinable()) thread.join();
         }
 
-        FakeAsioHardware& hardware;
-        std::vector<ASIOBufferInfo> activeBuffers;
-        int frames = 0, halfIndex = 0;
         std::atomic<long> refs { 1 };
         std::atomic<bool> running { false };
         std::thread thread;
@@ -220,7 +187,6 @@ namespace
     class FakeAsioFactory : public IClassFactory
     {
     public:
-        explicit FakeAsioFactory (FakeAsioHardware& h) : hardware (h) {}
         HRESULT STDMETHODCALLTYPE QueryInterface (REFIID iid, void** out) override
         {
             if (iid == IID_IUnknown || iid == IID_IClassFactory)
@@ -236,55 +202,38 @@ namespace
         HRESULT STDMETHODCALLTYPE CreateInstance (IUnknown* outer, REFIID iid, void** out) override
         {
             if (outer != nullptr) return CLASS_E_NOAGGREGATION;
-            ++hardware.attempts;
-            if (! hardware.connected) return E_FAIL;
-            if (hardware.driver != nullptr) { ++hardware.duplicateLoads; return E_FAIL; }
-            auto* driver = new FakeAsio (hardware);
+            auto* driver = new FakeAsio();
             const auto result = driver->QueryInterface (iid, out);
             driver->Release();
             return result;
         }
         HRESULT STDMETHODCALLTYPE LockServer (BOOL) override { return S_OK; }
-    private:
-        FakeAsioHardware& hardware;
     };
 
-    /** Build the volatile HKCU test keys in a private temporary hive. Even a restricted test desktop can
-        create them there. JUCE scans those keys as HKLM and HKCR; COM serves both classes from memory. */
+    /** JUCE finds ASIO drivers under HKLM\software\asio and checks HKCR\clsid: this makes the fake visible to this
+        process only - volatile keys under HKCU mapped over both roots while JUCE scans - and serves its class from
+        memory. Everything is removed again at the end. */
     struct FakeAsioRegistration
     {
         FakeAsioRegistration()
         {
+            removeStaleKeys();
             const bool comReady = SUCCEEDED (comResult = CoInitializeEx (nullptr, COINIT_APARTMENTTHREADED)) || comResult == RPC_E_CHANGED_MODE;
-            const auto file = temp.path.getChildFile ("asio.hiv").getFullPathName();
-            if (! comReady || RegLoadAppKeyW (file.toWideCharPointer(), &hive, KEY_ALL_ACCESS, REG_PROCESS_APPKEY, 0) != ERROR_SUCCESS
-                || RegOverridePredefKey (HKEY_CURRENT_USER, hive) != ERROR_SUCCESS) return;
-            const bool keysReady = createDeviceKeys (a) && createDeviceKeys (b)
-                && RegOpenKeyExW (HKEY_CURRENT_USER, L"LM", 0, KEY_READ, &machine) == ERROR_SUCCESS
-                && RegOpenKeyExW (HKEY_CURRENT_USER, L"CR", 0, KEY_READ, &classes) == ERROR_SUCCESS;
-            RegOverridePredefKey (HKEY_CURRENT_USER, nullptr);
-            ok = keysReady
-                 && SUCCEEDED (CoRegisterClassObject (a.clsid, &factoryA, CLSCTX_INPROC_SERVER, REGCLS_MULTIPLEUSE, &cookieA))
-                 && SUCCEEDED (CoRegisterClassObject (b.clsid, &factoryB, CLSCTX_INPROC_SERVER, REGCLS_MULTIPLEUSE, &cookieB));
+            ok = comReady
+                 && createKey (root + L"\\LM\\software\\asio\\LiveMix Fake ASIO",
+                               { { L"clsid", fakeAsioClsidText }, { L"description", L"LiveMix Fake ASIO" } })
+                 && createKey (root + L"\\CR\\clsid\\" + fakeAsioClsidText + L"\\InprocServer32", { { L"", L"livemix-fake-asio.dll" } })
+                 && RegOpenKeyExW (HKEY_CURRENT_USER, (root + L"\\LM").c_str(), 0, KEY_READ, &machine) == ERROR_SUCCESS
+                 && RegOpenKeyExW (HKEY_CURRENT_USER, (root + L"\\CR").c_str(), 0, KEY_READ, &classes) == ERROR_SUCCESS
+                 && SUCCEEDED (CoRegisterClassObject (fakeAsioClsid, &factory, CLSCTX_INPROC_SERVER, REGCLS_MULTIPLEUSE, &cookie));
         }
         ~FakeAsioRegistration()
         {
-            if (cookieA != 0) CoRevokeClassObject (cookieA);
-            if (cookieB != 0) CoRevokeClassObject (cookieB);
+            if (cookie != 0) CoRevokeClassObject (cookie);
             if (machine != nullptr) RegCloseKey (machine);
             if (classes != nullptr) RegCloseKey (classes);
-            if (hive != nullptr) RegCloseKey (hive);
+            RegDeleteTreeW (HKEY_CURRENT_USER, root.c_str());
             if (SUCCEEDED (comResult)) CoUninitialize();
-        }
-
-        static bool createDeviceKeys (const FakeAsioHardware& hardware)
-        {
-            wchar_t clsid[40] {};
-            const juce::String name (hardware.name);
-            return StringFromGUID2 (hardware.clsid, clsid, 40) != 0
-                   && createKey (std::wstring (L"LM\\software\\asio\\") + name.toWideCharPointer(),
-                                 { { L"clsid", clsid }, { L"description", name.toWideCharPointer() } })
-                   && createKey (std::wstring (L"CR\\clsid\\") + clsid + L"\\InprocServer32", { { L"", L"livemix-fake-asio.dll" } });
         }
 
         void scan (juce::AudioIODeviceType& type) const
@@ -294,6 +243,44 @@ namespace
             type.scanForDevices();
             RegOverridePredefKey (HKEY_CLASSES_ROOT, nullptr);
             RegOverridePredefKey (HKEY_LOCAL_MACHINE, nullptr);
+        }
+
+        /** A run that crashed (as the unpatched JUCE did) never removed its keys, and volatile keys last until logoff:
+            remove those of processes that are gone - never a running one's. */
+        static void removeStaleKeys()
+        {
+            HKEY software = nullptr;
+            if (RegOpenKeyExW (HKEY_CURRENT_USER, L"Software", 0, KEY_READ | KEY_WRITE | DELETE, &software) != ERROR_SUCCESS)
+                return;
+            const std::wstring prefix = L"LiveMixFakeAsio_";
+            std::vector<std::wstring> stale;
+            for (DWORD i = 0;; ++i)
+            {
+                wchar_t name[256] = {};
+                DWORD length = 256;
+                if (RegEnumKeyExW (software, i, name, &length, nullptr, nullptr, nullptr, nullptr) != ERROR_SUCCESS)
+                    break;
+                const std::wstring key (name, length);
+                if (key.rfind (prefix, 0) != 0)
+                    continue;
+                const auto pid = (DWORD) std::wcstoul (key.c_str() + prefix.size(), nullptr, 10);
+                bool gone = false;   // only when known: no such process, or it has exited - a failed query keeps the key
+                if (auto* process = OpenProcess (PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid))
+                {
+                    DWORD code = 0;
+                    gone = GetExitCodeProcess (process, &code) && code != STILL_ACTIVE;
+                    CloseHandle (process);
+                }
+                else
+                {
+                    gone = GetLastError() == ERROR_INVALID_PARAMETER;
+                }
+                if (gone)
+                    stale.push_back (key);
+            }
+            for (const auto& key : stale)
+                RegDeleteTreeW (software, key.c_str());
+            RegCloseKey (software);
         }
 
         static bool createKey (const std::wstring& path, std::initializer_list<std::pair<const wchar_t*, const wchar_t*>> values)
@@ -308,17 +295,15 @@ namespace
             return written;
         }
 
-        recording::checks::Temp temp;
+        const std::wstring root = L"Software\\LiveMixFakeAsio_" + std::to_wstring (GetCurrentProcessId());
         HRESULT comResult = E_FAIL;
-        HKEY hive = nullptr, machine = nullptr, classes = nullptr;
-        FakeAsioHardware a { "LiveMix Fake ASIO", { 0x7c1f0e53, 0x9b2a, 0x4e4b, { 0x8f, 0x2d, 0x4c, 0x1a, 0x5e, 0x0b, 0x9d, 0x11 } } };
-        FakeAsioHardware b { "LiveMix Fake ASIO B", { 0x40ec6e31, 0x34d4, 0x4a55, { 0xa1, 0x33, 0x80, 0xd9, 0xc2, 0x3d, 0xe2, 0x18 } } };
-        DWORD cookieA = 0, cookieB = 0;
-        FakeAsioFactory factoryA { a }, factoryB { b };
+        HKEY machine = nullptr, classes = nullptr;
+        DWORD cookie = 0;
+        FakeAsioFactory factory;
         bool ok = false;
     };
 
-    /** JUCE's real ASIO device type, with only the test drivers visible on every scan. */
+    /** JUCE's real ASIO device type, scanned once with the fake visible (MixEngine rescans before every open). */
     class FakeScannedAsioType : public juce::AudioIODeviceType
     {
     public:
@@ -327,7 +312,9 @@ namespace
 
         void scanForDevices() override
         {
-            registration.scan (*inner);
+            if (! scanned)
+                registration.scan (*inner);
+            scanned = true;
         }
         juce::StringArray getDeviceNames (bool input) const override { return inner->getDeviceNames (input); }
         int getDefaultDeviceIndex (bool input) const override { return inner->getDefaultDeviceIndex (input); }
@@ -338,28 +325,8 @@ namespace
     private:
         const FakeAsioRegistration& registration;
         std::unique_ptr<juce::AudioIODeviceType> inner;
+        bool scanned = false;
     };
-
-    void useFakeAsio (MixEngine& engine, const FakeAsioRegistration& registration)
-    {
-        auto& manager = engine.getDeviceManager();
-        while (! manager.getAvailableDeviceTypes().isEmpty())
-            manager.removeAudioDeviceType (manager.getAvailableDeviceTypes().getLast());
-        manager.addAudioDeviceType (std::make_unique<FakeScannedAsioType> (registration));
-    }
-
-    bool onlyPair (const juce::AudioBuffer<float>& output, int first, float left, float right)
-    {
-        if (output.getNumChannels() <= first + 1 || output.getNumSamples() == 0) return false;
-        for (int ch = 0; ch < output.getNumChannels(); ++ch)
-        {
-            const float wanted = ch == first ? left : ch == first + 1 ? right : 0.0f;
-            const auto range = output.findMinMax (ch, 0, output.getNumSamples());
-            if (std::abs (range.getStart() - wanted) > 1.0e-5f || std::abs (range.getEnd() - wanted) > 1.0e-5f)
-                return false;
-        }
-        return true;
-    }
 }
 #endif
 
@@ -378,12 +345,17 @@ public:
         FakeAsioRegistration registration;
         expect (registration.ok, "the fake ASIO driver could not be registered for this process");
         if (! registration.ok) return;
+        fakeHardware.rate = 96000.0;
+        fakeHardware.arraysTooSmall = 0;
+        fakeHardware.biggestRequest = 0;
         {
             MixEngine engine;
             auto& manager = engine.getDeviceManager();
-            useFakeAsio (engine, registration);
+            while (! manager.getAvailableDeviceTypes().isEmpty())
+                manager.removeAudioDeviceType (manager.getAvailableDeviceTypes().getLast());
+            manager.addAudioDeviceType (std::make_unique<FakeScannedAsioType> (registration));
 
-            const MixDevice at96 { "ASIO", registration.a.name, registration.a.name, 256, 96000.0 };
+            const MixDevice at96 { "ASIO", fakeAsioName, fakeAsioName, 256, 96000.0 };
             auto at48 = at96;
             at48.sampleRate = 48000.0;
             auto check = [&] (const MixDevice& wanted, int ins, int outs)
@@ -398,13 +370,13 @@ public:
                 expectEquals (device->getOutputChannelNames().size(), outs);
                 expectEquals (device->getActiveInputChannels().countNumberOfSetBits(), ins);
                 expectEquals (device->getActiveOutputChannels().countNumberOfSetBits(), outs);
-                expectEquals (engine.getOpenDevice().input, juce::String (registration.a.name));
-                expectEquals (registration.a.arraysTooSmall.load(), 0);
+                expectEquals (engine.getOpenDevice().input, juce::String (fakeAsioName));
+                expectEquals (fakeHardware.arraysTooSmall.load(), 0);
             };
 
             check (at96, 4, 4);
             check (at48, 18, 20);   // the driver loads at 96 kHz (8 channels), then opens at 48 kHz with 38
-            expectGreaterOrEqual (registration.a.biggestRequest.load(), 38);
+            expectGreaterOrEqual (fakeHardware.biggestRequest.load(), 38);
             check (at96, 4, 4);
             check (at48, 18, 20);
             engine.shutdown();
@@ -416,356 +388,5 @@ public:
 };
 
 static LiveMixAsioChannelTests liveMixAsioChannelTests;
-
-class LiveMixStudioPlaybackAsioTests final : public juce::UnitTest
-{
-public:
-    LiveMixStudioPlaybackAsioTests() : UnitTest ("LiveMix Studio ASIO playback monitor", "LiveMix") {}
-
-    void runTest() override
-    {
-        beginTest ("enumerating devices reads names only and excludes the running ASIO input");
-       #if JUCE_WINDOWS && JUCE_ASIO
-        FakeAsioRegistration registration;
-        expect (registration.ok);
-        if (! registration.ok) return;
-        auto& a = registration.a;
-        auto& b = registration.b;
-        recording::checks::Temp temp;
-        const auto prefs = temp.path.getChildFile ("settings");
-        LiveMixSettings settings (prefs);
-        settings.setRecordingOptions ({ recording::Format::wav, 320, temp.path.getFullPathName().toStdString() });
-        MixEngine mix ("Local\\LiveMix.AsioTest." + juce::Uuid().toString());
-        useFakeAsio (mix, registration);
-        MixDocument doc (mix);
-        studio::StudioController control (mix.getStudio(), doc, settings);
-        int changes = 0;
-        juce::String message;
-        control.onChanged = [&] { ++changes; };
-        control.onMessage = [&] (const juce::String& text) { message = text; };
-        auto names = control.getPlaybackMonitorDevices();
-        expect (names.size() == 2 && names.contains (a.name) && names.contains (b.name));
-        expect (a.loads == 0 && b.loads == 0);
-        MixDevice main { "ASIO", a.name, a.name, 256, 48000 };
-        const auto openError = mix.openDevice (main);
-        expect (openError.isEmpty() && a.driver != nullptr, openError);
-        if (! a.driver) return;
-        const int mainLoads = a.loads;
-        expect (control.getPlaybackMonitorDevices() == juce::StringArray { b.name });
-        expect (a.loads == mainLoads && b.loads == 0);
-        doc.applyToEngine();
-        const auto mic = doc.getSession().channels.front().id;
-        doc.setChannelInput (mic, 0, true);
-        control.windowOpened();
-        expect (control.getPlaybackMonitor().deviceName.isEmpty() && control.getPlaybackMonitor().firstOutput == 0);
-        control.setRecArm (mic, true);
-        const auto recordError = control.record();
-        expect (recordError.isEmpty(), recordError);
-        if (recordError.isNotEmpty()) return;
-        for (int i = 0; i < 192; ++i) a.driver->render (0.25f, -0.125f);
-        control.stop();
-
-        beginTest ("the region reaches B's physical 3-4 only, live mic stays on A, and a refused choice preserves the route");
-        const auto latency = mix.getLatencyMs();
-        const int xruns = mix.getXRunCount();
-        const auto format = mix.getDeviceFormat();
-        const auto selected = control.setPlaybackMonitor ({ b.name, 2 });
-        expect (selected.isEmpty() && b.driver != nullptr, selected);
-        if (! b.driver) return;
-        names = control.getPlaybackMonitorChannelNames();
-        expect (names.size() == 20 && names[2] == "Out 3" && names[3] == "Out 4");
-        const int monitorLoads = b.loads;
-        auto checkSelection = [&] (int first)
-        {
-            const auto state = control.getPlaybackMonitorState();
-            expect (state.running && state.choice.deviceName == b.name && state.choice.firstOutput == first);
-            expect (mix.getPlaybackMonitor().deviceName == b.name && mix.getPlaybackMonitor().firstOutput == first);
-        };
-        checkSelection (2);
-        for (const auto& choice : { PlaybackMonitorChoice { "Missing ASIO", 0 }, PlaybackMonitorChoice { b.name, 20 } })
-        {
-            const int before = changes;
-            const auto error = control.setPlaybackMonitor (choice);
-            expect (error.isNotEmpty() && error == control.getPlaybackMonitorState().lastError && changes > before);
-            checkSelection (2);
-        }
-        auto checkAudio = [&] (int first)
-        {
-            control.setPlayhead (0); control.togglePlay();
-            bool mainOnly = true, playbackOnly = true;
-            for (int block = 0; block < 16; ++block)
-            {
-                mainOnly &= onlyPair (a.driver->render (0.0625f, 0.125f), 0, 0.0625f, 0.125f);
-                const auto output = b.driver->render();
-                if (block >= 10) playbackOnly &= onlyPair (output, first, 0.25f, -0.125f);
-            }
-            control.stop();
-            expect (mainOnly, "main physical outputs");
-            expect (playbackOnly, "monitor physical outputs");
-        };
-        checkAudio (2);
-        expect (control.setPlaybackMonitor ({ b.name, 0 }).isEmpty());
-        checkAudio (0);
-        expect (control.setPlaybackMonitor ({ b.name, 2 }).isEmpty());
-        expect (b.loads == monitorLoads && b.duplicateLoads == 0);
-        for (int i = 0; i < 10; ++i) b.driver->render(); // underrun B without disturbing A
-        expect (PlaybackMonitorTestAccess::output (mix)->getUnderruns() > 0);
-        expect (mix.getLatencyMs() == latency && mix.getXRunCount() == xruns && mix.getDeviceFormat().kind == format.kind
-                && mix.getDeviceFormat().outputStreamRate == format.outputStreamRate);
-
-        beginTest ("settings survive window close, failed restore and reconnect; failed restore plays on the main pair");
-        auto waitForRebuild = [&] (int previousLoads, int timeoutMs = 5000)
-        {
-            return recording::checks::waitFor ([&]
-            {
-                juce::Timer::callPendingTimersSynchronously();
-                return b.loads > previousLoads && control.getPlaybackMonitorState().running;
-            }, timeoutMs);
-        };
-        settings.saveIfNeeded();
-        const auto saved = LiveMixSettings (prefs).getStudioPlaybackMonitor();
-        expect (saved.deviceName == b.name && saved.firstOutput == 2);
-        control.windowClosed();
-        expect (! b.driver && ! control.getPlaybackMonitorState().running && control.getPlaybackMonitorChannelNames().isEmpty());
-        b.connected = false;
-        control.windowOpened();
-        const auto missing = control.getPlaybackMonitorState();
-        expect (! missing.running && missing.choice.deviceName == b.name && missing.choice.firstOutput == 2
-                && missing.lastError.isNotEmpty() && message == missing.lastError);
-        control.setPlayhead (0); control.togglePlay();
-        expect (onlyPair (a.driver->render(), 0, 0.25f, -0.125f));
-        control.windowClosed();
-        const int closedAttempts = b.attempts;
-        PlaybackMonitorTestAccess::service (mix);
-        expect (mix.getPlaybackMonitor().deviceName.isEmpty() && PlaybackMonitorTestAccess::retryDue (mix) == 0.0
-                && b.attempts == closedAttempts && control.getPlaybackMonitor().deviceName == b.name);
-        control.windowOpened();
-        expect (b.attempts > closedAttempts && ! control.getPlaybackMonitorState().running);
-        b.connected = true; // Studio stays open after this failed restore
-        expect (waitForRebuild (b.loads, 2500));
-        checkSelection (2);
-        expect (control.getPlaybackMonitorState().lastError.isEmpty());
-        if (! b.driver) return;
-
-        beginTest ("Studio opened without a producer retains B, then starts B when A comes back");
-        control.windowClosed();
-        mix.getDeviceManager().closeAudioDevice();
-        const int attemptsWithoutMain = b.attempts;
-        message.clear();
-        control.windowOpened();
-        PlaybackMonitorTestAccess::service (mix);
-        expect (! mix.isDeviceRunning() && ! control.getPlaybackMonitorState().running);
-        expect (message.isNotEmpty() && control.getPlaybackMonitorState().lastError == message);
-        expect (mix.getPlaybackMonitor().deviceName == b.name && control.getPlaybackMonitor().firstOutput == 2);
-        expect (b.attempts == attemptsWithoutMain && PlaybackMonitorTestAccess::retryDue (mix) == 0.0);
-        const int loadsWithoutMain = b.loads;
-        expect (mix.openDevice (main).isEmpty());
-        expect (waitForRebuild (loadsWithoutMain, 1000));
-        checkSelection (2);
-        expect (control.getPlaybackMonitorState().lastError.isEmpty());
-        if (! a.driver || ! b.driver) return;
-
-        checkRecovery (mix, control, a, b, changes);
-        if (! b.driver) return;
-
-        beginTest ("main buffer, rate and driver resets rebuild the playback monitor with the current producer clock");
-        int before = b.loads;
-        expect (mix.setBufferSize (512).isEmpty());
-        expect (waitForRebuild (before));
-        auto producerMatches = [&] (double rate, int period)
-        {
-            const auto* output = PlaybackMonitorTestAccess::output (mix);
-            return output && output->getInputSampleRate() == rate && output->getInputPeriod() == period;
-        };
-        expect (producerMatches (48000, 512));
-        before = b.loads;
-        main.sampleRate = 44100;
-        expect (mix.openDevice (main).isEmpty());
-        expect (waitForRebuild (before));
-        expect (producerMatches (44100, 256));
-        if (! a.driver || ! b.driver) return;
-        before = b.loads;
-        a.driver->requestReset();
-        expect (waitForRebuild (before));
-        if (! b.driver) return;
-        before = b.loads;
-        const int changedBeforeReset = changes;
-        b.driver->requestReset();
-        // JUCE reloads B for its own reset, then LiveMix rebuilds its FIFO and callback.
-        expect (waitForRebuild (before + 1));
-        expect (changes > changedBeforeReset && producerMatches (44100, 256));
-
-        beginTest ("the main device takes ownership of B before opening it and the controller persists the default");
-        main.input = main.output = b.name;
-        const int changedBeforeSwitch = changes;
-        const auto switched = mix.openDevice (main);
-        expect (switched.isEmpty(), switched);
-        expect (mix.isDeviceRunning() && mix.getOpenDevice().input == b.name && b.driver && ! a.driver);
-        expect (b.duplicateLoads == 0 && changes > changedBeforeSwitch);
-        const auto state = control.getPlaybackMonitorState();
-        expect (! state.running && state.choice.deviceName.isEmpty() && state.choice.firstOutput == 0 && state.lastError.isEmpty());
-        expect (mix.getPlaybackMonitor().deviceName.isEmpty());
-        settings.saveIfNeeded();
-        expect (LiveMixSettings (prefs).getStudioPlaybackMonitor().deviceName.isEmpty());
-        control.windowClosed();
-        settings.setStudioPlaybackMonitor ({ b.name, 2 }); // e.g. the main device was changed while Studio was closed
-        control.windowOpened();
-        expect (control.getPlaybackMonitor().deviceName.isEmpty() && ! control.getPlaybackMonitorState().running);
-        expectEquals (b.duplicateLoads, 0);
-        expect (control.setPlaybackMonitor ({ a.name, 2 }).isEmpty());
-        const int changedBeforeShutdown = changes;
-        mix.shutdown();
-        expect (! a.driver && ! b.driver && ! control.getPlaybackMonitorState().running && changes > changedBeforeShutdown);
-        expectEquals (control.getPlaybackMonitor().deviceName, juce::String (a.name));
-        expect (mix.getPlaybackMonitor().deviceName == a.name && control.getPlaybackMonitorState().lastError.isNotEmpty());
-        control.windowClosed();
-       #else
-        expect (true);
-       #endif
-    }
-
-private:
-   #if JUCE_WINDOWS && JUCE_ASIO
-    void checkRecovery (MixEngine& mix, studio::StudioController& control, FakeAsioHardware& a,
-                        FakeAsioHardware& b, const int& changes)
-    {
-        using Access = PlaybackMonitorTestAccess;
-        const auto now = juce::Time::getMillisecondCounterHiRes;
-        auto retry = [&]
-        {
-            Access::retryDue (mix) = 1.0; // advance to this deadline, as in the main-device recovery test
-            Access::service (mix);
-        };
-        auto expectDelay = [&] (double start, double delay)
-        {
-            const auto due = Access::retryDue (mix);
-            expect (due >= start + delay && due <= now() + delay, "next retry in " + juce::String (delay) + " ms");
-        };
-
-        beginTest ("silent output callbacks keep B healthy even when the producer overruns the FIFO");
-        for (int cycle = 0; cycle < 2; ++cycle)
-        {
-            for (int block = 0; block < 72; ++block) a.driver->render();
-            b.driver->render();
-        }
-        Access::service (mix);
-        expect (control.getPlaybackMonitorState().running && Access::output (mix)->getOverruns() > 0);
-
-        beginTest ("half a second without B callbacks restores the region to A and reports the stop");
-        collab::CollabTransport transport;
-        mix.getCollab().attach (transport);
-        mix.getCollab().setConnected (true);
-        control.setPlayhead (0);
-        control.togglePlay();
-        std::array<float, collab::framesPerPacket> left, right;
-        left.fill (0.25f);
-        right.fill (-0.125f);
-        std::array<uint8_t, collab::audioBytes> expectedPcm;
-        collab::packPcm24 (expectedPcm.data(), left.data(), right.data(), collab::framesPerPacket);
-        int renderedFrames = 0, sentFrames = 0;
-        bool pcmMatches = true;
-        auto renderMain = [&]
-        {
-            auto output = a.driver->render();
-            renderedFrames += output.getNumSamples();
-            mix.getCollab().drain ([&] (const collab::Header& h, const uint8_t* payload)
-            {
-                pcmMatches &= h.firstFrame == (uint64_t) sentFrames && h.payloadBytes == expectedPcm.size()
-                           && std::equal (expectedPcm.begin(), expectedPcm.end(), payload);
-                sentFrames += h.frames;
-            });
-            return output;
-        };
-        bool mainSilent = true;
-        for (int i = 0; i < 93; ++i) mainSilent &= onlyPair (renderMain(), 0, 0.0f, 0.0f);
-        expect (mainSilent && mix.isPlaybackMonitorRunning());
-        for (int i = 0; i < 3; ++i) renderMain();
-        expect (onlyPair (renderMain(), 0, 0.25f, -0.125f));
-        const auto stopped = control.getPlaybackMonitorState();
-        expect (! stopped.running && stopped.lastError.isNotEmpty() && stopped.choice.firstOutput == 2);
-        const int beforeStop = changes;
-        const double stopTime = now();
-        Access::service (mix);
-        expectDelay (stopTime, 1000);
-        expect (changes > beforeStop);
-
-        beginTest ("B is tried every second and every five seconds from the tenth failure; reselect starts a new schedule");
-        b.connected = false;
-        control.setCollabSource (studio::StudioEngine::CollabSource::raw);
-        for (int failure = 1; failure <= 11; ++failure)
-        {
-            const int attempts = b.attempts, previousChanges = changes;
-            Access::service (mix);
-            expectEquals (b.attempts, attempts); // before the deadline
-            const double start = now();
-            retry();
-            expect (b.attempts > attempts && ! b.driver && ! mix.isPlaybackMonitorRunning());
-            expectDelay (start, failure < 10 ? 1000 : 5000);
-            const auto state = control.getPlaybackMonitorState();
-            expect (state.choice.deviceName == b.name && state.choice.firstOutput == 2
-                    && state.lastError.isNotEmpty() && state.lastError != stopped.lastError);
-            expect (failure == 1 ? changes > previousChanges : changes == previousChanges);
-            expect (onlyPair (renderMain(), 0, 0.25f, -0.125f));
-        }
-        const auto selected = control.getPlaybackMonitor();
-        int attempts = b.attempts;
-        const double manual = now();
-        expect (control.setPlaybackMonitor (selected).isNotEmpty() && b.attempts > attempts);
-        expectDelay (manual, 1000);
-
-        beginTest ("reconnecting restores physical B 3-4 automatically and clears the error");
-        auto checkRecoveredAudio = [&]
-        {
-            const auto state = control.getPlaybackMonitorState();
-            expect (state.running && state.lastError.isEmpty() && state.choice.firstOutput == 2 && Access::retryDue (mix) == 0.0);
-            bool routed = true;
-            for (int i = 0; i < 15; ++i)
-            {
-                routed &= onlyPair (renderMain(), 0, 0.0f, 0.0f);
-                const auto output = b.driver->render();
-                if (i >= 10) routed &= onlyPair (output, 2, 0.25f, -0.125f);
-            }
-            expect (routed);
-        };
-        b.connected = true;
-        const int beforeRecovery = changes;
-        retry();
-        expect (b.driver && changes > beforeRecovery);
-        if (! b.driver) return;
-        checkRecoveredAudio();
-
-        beginTest ("B's ASIO reset followed by a failed reopen falls back; reselect immediately reopens B");
-        const int beforeReset = b.loads;
-        b.driver->requestReset();
-        expect (recording::checks::waitFor ([&]
-        {
-            juce::Timer::callPendingTimersSynchronously();
-            return b.loads > beforeReset && ! mix.isPlaybackMonitorRunning();
-        }, 3000));
-        Access::service (mix);
-        expect (onlyPair (renderMain(), 0, 0.25f, -0.125f));
-        b.connected = false;
-        attempts = b.attempts;
-        const double firstRetry = now();
-        retry();
-        expect (b.attempts > attempts && ! b.driver && ! mix.isPlaybackMonitorRunning());
-        expectDelay (firstRetry, 1000);
-        expect (control.getPlaybackMonitorState().lastError.isNotEmpty() && onlyPair (renderMain(), 0, 0.25f, -0.125f));
-        b.connected = true;
-        attempts = b.attempts;
-        expect (control.setPlaybackMonitor (selected).isEmpty() && b.attempts > attempts && b.driver);
-        if (! b.driver) return;
-        checkRecoveredAudio();
-        expectEquals (b.duplicateLoads, 0);
-
-        beginTest ("every collab PCM packet keeps the region across callback loss, retries, reset and recovery");
-        while (renderedFrames % collab::framesPerPacket != 0) renderMain();
-        expect (pcmMatches && sentFrames == renderedFrames && sentFrames > 0);
-        control.stop();
-    }
-   #endif
-};
-
-static LiveMixStudioPlaybackAsioTests liveMixStudioPlaybackAsioTests;
 
 } // namespace gocue::tests

@@ -69,9 +69,10 @@ private:
     juce::Path glyph;
 };
 
-/** A pt-button that opens a menu (녹음 모니터): its value at the left - a long device name shortened in the middle, its
-    output pair kept - and a caret at the right. A warning (the chosen device is not playing) puts the warning
-    triangle before the value; the value keeps the button's own ink, which the warning colour would not read on. */
+/** A pt-button that opens a menu (녹음 모니터): its value at the left and a caret at the right. A warning (the chosen
+    output pair is not on this device) puts the warning triangle before the value; the value keeps the button's own
+    ink, which the warning colour would not read on. In a narrow bar an output pair's channel name gives way first,
+    then the caret, so the pair (기본: the whole word) reads whole (review 2026-12-10: '3-4  OUT 2' read '… 2'). */
 class PtMenuButton : public juce::Button
 {
 public:
@@ -90,6 +91,10 @@ public:
     const juce::String& getValue() const noexcept { return value; }
     bool isWarning() const noexcept { return warning; }
 
+    /** The words the button shows at its size, and whether its caret is drawn there. */
+    juce::String getShownValue() const { return text::pairValueText (PtTextButton::font(), value, boxes().words.getWidth()); }
+    bool showsCaret() const { return ! boxes().caret.isEmpty(); }
+
     void paintButton (juce::Graphics& g, bool, bool down) override
     {
         using namespace look;
@@ -105,24 +110,44 @@ public:
             bevel (g, r, ptTop, ptDark, ptDark, ptLeft);
 
         const auto ink = off ? ptOffText : ptText;
-        auto inside = r.reduced (9, 0).translated (0, pressed ? 1 : 0);
-        icon::draw (g, caret, inside.removeFromRight (12).toFloat().withSizeKeepingCentre (12.0f, 12.0f), ink, true);
-        inside.removeFromRight (6);
-
+        const auto b = boxes();
+        const auto sunk = [pressed] (juce::Rectangle<int> box) { return box.translated (0, pressed ? 1 : 0); };
+        if (! b.caret.isEmpty())
+            icon::draw (g, caret, sunk (b.caret).toFloat().withSizeKeepingCentre (12.0f, 12.0f), ink, true);
         if (warning)
-        {
-            icon::draw (g, alert, inside.removeFromLeft (14).toFloat().withSizeKeepingCentre (14.0f, 14.0f),
+            icon::draw (g, alert, sunk (b.alert).toFloat().withSizeKeepingCentre (14.0f, 14.0f),
                         off ? ptOffText : warningText, false);
-            inside.removeFromLeft (5);
-        }
 
         g.setColour (ink);
         g.setFont (PtTextButton::font());
-        g.drawText (text::middleText (PtTextButton::font(), value, inside.getWidth()), inside,
+        g.drawText (text::pairValueText (PtTextButton::font(), value, b.words.getWidth()), sunk (b.words),
                     juce::Justification::centredLeft, false);
     }
 
 private:
+    struct Boxes { juce::Rectangle<int> alert, caret, words; };
+
+    /** Where the triangle, the caret and the words go at this size: the caret's box is empty when only its room lets
+        the pair (기본: the whole word) read whole. */
+    Boxes boxes() const
+    {
+        Boxes b;
+        auto inside = getLocalBounds().reduced (9, 0);
+        if (warning)
+        {
+            b.alert = inside.removeFromLeft (14);
+            inside.removeFromLeft (5);
+        }
+        const auto font = PtTextButton::font();
+        if (text::keyPartFits (font, value, inside.getWidth() - 12 - 6) || ! text::keyPartFits (font, value, inside.getWidth()))
+        {
+            b.caret = inside.removeFromRight (12);
+            inside.removeFromRight (6);
+        }
+        b.words = inside;
+        return b;
+    }
+
     juce::String value;
     bool warning = false;
     const juce::Path caret = look::icon::path (look::icon::caretDown), alert = look::icon::path (look::icon::alertTriangle);

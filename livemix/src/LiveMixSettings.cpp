@@ -258,15 +258,17 @@ void LiveMixSettings::setCollabPersonVolume (const juce::String& nickname, float
 
 bool LiveMixSettings::getStudioCollabRaw() const { return settings->getBoolValue ("studioCollabRaw", false); }
 void LiveMixSettings::setStudioCollabRaw (bool raw) { settings->setValue ("studioCollabRaw", raw); }
-PlaybackMonitorChoice LiveMixSettings::getStudioPlaybackMonitor() const
+int LiveMixSettings::getStudioPlaybackOutput() const
 {
-    const auto name = settings->getValue ("studioPlaybackMonitorDevice");
-    return { name, name.isEmpty() ? 0 : settings->getIntValue ("studioPlaybackMonitorFirst", 0) };
+    // 0.29.0's 'another ASIO device' keys (studioPlaybackMonitorDevice / First) are not read: gom 2026-12-10 wanted an
+    // output pair of the same device, so a PC that picked another device starts on 기본
+    return juce::jlimit (-1, MixSession::maxDeviceChannels - 2, settings->getIntValue ("studioPlaybackOutput", -1));
 }
-void LiveMixSettings::setStudioPlaybackMonitor (const PlaybackMonitorChoice& choice)
+void LiveMixSettings::setStudioPlaybackOutput (int first)
 {
-    settings->setValue ("studioPlaybackMonitorDevice", choice.deviceName);
-    settings->setValue ("studioPlaybackMonitorFirst", choice.deviceName.isEmpty() ? 0 : choice.firstOutput);
+    settings->setValue ("studioPlaybackOutput", first < 0 ? -1 : first);
+    settings->removeValue ("studioPlaybackMonitorDevice");
+    settings->removeValue ("studioPlaybackMonitorFirst");
 }
 juce::String LiveMixSettings::getStudioSessionDirectory() const { return settings->getValue ("studioSessionDirectory"); }
 void LiveMixSettings::setStudioSessionDirectory (const juce::String& path) { settings->setValue ("studioSessionDirectory", path); }

@@ -125,17 +125,14 @@ public:
     StudioEngine::CollabSource getCollabSource() const noexcept;
     void setCollabSource (StudioEngine::CollabSource);
 
-    struct PlaybackMonitorState
-    {
-        PlaybackMonitorChoice choice; // saved selection, including an unplugged device
-        bool running;                 // the independent output is delivering playback
-        juce::String lastError;
-    };
-    PlaybackMonitorChoice getPlaybackMonitor() const;
-    PlaybackMonitorState getPlaybackMonitorState() const;
-    juce::String setPlaybackMonitor (const PlaybackMonitorChoice&);
-    juce::StringArray getPlaybackMonitorDevices() const;
-    juce::StringArray getPlaybackMonitorChannelNames() const; // individual channel names in driver order
+    // 녹음 모니터 (gom 2026-12-10 "같은 asio 장치 내에서 아웃풋을 다른걸 고르게 하라고"): the output pair of LiveMix's own
+    // device the regions play on - its left channel, 0-based - or -1 for 기본, the mic monitor's pair. Remembered on
+    // this PC (not in the .lmrec); the collab send keeps the playback either way.
+    int getPlaybackOutput() const;
+    void setPlaybackOutput (int first);
+    /** The open device's outputs as the main window's output pickers list them: an ASIO device's every output,
+        a Windows render endpoint's two (unnamed: '1-2'), none without a device. */
+    juce::StringArray getPlaybackOutputNames() const;
     void windowOpened();
     void windowClosed();                       // stops playing / recording first
 

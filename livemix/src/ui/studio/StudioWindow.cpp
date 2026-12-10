@@ -91,6 +91,8 @@ public:
             toolbar.setReturnToStart (controller.getReturnToStart());
         };
         toolbar.onTrackSize = [this] (bool bigger) { sizeTracks (bigger); };
+        toolbar.onWaveSize = [this] (bool bigger) { bottom.scaleWaves (bigger); };
+        bottom.onWavesChanged = [this] { showWaveSize(); };
         toolbar.onPlaybackMonitor = [this] (juce::Component& button) { showPlaybackMonitorMenu (button); };
         timeline.onViewChanged = [this]
         {
@@ -102,6 +104,7 @@ public:
 
         setOpaque (true);
         setWantsKeyboardFocus (true);   // the edit keys and Space; no child takes the keyboard
+        showWaveSize();
         refresh();
     }
 
@@ -321,87 +324,50 @@ public:
             controller.setTrackHeight (id, juce::roundToInt (bigger ? height * trackSizeStep : height / trackSizeStep));
     }
 
+    /** 파형 크기 + / − (gom 2026-12-10 "트랙크기 옆에 파형크기도 따로 넣고"), the bottom bar's two wave buttons and
+        Ctrl+Alt+[ / ] all size the waveforms through the bottom bar; both bars dim what can go no further. */
+    void showWaveSize()
+    {
+        const int scale = timeline.getWaveScale();
+        toolbar.setWaveSizeLimits (scale < StudioTimeline::maxWaveScale, scale > 1);
+    }
+
     /** 녹음 모니터: where the recorded regions play (gom 2026-12-10 "녹음 모니터 칸을 위에 하나 더 만들어 별도로 만지지
-        않으면 "기본"으로 해놓고 (마이크 모니터랑 같은 장치) 이거를 클릭하면 다른 asio 장치로 뺼 수 있게 해"). 기본 is the
-        main output pair, where the microphones are monitored; another ASIO device takes only the playback, and the
-        collab send keeps the playback either way ("합방에 소리가 안들어가면 안돼"). */
+        않으면 "기본"으로 해놓고 (마이크 모니터랑 같은 장치)", then "asio 장치를 바꾸라는게 아니라 같은 asio 장치 내에서
+        아웃풋을 다른걸 고르게 하라고"): 기본 is the mic monitor's output pair; another output pair of the same device takes
+        only the playback. The collab send keeps the playback either way ("합방에 소리가 안들어가면 안돼"). Also on the
+        timer: the device can change while the window is open. */
     void showPlaybackMonitor()
     {
-        const auto state = controller.getPlaybackMonitorState();
-        const auto& chosen = state.choice;
-
-        // why the chosen device does not play goes to the status line too, once for each reason (the engine keeps
-        // trying it); when it plays again, or 기본 is chosen, only that line goes (review 2026-12-10)
-        const bool down = chosen.deviceName.isNotEmpty() && ! state.running;
-        if (down && state.lastError.isNotEmpty() && state.lastError != monitorMessage)
-            showMonitorMessage (state.lastError);
-        else if (! down && monitorWasDown)
-            clearMonitorMessage();
-        monitorWasDown = down;
-
-        const auto value = StudioWindow::playbackMonitorText (chosen);
-
-        if (chosen.deviceName.isEmpty())
-        {
-            toolbar.setPlaybackMonitor (value, false, {});
-            return;
-        }
-
-        const auto whole = chosen.deviceName + "  " + pairText (chosen.firstOutput, controller.getPlaybackMonitorChannelNames());
-        toolbar.setPlaybackMonitor (value, ! state.running, state.running || state.lastError.isEmpty() ? whole : state.lastError);
+        const int first = controller.getPlaybackOutput();
+        const auto names = controller.getPlaybackOutputNames();
+        const auto value = StudioWindow::playbackMonitorText (first, names);
+        // a pair this device does not have (one with more outputs was picked before): the regions play on 기본
+        const bool missing = first >= 0 && first + 1 >= names.size();
+        toolbar.setPlaybackMonitor (value, missing,
+                                    missing ? trf ("지금 장치에 {0}-{1} 출력이 없어 기본으로 재생합니다.", first + 1, first + 2)
+                                            : first >= 0 ? value : juce::String());
     }
 
     void showPlaybackMonitorMenu (juce::Component& button)
     {
-        const auto state = controller.getPlaybackMonitorState();
-        std::vector<PlaybackMonitorChoice> choices;
-        auto menu = StudioWindow::playbackMonitorMenu (state.choice, state.running, controller.getPlaybackMonitorDevices(),
-                                                       controller.getPlaybackMonitorChannelNames(), choices);
+        auto menu = StudioWindow::playbackMonitorMenu (controller.getPlaybackOutput(), controller.getPlaybackOutputNames());
         juce::Component::SafePointer<Content> safe (this);
         menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&button).withMinimumWidth (button.getWidth()),
-                            [safe, choices] (int id)
+                            [safe] (int id)
         {
-            if (safe != nullptr && id > 0 && id <= (int) choices.size())
-                safe->pickPlaybackMonitor (choices[(size_t) id - 1]);
+            if (safe != nullptr && id > 0)
+                safe->pickPlaybackMonitor (id - 2);   // 1 = 기본 (-1), else the pair's first output + 2
         });
     }
 
-    void pickPlaybackMonitor (const PlaybackMonitorChoice& choice)
+    void pickPlaybackMonitor (int first)
     {
         if (controller.isRecording())   // a take started while the menu was open (the button is off during one)
             return;
 
-        const auto state = controller.getPlaybackMonitorState();
-        const bool same = choice.deviceName == state.choice.deviceName && choice.firstOutput == state.choice.firstOutput;
-
-        // what already plays, picked again (기본 after a device that would not open): nothing changes but a reason left
-        // in the top bar goes; a chosen device that is not playing is opened again
-        if (same && (choice.deviceName.isEmpty() || state.running))
-        {
-            clearMonitorMessage();
-            return;
-        }
-
-        const auto error = controller.setPlaybackMonitor (choice);
-        if (error.isNotEmpty())
-            showMonitorMessage (error);
-        else
-            clearMonitorMessage();
+        controller.setPlaybackOutput (first);
         showPlaybackMonitor();
-    }
-
-    void showMonitorMessage (const juce::String& text)
-    {
-        monitorMessage = text;
-        toolbar.showMessage (text, true);
-    }
-
-    /** Takes 녹음 모니터's own line off the status line; a take's or a save's line that replaced it stays. */
-    void clearMonitorMessage()
-    {
-        if (monitorMessage.isNotEmpty() && toolbar.getMessage() == monitorMessage)
-            toolbar.showMessage ({}, false);
-        monitorMessage.clear();
     }
 
     void focusGained (FocusChangeType) override
@@ -454,6 +420,7 @@ private:
         toolbar.setTransport (controller.isPlaying(), controller.isRecording());
         timeline.tick (std::exchange (peaksChanged, false));
         headers.tick();
+        showPlaybackMonitor();   // repaints only when the value or the warning changes
         if (controller.isPlaying())
             bottom.repaint();   // a take lengthens what the bar scrolls over
         updateTitle();          // the * while a take runs
@@ -685,8 +652,6 @@ private:
     StudioBottomBar bottom;
     std::unique_ptr<juce::FileChooser> chooser;
     bool spaceHeld = false, peaksChanged = false;
-    juce::String monitorMessage;   // 녹음 모니터's reason last put on the status line
-    bool monitorWasDown = false;   // the chosen device was not playing at the last showPlaybackMonitor()
     juce::TooltipWindow tooltips { this, 700 };   // LiveMix has no app-wide one: this window's tips
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (Content)
@@ -779,48 +744,24 @@ juce::PopupMenu StudioWindow::sessionMenu()
     return menu;
 }
 
-juce::PopupMenu StudioWindow::playbackMonitorMenu (const PlaybackMonitorChoice& chosen, bool running, const juce::StringArray& devices,
-                                                  const juce::StringArray& channelNames, std::vector<PlaybackMonitorChoice>& choices)
+juce::PopupMenu StudioWindow::playbackMonitorMenu (int chosen, const juce::StringArray& outputNames)
 {
-    choices.assign (1, PlaybackMonitorChoice {});   // 기본
-    const auto add = [&choices] (juce::PopupMenu& menu, const juce::String& text, PlaybackMonitorChoice choice, bool ticked)
-    {
-        choices.push_back (std::move (choice));
-        menu.addItem (juce::PopupMenu::Item (text).setID ((int) choices.size()).setTicked (ticked));
-    };
-
     juce::PopupMenu menu;
-    menu.addItem (juce::PopupMenu::Item (tr ("기본")).setID (1).setTicked (chosen.deviceName.isEmpty()));
-    menu.addSeparator();
+    menu.addItem (juce::PopupMenu::Item (tr ("기본")).setID (1).setTicked (chosen < 0));
+    if (outputNames.size() >= 2 || chosen >= 0)
+        menu.addSeparator();
 
-    for (const auto& device : devices)
-    {
-        const bool current = device == chosen.deviceName;
+    for (int first = 0; first + 1 < outputNames.size(); first += 2)   // as the main window's output pickers list them
+        menu.addItem (juce::PopupMenu::Item (pairText (first, outputNames)).setID (first + 2).setTicked (first == chosen));
 
-        if (current && running && channelNames.size() > 2)
-        {
-            juce::PopupMenu pairs;   // the pairs as the main window's output pickers list them
-            for (int first = 0; first + 1 < channelNames.size(); first += 2)
-                add (pairs, pairText (first, channelNames), { device, first }, first == chosen.firstOutput);
-            menu.addSubMenu (device, pairs, true, nullptr, true);
-        }
-        else
-        {
-            add (menu, device, { device, current ? chosen.firstOutput : 0 }, current);
-        }
-    }
-
-    if (chosen.deviceName.isNotEmpty() && ! devices.contains (chosen.deviceName))
-        menu.addItem (juce::PopupMenu::Item (chosen.deviceName).setEnabled (false).setTicked (true));   // unplugged
-    else if (devices.isEmpty())
-        menu.addItem (juce::PopupMenu::Item (tr ("ASIO 장치 없음")).setEnabled (false));
+    if (chosen >= 0 && chosen + 1 >= outputNames.size())   // picked on a device with more outputs: kept, ticked and off
+        menu.addItem (juce::PopupMenu::Item (pairText (chosen)).setID (chosen + 2).setEnabled (false).setTicked (true));
     return menu;
 }
 
-juce::String StudioWindow::playbackMonitorText (const PlaybackMonitorChoice& chosen)
+juce::String StudioWindow::playbackMonitorText (int chosen, const juce::StringArray& outputNames)
 {
-    // the pair stays readable when a long device name is shortened in the middle (it is the last word)
-    return chosen.deviceName.isEmpty() ? tr ("기본") : chosen.deviceName + " " + pairText (chosen.firstOutput);
+    return chosen < 0 ? tr ("기본") : pairText (chosen, outputNames);
 }
 
 void StudioWindow::showSessionMenu (juce::Component& item, juce::Component* over, std::function<void()> closed)
@@ -851,9 +792,9 @@ void StudioWindow::loadSession (juce::Component* over)
     content->loadSession (over);
 }
 
-void StudioWindow::pickPlaybackMonitor (const PlaybackMonitorChoice& choice)
+void StudioWindow::pickPlaybackMonitor (int first)
 {
-    content->pickPlaybackMonitor (choice);
+    content->pickPlaybackMonitor (first);
 }
 
 void StudioWindow::hideWindow()

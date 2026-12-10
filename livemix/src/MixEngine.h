@@ -83,13 +83,6 @@ public:
    #endif
     bool isSplitMonitor() const noexcept { return splitMonitor.load (std::memory_order_acquire); }
     bool isMonitorRunning() const noexcept;
-    /** Studio region playback, message thread. Empty device name follows the master output pair. */
-    juce::StringArray getPlaybackMonitorDevices();
-    juce::String setPlaybackMonitor (const PlaybackMonitorChoice&); // "" on success, previous choice kept on failure
-    const PlaybackMonitorChoice& getPlaybackMonitor() const noexcept { return playbackChoice; }
-    bool isPlaybackMonitorRunning() const noexcept;
-    juce::String getPlaybackMonitorError() const;
-    juce::StringArray getPlaybackMonitorChannelNames() const;
     /** The open device plays as it was opened: its input, and the separate monitor output when it has one. Only then is
         it reused as it is (the same device picked again, a session saved with it); a stopped part is reopened. */
     bool isRunningWhole() const noexcept { return isDeviceRunning() && (! isSplitMonitor() || isMonitorRunning()); }
@@ -171,6 +164,14 @@ public:
     void setFxMuted (const juce::Uuid& fxId, bool muted);
     void setFxOutput (const juce::Uuid& fxId, const MixOutput& output);
     void setMasterOutput (int first);
+    /** 녹음 모니터 (gom 2026-12-10): where the 레코딩 window's regions play - another output pair of this same device
+        (its left channel, 0-based), or -1 for the master's pair (기본). The collab send keeps the playback either way;
+        a pair the device does not have plays on the master's pair. */
+    void setPlaybackOutput (int first) noexcept
+    {
+        playbackFirst.store (first < 0 ? -1 : juce::jmin (first, maxDeviceChannels - 2), std::memory_order_relaxed);
+    }
+    int getPlaybackOutput() const noexcept { return playbackFirst.load (std::memory_order_relaxed); }
 
     PluginChain* getChannelChain (const juce::Uuid& id) const noexcept;
     PluginChain* getAuxChain (const juce::Uuid& id) const noexcept;
@@ -191,7 +192,6 @@ public:
 private:
     friend class studio::StudioController;
     friend struct MixEngineTestAccess;
-    friend struct PlaybackMonitorTestAccess;
     friend struct MixTransportTestAccess;
     friend struct CollabEngineTestAccess;
     friend struct RecordingEngineTestAccess;
@@ -297,14 +297,6 @@ private:
     void removeCallback();
     struct MonitorAccess;
     void timerCallback() override; // device lifecycle work, never posted from either audio callback
-    void serviceSplitMonitor();
-    void servicePlaybackMonitor();
-    void recoverPlaybackMonitor();
-    void schedulePlaybackRetry();
-    juce::String restorePlaybackMonitor (const PlaybackMonitorChoice&); // window opened: retain this choice even if unavailable
-    juce::String getMainAsioName() const;
-    void replacePlaybackMonitor (std::unique_ptr<MonitorOutput>);
-    juce::String openPlaybackMonitor (const PlaybackMonitorChoice&);
     int outputFirst (int requested, bool mono = false) const noexcept;
     ChannelNode* findChannel (const juce::Uuid& id) const noexcept;
     AuxNode* findAux (const juce::Uuid& id) const noexcept;
@@ -331,15 +323,6 @@ private:
     std::atomic<MonitorOutput*> publishedMonitor { nullptr };
     std::atomic<unsigned> monitorReaders { 0 };
     std::atomic<bool> monitorRestartRequested { false }; // an input restart while the monitor is unpublished
-    std::unique_ptr<MonitorOutput> playbackMonitor;
-    std::atomic<MonitorOutput*> publishedPlaybackMonitor { nullptr }; // also covered by monitorReaders
-    std::atomic<bool> playbackInputRestart { false };
-    PlaybackMonitorChoice playbackChoice; // wanted while Studio is open, also while the driver is unavailable
-    double playbackRetryDueMs = 0.0;
-    int playbackRetryFailures = 0;
-    juce::String playbackMonitorError, reportedPlaybackError;
-    bool playbackWasRunning = false;
-    std::function<void()> onPlaybackDeviceChange; // implicit route/driver changes, on the message thread
     MixDevice openedDevice;
     int openCount = 0;   // openDevice() calls (message thread)
     // The device last opened on purpose, brought back when it stops on its own and leaves no device open: an
@@ -370,6 +353,7 @@ private:
     std::atomic<bool> skipChainWhenOff { true };
     std::atomic<bool> allChannelsMuted { false }, allFxMuted { false };   // the top bar's 마이크 뮤트 / FX 뮤트
     std::atomic<bool> monitorMuted { false };
+    std::atomic<int> playbackFirst { -1 };   // 녹음 모니터: -1 = the master's pair
     float monitorGain = 1.0f, monitorTarget = 1.0f;   // audio thread: only the master's contribution to the output
     int monitorRampRemaining = 0;
     std::atomic<int> numDeviceInputs { 0 }, numDeviceOutputs { 0 };

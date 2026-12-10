@@ -18,10 +18,22 @@
     "where": "livemix/src/ui/studio/StudioToolbar.cpp"
   },
   {
+    "ko": "파형 크기",
+    "en": "Waveform size",
+    "ja": "波形サイズ",
+    "where": "livemix/src/ui/studio/StudioToolbar.cpp"
+  },
+  {
     "ko": "녹음 모니터",
     "en": "Recording monitor",
     "ja": "録音モニター",
     "where": "livemix/src/ui/studio/StudioToolbar.cpp"
+  },
+  {
+    "ko": "지금 장치에 {0}-{1} 출력이 없어 기본으로 재생합니다.",
+    "en": "This device has no outputs {0}-{1}: playing on Default.",
+    "ja": "このデバイスには出力 {0}-{1} がないため、デフォルトで再生します。",
+    "where": "livemix/src/ui/studio/StudioWindow.cpp"
   },
   {
     "ko": "기본",
@@ -706,36 +718,6 @@
     "en": "Could not start the monitor device.",
     "ja": "モニターデバイスを開始できませんでした。",
     "where": "livemix/src/MonitorOutput.cpp:54"
-  },
-  {
-    "ko": "모니터 장치에 {0}-{1} 출력 쌍이 없습니다.",
-    "en": "The monitor device has no output pair {0}-{1}.",
-    "ja": "モニターデバイスに出力ペア {0}-{1} がありません。",
-    "where": "livemix/src/MonitorOutput.cpp:35"
-  },
-  {
-    "ko": "모니터 장치에서 {0}-{1} 출력 쌍을 열지 못했습니다.",
-    "en": "Could not open output pair {0}-{1} on the monitor device.",
-    "ja": "モニターデバイスの出力ペア {0}-{1} を開けませんでした。",
-    "where": "livemix/src/MonitorOutput.cpp:56"
-  },
-  {
-    "ko": "녹음 모니터 출력이 멈췄습니다.",
-    "en": "The recording monitor output has stopped.",
-    "ja": "録音モニターの出力が停止しました。",
-    "where": "livemix/src/MixEngine.cpp:617"
-  },
-  {
-    "ko": "녹음 모니터 장치를 찾을 수 없습니다: {0}",
-    "en": "Recording monitor device not found: {0}",
-    "ja": "録音モニターのデバイスが見つかりません: {0}",
-    "where": "livemix/src/MixEngine.cpp:592"
-  },
-  {
-    "ko": "녹음 모니터를 열지 못했습니다: {0}",
-    "en": "Could not open the recording monitor: {0}",
-    "ja": "録音モニターを開けませんでした: {0}",
-    "where": "livemix/src/MixEngine.cpp:597"
   },
   {
     "ko": "OBS 플러그인을 설치하지 못했습니다: {0}",

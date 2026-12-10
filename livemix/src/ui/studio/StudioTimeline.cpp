@@ -1266,9 +1266,12 @@ StudioBottomBar::StudioBottomBar (StudioTimeline& t) : timeline (t)
 
 void StudioBottomBar::scaleWaves (bool bigger)
 {
+    const int before = timeline.getWaveScale();
     timeline.scaleWaves (bigger);
     wavesSmaller.setEnabled (timeline.getWaveScale() > 1);
     wavesBigger.setEnabled (timeline.getWaveScale() < StudioTimeline::maxWaveScale);
+    if (timeline.getWaveScale() != before && onWavesChanged)
+        onWavesChanged();
 }
 
 void StudioBottomBar::resized()

@@ -52,6 +52,40 @@ inline juce::String middleText (const juce::Font& font, const juce::String& name
     return head.trimEnd() + dots + tail;
 }
 
+/** '3-4' of an output pair as the main window's pickers write it ('3-4  Out 3', or '3-4' alone); empty for any other
+    value ('기본'). */
+inline juce::String pairOf (const juce::String& value)
+{
+    const auto pair = value.upToFirstOccurrenceOf ("  ", false, false);
+    return pair.contains ("-") && pair.containsOnly ("0123456789-") ? pair : juce::String();
+}
+
+/** An output pair in 'width' (녹음 모니터, review 2026-12-10: the pair is what tells two outputs apart): the channel's
+    name gives way first - shortened at its end, then left out - and nothing is left when not even the pair fits (the
+    button's tooltip has it whole). Anything else ('기본') as middleText(). */
+inline juce::String pairValueText (const juce::Font& font, const juce::String& value, int width)
+{
+    if (fits (font, value, width))
+        return value;
+
+    const auto pair = pairOf (value);
+    if (pair.isEmpty())
+        return middleText (font, value, width);
+
+    const auto name = value.fromFirstOccurrenceOf ("  ", false, false);
+    for (int keep = name.length() - 1; keep >= 3; --keep)
+        if (const auto shortened = pair + "  " + name.substring (0, keep).trimEnd() + ko ("…"); fits (font, shortened, width))
+            return shortened;
+    return fits (font, pair, width) ? pair : juce::String();
+}
+
+/** Whether 'value' keeps what tells it apart in 'width': an output pair its number, anything else ('기본') every letter. */
+inline bool keyPartFits (const juce::Font& font, const juce::String& value, int width)
+{
+    const auto pair = pairOf (value);
+    return fits (font, pair.isEmpty() ? value : pair, width);
+}
+
 /** A path in 'width': the drive, then as many of the last folders as fit, '…' between (RecordingWindow.cpp's rule, so
     the windows shorten a path alike). A last name too long by itself keeps its start and its last word. */
 inline juce::String folderText (const juce::Font& font, const juce::String& path, int width)

@@ -83,8 +83,9 @@ public:
     recording::Options getRecordingOptions() const;
     bool getStudioCollabRaw() const;
     void setStudioCollabRaw (bool);
-    PlaybackMonitorChoice getStudioPlaybackMonitor() const;
-    void setStudioPlaybackMonitor (const PlaybackMonitorChoice&);
+    /** 녹음 모니터: the left channel (0-based) of the output pair the 레코딩 window's regions play on, -1 = 기본. */
+    int getStudioPlaybackOutput() const;
+    void setStudioPlaybackOutput (int first);
     juce::String getStudioSessionDirectory() const;
     void setStudioSessionDirectory (const juce::String&);
     juce::String getStudioImportDirectory() const;

@@ -173,8 +173,9 @@ class StudioBottomBar : public juce::Component
 {
 public:
     explicit StudioBottomBar (StudioTimeline&);
-    /** The two wave buttons, and Ctrl+Alt+[ / ] in the window (Pro Tools' keys). */
+    /** The two wave buttons, the top bar's 파형 크기 and Ctrl+Alt+[ / ] in the window (Pro Tools' keys). */
     void scaleWaves (bool bigger);
+    std::function<void()> onWavesChanged;   // after scaleWaves() changed the waveforms' height
     void paint (juce::Graphics&) override;
     void resized() override;
     void mouseDown (const juce::MouseEvent&) override;

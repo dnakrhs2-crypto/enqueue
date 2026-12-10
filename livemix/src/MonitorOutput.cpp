@@ -1,6 +1,5 @@
 #include "Localisation.h"
 #include "MonitorOutput.h"
-#include "MixModel.h"
 
 #include <algorithm>
 #include <cmath>
@@ -14,25 +13,21 @@ static_assert (std::atomic<double>::is_always_lock_free && std::atomic<int>::is_
 MonitorOutput::~MonitorOutput() { stop(); }
 
 juce::String MonitorOutput::start (juce::AudioIODeviceType& type, const juce::String& outputName,
-                                  double producerRate, int producerPeriod, int preferredOutputPeriod, double preferredOutputRate,
-                                  int firstOutput)
+                                  double producerRate, int producerPeriod, int preferredOutputPeriod, double preferredOutputRate)
 {
     stop();
     inputRate = producerRate;
     inputPeriod = producerPeriod;
     restartRequested.store (false, std::memory_order_release);
-    if (outputName.isEmpty() || ! std::isfinite (producerRate) || producerRate <= 0.0 || producerPeriod <= 0
-        || firstOutput < 0 || firstOutput >= MixSession::maxDeviceChannels - 1)
+    if (outputName.isEmpty() || ! std::isfinite (producerRate) || producerRate <= 0.0 || producerPeriod <= 0)
         return tr ("모니터 장치 설정이 올바르지 않습니다.");
     device.reset (type.createDevice (outputName, {}));
     if (device == nullptr)
         return trf ("모니터 장치를 만들지 못했습니다: {0}", outputName);
 
     auto fail = [this] (const juce::String& error) { stop(); return error; };
-    const bool asio = type.getTypeName().containsIgnoreCase ("ASIO");
-    if (! asio && firstOutput + 1 >= device->getOutputChannelNames().size())
-        return fail (firstOutput == 0 ? tr ("모니터 장치에 출력 1-2가 필요합니다.")
-                                      : trf ("모니터 장치에 {0}-{1} 출력 쌍이 없습니다.", firstOutput + 1, firstOutput + 2));
+    if (device->getOutputChannelNames().size() < 2)
+        return fail (tr ("모니터 장치에 출력 1-2가 필요합니다."));
     const auto rates = device->getAvailableSampleRates();
     double rate = preferredOutputRate > 0.0 ? preferredOutputRate : producerRate;
     if (! rates.contains (rate))
@@ -44,18 +39,12 @@ juce::String MonitorOutput::start (juce::AudioIODeviceType& type, const juce::St
     const int wantedPeriod = preferredOutputPeriod > 0 ? preferredOutputPeriod : producerPeriod;
     const int period = sizes.contains (wantedPeriod) ? wantedPeriod : device->getDefaultBufferSize();
     juce::BigInteger outputs;
-    // ASIO channel counts can change at the negotiated rate. Open its selectable outputs once so a
-    // subsequent pair change can be validated and committed while the previous pair is still playing.
-    if (asio) outputs.setRange (0, MixSession::maxDeviceChannels, true);
-    else      outputs.setRange (firstOutput, 2, true);
+    outputs.setRange (0, 2, true);
     const auto error = device->open ({}, outputs, rate, period);
     if (error.isNotEmpty()) return fail (error);
-    if (! device->isOpen() || (! asio && device->getActiveOutputChannels() != outputs)
+    if (! device->isOpen() || device->getActiveOutputChannels() != outputs
         || device->getCurrentSampleRate() <= 0.0 || device->getCurrentBufferSizeSamples() <= 0)
-        return fail (firstOutput == 0 ? tr ("모니터 장치의 출력 1-2를 열지 못했습니다.")
-                                      : trf ("모니터 장치에서 {0}-{1} 출력 쌍을 열지 못했습니다.", firstOutput + 1, firstOutput + 2));
-    const auto pairError = setOutputPair (firstOutput);
-    if (pairError.isNotEmpty()) return fail (pairError);
+        return fail (tr ("모니터 장치의 출력 1-2를 열지 못했습니다."));
     prepare (producerRate, producerPeriod, device->getCurrentSampleRate(), device->getCurrentBufferSizeSamples(),
              device->getOutputLatencyInSamples());
     device->start (this);
@@ -63,19 +52,6 @@ juce::String MonitorOutput::start (juce::AudioIODeviceType& type, const juce::St
     if (startError.isNotEmpty()) return fail (startError);
     if (! device->isPlaying() || ! isRunning())
         return fail (tr ("모니터 장치를 시작하지 못했습니다."));
-    return {};
-}
-
-juce::String MonitorOutput::setOutputPair (int firstOutput)
-{
-    if (device == nullptr || firstOutput < 0 || firstOutput >= MixSession::maxDeviceChannels - 1)
-        return tr ("모니터 장치 설정이 올바르지 않습니다.");
-    auto active = device->getActiveOutputChannels();
-    if (! active[firstOutput] || ! active[firstOutput + 1])
-        return trf ("모니터 장치에 {0}-{1} 출력 쌍이 없습니다.", firstOutput + 1, firstOutput + 2);
-
-    active.setRange (firstOutput, active.getHighestBit() - firstOutput + 1, false);
-    outputPairOffset.store (active.countNumberOfSetBits(), std::memory_order_relaxed);
     return {};
 }
 
@@ -96,8 +72,6 @@ void MonitorOutput::prepare (double producerRate, int producerPeriod, double con
     inputRate = producerRate;
     inputPeriod = producerPeriod;
     outputRate = consumerRate;
-    framesWithoutOutput = 0;
-    outputCallbackSeen.store (false, std::memory_order_relaxed);
     outputPeriod = consumerPeriod;
     restartOutputRate.store (consumerRate, std::memory_order_relaxed);
     restartOutputPeriod.store (consumerPeriod, std::memory_order_relaxed);
@@ -198,7 +172,6 @@ void MonitorOutput::fadeOut (float* output, int made, int frames) noexcept
 
 void MonitorOutput::pull (float* output, int frames) noexcept
 {
-    outputCallbackSeen.store (true, std::memory_order_relaxed); // a callback also counts during silence, prefill or overrun
     if (frames <= 0) return;
     std::fill_n (output, (size_t) frames * 2, 0.0f);
     if (asrc == nullptr || ! running.load (std::memory_order_acquire)) return;
@@ -290,38 +263,20 @@ void MonitorOutput::requestRestart() noexcept
     restartRequested.store (true, std::memory_order_release);
 }
 
-bool MonitorOutput::checkPlaybackCallback (int producerFrames) noexcept
-{
-    if (! isRunning()) return false;
-    if (outputCallbackSeen.exchange (false, std::memory_order_relaxed))
-        framesWithoutOutput = 0;
-    else
-    {
-        framesWithoutOutput += producerFrames;
-        if (framesWithoutOutput > static_cast<std::int64_t> (0.5 * inputRate))
-        {
-            requestRestart();
-            return false;
-        }
-    }
-    return true;
-}
-
 void MonitorOutput::audioDeviceIOCallbackWithContext (const float* const*, int, float* const* outputs, int channels,
                                                       int frames, const juce::AudioIODeviceCallbackContext&)
 {
     const juce::ScopedNoDenormals noDenormals;
-    const int first = outputPairOffset.load (std::memory_order_relaxed);
     for (int ch = 0; ch < channels; ++ch)
         if (outputs[ch] != nullptr) juce::FloatVectorOperations::clear (outputs[ch], frames);
     for (int offset = 0; offset < frames; offset += outputPeriod)
     {
         const int count = juce::jmin (outputPeriod, frames - offset);
         pull (outputScratch.data(), count);
-        for (int ch = 0; ch < 2 && first + ch < channels; ++ch)
-            if (outputs[first + ch] != nullptr)
+        for (int ch = 0; ch < juce::jmin (2, channels); ++ch)
+            if (outputs[ch] != nullptr)
                 for (int i = 0; i < count; ++i)
-                    outputs[first + ch][offset + i] = outputScratch[(size_t) i * 2 + (size_t) ch];
+                    outputs[ch][offset + i] = outputScratch[(size_t) i * 2 + (size_t) ch];
     }
 }
 } // namespace gocue::livemix

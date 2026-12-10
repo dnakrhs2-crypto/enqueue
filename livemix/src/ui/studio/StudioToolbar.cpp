@@ -4,17 +4,20 @@ namespace gocue::livemix::studio
 {
 namespace
 {
-constexpr int sizeButtonWidth = 30;   // 트랙 크기 + and −
-constexpr int monitorButtonWidth = 170;   // 녹음 모니터: fixed, so the status line never moves with the device chosen
-constexpr int monitorButtonFloor = 84;    // ...unless the bar is too narrow: 기본 whole beside the caret, a name shortened
-constexpr int minStatusWidth = 200;   // minimumWidth(): the status line's room in the narrowest window
+constexpr int sizeButtonWidth = 30;   // 트랙 크기 and 파형 크기: + and −
+constexpr int sizeCellGap = 12;       // 트랙 크기 to 파형 크기: one group, no divider between (both size the view)
+constexpr int monitorButtonWidth = 132;   // 녹음 모니터: fixed, so the status line never moves with the pair chosen
+constexpr int monitorButtonFloor = 64;    // ...unless the bar is too narrow: 기본 whole beside the caret, a pair whole
+constexpr int minStatusWidth = 170;   // minimumWidth(): the status line's room in the narrowest window - the longest
+                                      // reason a take does not start, whole in two lines (measured: 170 px); with
+                                      // 파형 크기 the window still fits a 1366 x 768 screen at 125 % (1093 px)
 } // namespace
 
 StudioToolbar::StudioToolbar()
     : time (look::timeText (0.0)), caption (tr ("합방으로 보낼 소리")), sizeCaption (tr ("트랙 크기")),
-      monitorCaption (tr ("녹음 모니터")),
+      waveCaption (tr ("파형 크기")), monitorCaption (tr ("녹음 모니터")),
       plugin (tr ("플러그인 소리")), raw (tr ("원음")), sizeUp ("+"), sizeDown (juce::String::charToString (0x2212)),
-      exportButton (tr ("내보내기"))
+      waveUp (tr ("파형 크게")), waveDown (tr ("파형 작게")), exportButton (tr ("내보내기"))
 {
     stop.onClick = [this] { if (onStop) onStop(); };
     play.onClick = [this] { if (onPlay) onPlay(); };
@@ -24,10 +27,14 @@ StudioToolbar::StudioToolbar()
     raw.onClick = [this] { if (onCollabSource) onCollabSource (StudioEngine::CollabSource::raw); };
     sizeUp.onClick = [this] { if (onTrackSize) onTrackSize (true); };
     sizeDown.onClick = [this] { if (onTrackSize) onTrackSize (false); };
+    waveUp.onClick = [this] { if (onWaveSize) onWaveSize (true); };
+    waveDown.onClick = [this] { if (onWaveSize) onWaveSize (false); };
     exportButton.onClick = [this] { if (onExport) onExport(); };
     monitor.onClick = [this] { if (onPlaybackMonitor) onPlaybackMonitor (monitor); };
     sizeUp.setIcon (look::icon::plus);
     sizeDown.setIcon (look::icon::minus);
+    waveUp.setIcon (look::icon::plus);      // the same + and − as 트랙 크기 (gom 2026-12-10 "트랙크기 옆에 파형크기도 따로")
+    waveDown.setIcon (look::icon::minus);
 
     stop.setComponentID ("studio-stop");
     play.setComponentID ("studio-play");
@@ -42,6 +49,10 @@ StudioToolbar::StudioToolbar()
     raw.setComponentID ("studio-collab-raw");
     sizeUp.setComponentID ("studio-track-size-plus");
     sizeDown.setComponentID ("studio-track-size-minus");
+    waveUp.setComponentID ("studio-wave-size-plus");
+    waveDown.setComponentID ("studio-wave-size-minus");
+    waveUp.setTitle (waveUp.getButtonText());   // the bottom bar's wave buttons' names, for screen readers
+    waveDown.setTitle (waveDown.getButtonText());
     exportButton.setComponentID ("studio-export");
     monitor.setComponentID ("studio-playback-monitor");
     monitor.setTitle (monitorCaption);
@@ -51,6 +62,7 @@ StudioToolbar::StudioToolbar()
                           static_cast<juce::Component*> (&record), static_cast<juce::Component*> (&returnToStart),
                           static_cast<juce::Component*> (&plugin), static_cast<juce::Component*> (&raw),
                           static_cast<juce::Component*> (&sizeUp), static_cast<juce::Component*> (&sizeDown),
+                          static_cast<juce::Component*> (&waveUp), static_cast<juce::Component*> (&waveDown),
                           static_cast<juce::Component*> (&monitor), static_cast<juce::Component*> (&exportButton) })
         addAndMakeVisible (button);
 
@@ -81,7 +93,7 @@ void StudioToolbar::setTransport (bool playing, bool recording)
     play.setLit (playing);
     record.setLit (recording);
     exportButton.setEnabled (! recording);   // the mock's 'off' 내보내기 while a take runs
-    monitor.setEnabled (! recording);        // no device is opened or closed under a take
+    monitor.setEnabled (! recording);        // the playback's pair does not change under a take
 }
 
 void StudioToolbar::setCollabSource (StudioEngine::CollabSource source)
@@ -93,6 +105,12 @@ void StudioToolbar::setCollabSource (StudioEngine::CollabSource source)
 void StudioToolbar::setReturnToStart (bool on)
 {
     returnToStart.setToggleState (on, juce::dontSendNotification);
+}
+
+void StudioToolbar::setWaveSizeLimits (bool canGrow, bool canShrink)
+{
+    waveUp.setEnabled (canGrow);
+    waveDown.setEnabled (canShrink);
 }
 
 void StudioToolbar::setPlaybackMonitor (const juce::String& value, bool warning, const juce::String& tooltip)
@@ -159,6 +177,11 @@ void StudioToolbar::resized()
     sizeUp.setBounds (c.sizeWell.getX() + 4, 36, sizeButtonWidth, 24);
     sizeDown.setBounds (c.sizeWell.getX() + 4 + sizeButtonWidth + 1, 36, sizeButtonWidth, 24);
 
+    waveCaptionBox = c.waveCaption;
+    waveWellBox = c.waveWell;
+    waveUp.setBounds (c.waveWell.getX() + 4, 36, sizeButtonWidth, 24);
+    waveDown.setBounds (c.waveWell.getX() + 4 + sizeButtonWidth + 1, 36, sizeButtonWidth, 24);
+
     monitorDivider = c.monitorWell.getX() - 15;
     monitorCaptionBox = c.monitorCaption;
     monitorWellBox = c.monitorWell;
@@ -186,8 +209,14 @@ StudioToolbar::Cells StudioToolbar::cells (int monitorWidth) const
     c.sizeCaption = { sizeLeft, 12, juce::GlyphArrangement::getStringWidthInt (look::words (11.0f), sizeCaption) + 4, 16 };
     c.sizeWell = { sizeLeft, 32, 1 + 3 + sizeButtonWidth + 1 + sizeButtonWidth + 3 + 1, 32 };
 
-    // 녹음 모니터 after 트랙 크기, the same kind of cell (gom 2026-12-10 chose the B mock: "b안")
-    const int monitorLeft = juce::jmax (c.sizeWell.getRight(), c.sizeCaption.getRight()) + 30;
+    // 파형 크기 [+ | −] right beside it (gom 2026-12-10 "트랙크기 옆에 파형크기도 따로 넣고"): the same cell, in the same
+    // group - both size the view, so no divider between them
+    const int waveLeft = juce::jmax (c.sizeWell.getRight(), c.sizeCaption.getRight()) + sizeCellGap;
+    c.waveCaption = { waveLeft, 12, juce::GlyphArrangement::getStringWidthInt (look::words (11.0f), waveCaption) + 4, 16 };
+    c.waveWell = { waveLeft, 32, 1 + 3 + sizeButtonWidth + 1 + sizeButtonWidth + 3 + 1, 32 };
+
+    // 녹음 모니터 after them, the same kind of cell past a divider (gom 2026-12-10 chose the B mock: "b안")
+    const int monitorLeft = juce::jmax (c.waveWell.getRight(), c.waveCaption.getRight()) + 30;
     c.monitorCaption = { monitorLeft, 12, juce::GlyphArrangement::getStringWidthInt (look::words (11.0f), monitorCaption) + 4, 16 };
     c.monitorWell = { monitorLeft, 32, 1 + 3 + monitorWidth + 3 + 1, 32 };
     return c;
@@ -231,9 +260,10 @@ void StudioToolbar::paint (juce::Graphics& g)
     g.setFont (words (11.0f));
     g.drawText (caption, captionBox, juce::Justification::centredLeft, false);
     g.drawText (sizeCaption, sizeCaptionBox, juce::Justification::centredLeft, false);
+    g.drawText (waveCaption, waveCaptionBox, juce::Justification::centredLeft, false);
     g.drawText (monitorCaption, monitorCaptionBox, juce::Justification::centredLeft, false);
 
-    for (const auto& well : { wellBox, sizeWellBox, monitorWellBox })
+    for (const auto& well : { wellBox, sizeWellBox, waveWellBox, monitorWellBox })
     {
         g.setColour (wellFace);
         g.fillRect (well);

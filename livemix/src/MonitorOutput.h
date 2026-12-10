@@ -18,10 +18,7 @@ public:
     MonitorOutput() = default;
     ~MonitorOutput() override;
     juce::String start (juce::AudioIODeviceType& type, const juce::String& outputName,
-                        double inputRate, int inputPeriod, int preferredOutputPeriod = 0, double preferredOutputRate = 0.0,
-                        int firstOutput = 0);
-    /** Message thread. Switches between active ASIO pairs without loading the same driver twice. */
-    juce::String setOutputPair (int firstOutput);
+                        double inputRate, int inputPeriod, int preferredOutputPeriod = 0, double preferredOutputRate = 0.0);
     void stop();
     /** Null channels produce silence, including blocks skipped by a busy graph. Full FIFO drops this block. */
     void push (const float* left, const float* right, int frames) noexcept;
@@ -34,8 +31,6 @@ public:
     double getOutputSampleRate() const noexcept { return outputRate; }
     int getOutputPeriod() const noexcept { return outputPeriod; }
     bool isRunning() const noexcept { return running.load (std::memory_order_acquire); }
-    /** Playback monitor only, once per graph callback. A stopped consumer can leave its driver reporting "playing". */
-    bool checkPlaybackCallback (int producerFrames) noexcept;
     /** Message thread only, for the format shown by the UI. */
     juce::AudioIODevice* getDevice() const noexcept { return device.get(); }
     double getInputSampleRate() const noexcept { return inputRate; }
@@ -63,7 +58,6 @@ private:
     void audioDeviceError (const juce::String&) override { requestRestart(); }
 
     std::unique_ptr<juce::AudioIODevice> device;
-    std::atomic<int> outputPairOffset { 0 }; // JUCE packs active channels in callback order
     std::vector<float> fifo, outputScratch;
     std::vector<double> asrcStorage; // double alignment required by the shared C module
     lm_asrc* asrc = nullptr;
@@ -77,8 +71,6 @@ private:
     std::atomic<std::uint64_t> readPosition { 0 };
     std::atomic<std::uint64_t> underruns { 0 }, overruns { 0 };
     std::atomic<bool> running { false };
-    std::atomic<bool> outputCallbackSeen { false };
-    std::int64_t framesWithoutOutput = 0; // producer only, measured on the main device clock
     std::atomic<bool> restartRequested { false };
     std::atomic<double> restartOutputRate { 48000.0 };
     std::atomic<int> restartOutputPeriod { 256 };

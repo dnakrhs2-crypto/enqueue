@@ -4,7 +4,6 @@
 #include "MonitorOutput.h"
 
 #include <algorithm>
-#include <thread>
 #include <utility>
 
 namespace gocue::livemix
@@ -134,12 +133,10 @@ struct MixEngine::MonitorAccess
     {
         engine.monitorReaders.fetch_add (1);
         output = engine.publishedMonitor.load();
-        playback = engine.publishedPlaybackMonitor.load();
     }
     ~MonitorAccess() { engine.monitorReaders.fetch_sub (1); }
     MixEngine& engine;
     MonitorOutput* output = nullptr;
-    MonitorOutput* playback = nullptr;
 };
 static_assert (std::atomic<MonitorOutput*>::is_always_lock_free && std::atomic<unsigned>::is_always_lock_free);
 
@@ -303,14 +300,6 @@ juce::String MixEngine::openDevice (const MixDevice& requested)
     const bool previousStereoOnly = stereoOutputsOnly.load (std::memory_order_relaxed);
 
     removeCallback(); // joins the producer before replacing its monitor or staging storage
-    const bool takesPlaybackDevice = wanted.isAsio() && wanted.input == playbackChoice.deviceName;
-    if (takesPlaybackDevice)
-    {
-        // Release the ASIO driver before the manager creates its device. Keep the choice until the
-        // open commits so a main-device rollback can also restart the previous playback route.
-        publishedPlaybackMonitor.store (nullptr);
-        if (playbackMonitor != nullptr) playbackMonitor->stop();
-    }
     auto previousMonitor = std::move (monitor);
     const double previousMonitorRate = previousMonitor != nullptr ? previousMonitor->getOutputSampleRate() : 0.0;
     const int previousMonitorPeriod = previousMonitor != nullptr ? previousMonitor->getOutputPeriod() : 0;
@@ -394,8 +383,6 @@ juce::String MixEngine::openDevice (const MixDevice& requested)
     recoverDevice = openedDevice;   // what recoverStoppedDevice() brings back, at the rate and buffer it runs at now
     recoverDueMs = 0.0;
     recoverTries = 0;
-    if (takesPlaybackDevice) setPlaybackMonitor ({});
-    if (onPlaybackDeviceChange) onPlaybackDeviceChange();
     return {};
 }
 
@@ -538,10 +525,6 @@ void MixEngine::shutdown()
     recoverDevice = {};
     recorder.requestStop(); // stop accepting new recording input before joining the device callback
     removeCallback();
-    replacePlaybackMonitor (nullptr); // release the driver; Studio owns the choice until its window closes
-    playbackMonitorError.clear();
-    playbackRetryDueMs = 0.0;
-    playbackRetryFailures = 0;
     studioEngine.deviceStopped();
     recorder.finish();
     setObsEnabled (false);
@@ -549,7 +532,6 @@ void MixEngine::shutdown()
     if (monitor != nullptr) monitor->stop();
     monitor.reset();
     splitMonitor.store (false, std::memory_order_release);
-    if (onPlaybackDeviceChange) onPlaybackDeviceChange();
 }
 
 bool MixEngine::isMonitorRunning() const noexcept
@@ -586,182 +568,9 @@ void MixEngine::recoverStoppedDevice()
     if (openedDevice.input.isEmpty()) openedDevice = wanted;   // as before the try: the settings' restart still knows it
 }
 
-juce::String MixEngine::getMainAsioName() const
-{
-    auto* device = deviceManager.getCurrentAudioDevice();
-    return device != nullptr && device->getTypeName().containsIgnoreCase ("ASIO") ? device->getName() : juce::String();
-}
-
-juce::StringArray MixEngine::getPlaybackMonitorDevices()
-{
-    auto* type = findType ("ASIO");
-    if (type == nullptr) return {};
-    type->scanForDevices();
-    auto names = type->getDeviceNames (false);
-    names.removeString (getMainAsioName());
-    return names;
-}
-
-bool MixEngine::isPlaybackMonitorRunning() const noexcept
-{
-    auto* output = publishedPlaybackMonitor.load();
-    return isDeviceRunning() && output != nullptr && output->isRunning()
-           && ! playbackInputRestart.load (std::memory_order_acquire);
-}
-
-juce::String MixEngine::getPlaybackMonitorError() const
-{
-    if (playbackMonitorError.isNotEmpty() || playbackChoice.deviceName.isEmpty() || isPlaybackMonitorRunning())
-        return playbackMonitorError;
-    // A driver callback can have stopped since the last message-thread tick.
-    return isDeviceRunning() ? tr ("녹음 모니터 출력이 멈췄습니다.") : tr ("열린 오디오 장치가 없습니다.");
-}
-
-juce::StringArray MixEngine::getPlaybackMonitorChannelNames() const
-{
-    if (playbackMonitor == nullptr || playbackMonitor->getDevice() == nullptr) return {};
-    auto names = playbackMonitor->getDevice()->getOutputChannelNames();
-    names.removeRange (maxDeviceChannels, names.size());
-    return names;
-}
-
-juce::String MixEngine::openPlaybackMonitor (const PlaybackMonitorChoice& choice)
-{
-    int period = 0;
-    double rate = 0;
-    if (playbackMonitor != nullptr && playbackChoice.deviceName == choice.deviceName)
-    {
-        period = playbackMonitor->getRestartOutputPeriod();
-        rate = playbackMonitor->getRestartOutputRate();
-        replacePlaybackMonitor (nullptr); // release this ASIO driver before creating another instance
-    }
-    auto* input = deviceManager.getCurrentAudioDevice();
-    if (input == nullptr || ! isDeviceRunning()) return tr ("열린 오디오 장치가 없습니다.");
-    if (playbackMonitor == nullptr) playbackInputRestart.store (false, std::memory_order_release);
-    auto* type = findType ("ASIO");
-    if (type == nullptr) return trf ("오디오 장치 타입을 쓸 수 없습니다: {0}", "ASIO");
-    type->scanForDevices();
-    if (! type->getDeviceNames (false).contains (choice.deviceName))
-        return trf ("녹음 모니터 장치를 찾을 수 없습니다: {0}", choice.deviceName);
-    auto next = std::make_unique<MonitorOutput>();
-    const auto error = next->start (*type, choice.deviceName, input->getCurrentSampleRate(), input->getCurrentBufferSizeSamples(),
-                                    period, rate, choice.firstOutput);
-    if (error.isNotEmpty()) return trf ("녹음 모니터를 열지 못했습니다: {0}", error);
-    replacePlaybackMonitor (std::move (next));
-    return {};
-}
-
-void MixEngine::replacePlaybackMonitor (std::unique_ptr<MonitorOutput> next)
-{
-    publishedPlaybackMonitor.store (next.get());
-    if (playbackMonitor != nullptr)
-        while (monitorReaders.load() != 0) std::this_thread::yield();
-    playbackMonitor = std::move (next);
-}
-
-juce::String MixEngine::restorePlaybackMonitor (const PlaybackMonitorChoice& saved)
-{
-    // Opening Studio adopts its saved route before trying it. A menu pick commits only after it works.
-    if (saved.deviceName != playbackChoice.deviceName || saved.firstOutput != playbackChoice.firstOutput)
-        replacePlaybackMonitor (nullptr);
-    playbackChoice = saved;
-    return setPlaybackMonitor (saved);
-}
-
-juce::String MixEngine::setPlaybackMonitor (const PlaybackMonitorChoice& choice)
-{
-    if (choice.deviceName.isEmpty() || (isDeviceRunning() && choice.deviceName == getMainAsioName()))
-    {
-        replacePlaybackMonitor (nullptr);
-        playbackChoice = {};
-        playbackMonitorError.clear();
-        playbackRetryDueMs = 0.0;
-        playbackRetryFailures = 0;
-        return {};
-    }
-
-    const bool sameDevice = playbackChoice.deviceName == choice.deviceName;
-    const bool switchPair = sameDevice && isPlaybackMonitorRunning();
-    playbackMonitorError = switchPair ? playbackMonitor->setOutputPair (choice.firstOutput) : openPlaybackMonitor (choice);
-    if (playbackMonitorError.isEmpty()) playbackChoice = choice;
-    if (playbackMonitorError.isEmpty() || (sameDevice && ! switchPair))
-    {
-        playbackRetryFailures = 0; // an explicit retry starts a fresh schedule
-        schedulePlaybackRetry();
-    }
-    return playbackMonitorError;
-}
-
-void MixEngine::schedulePlaybackRetry()
-{
-    if (playbackMonitorError.isEmpty() || ! isDeviceRunning())
-    {
-        playbackRetryDueMs = 0.0;
-        playbackRetryFailures = 0;
-        return;
-    }
-    ++playbackRetryFailures;
-    playbackRetryDueMs = juce::Time::getMillisecondCounterHiRes() + (playbackRetryFailures < 10 ? 1000.0 : 5000.0);
-}
-
-void MixEngine::recoverPlaybackMonitor()
-{
-    publishedPlaybackMonitor.store (nullptr);
-    if (! isDeviceRunning())
-    {
-        playbackRetryDueMs = 0.0;
-        playbackRetryFailures = 0;
-        playbackMonitorError = tr ("열린 오디오 장치가 없습니다.");
-        return;
-    }
-    const double now = juce::Time::getMillisecondCounterHiRes();
-    if (playbackInputRestart.exchange (false, std::memory_order_acq_rel))
-    {
-        if (playbackChoice.deviceName == getMainAsioName())
-        {
-            setPlaybackMonitor ({});
-            return;
-        }
-        playbackMonitorError.clear();
-        playbackRetryFailures = 0;
-        playbackRetryDueMs = now; // fresh producer format: report the interruption, reopen on the next tick
-        return;
-    }
-    if (playbackRetryDueMs <= 0.0)
-    {
-        auto* device = playbackMonitor != nullptr ? playbackMonitor->getDevice() : nullptr;
-        playbackMonitorError = device != nullptr ? device->getLastError() : juce::String();
-        if (playbackMonitorError.isEmpty()) playbackMonitorError = tr ("녹음 모니터 출력이 멈췄습니다.");
-        playbackRetryDueMs = now + 1000.0;
-        return;
-    }
-    if (now < playbackRetryDueMs || (playbackMonitor != nullptr && monitorReaders.load() != 0)) return;
-    playbackMonitorError = openPlaybackMonitor (playbackChoice);
-    schedulePlaybackRetry();
-}
-
-void MixEngine::servicePlaybackMonitor()
-{
-    if (playbackChoice.deviceName.isNotEmpty() && ! isPlaybackMonitorRunning()) recoverPlaybackMonitor();
-    const bool running = isPlaybackMonitorRunning();
-    const auto error = getPlaybackMonitorError();
-    if (running != playbackWasRunning || error != reportedPlaybackError)
-    {
-        playbackWasRunning = running;
-        reportedPlaybackError = error;
-        if (onPlaybackDeviceChange) onPlaybackDeviceChange();
-    }
-}
-
 void MixEngine::timerCallback()
 {
     recoverStoppedDevice();
-    servicePlaybackMonitor();
-    serviceSplitMonitor();
-}
-
-void MixEngine::serviceSplitMonitor()
-{
     if (! isSplitMonitor() || monitor == nullptr || ! isDeviceRunning()) return;
     auto* input = deviceManager.getCurrentAudioDevice();
     auto* type = findType (openedDevice.type);
@@ -914,9 +723,6 @@ void MixEngine::renderBlock (const float* const* inputs, int numInputs, float* c
 
     const MonitorAccess monitorAccess (*this);
     auto* const monitorOutput = monitorAccess.output;
-    auto* playback = monitorAccess.playback;
-    if (playback != nullptr && (playbackInputRestart.load (std::memory_order_acquire) || ! playback->checkPlaybackCallback (numSamples)))
-        playback = nullptr;
     // the graph is swapped on the message thread under this lock (a structural edit, a session): the callback never
     // waits for it. A busy graph sends local silence; the independent peer still reaches the output.
     const juce::ScopedTryLock sl (lock);
@@ -929,7 +735,6 @@ void MixEngine::renderBlock (const float* const* inputs, int numInputs, float* c
         for (int offset = 0; offset < numSamples; offset += chunk)
         {
             const int n = juce::jmin (chunk, numSamples - offset);
-            if (playback != nullptr) playback->push (nullptr, nullptr, n);
             float* silence[2] { collabMonitorSilence[0].data(), collabMonitorSilence[1].data() };
             const bool split = isSplitMonitor();
             if (split) { std::fill_n (silence[0], n, 0.0f); std::fill_n (silence[1], n, 0.0f); }
@@ -1282,11 +1087,15 @@ void MixEngine::renderBlock (const float* const* inputs, int numInputs, float* c
             monitorGain = monitorEnd;
             monitorRampRemaining -= rampSamples;
         }
-        if (playback != nullptr)
-            playback->push (hasPlayback ? studioPlayback.getReadPointer (0) : nullptr,
-                            hasPlayback ? studioPlayback.getReadPointer (1) : nullptr, n);
-        else if (hasPlayback)
-            addToOutputs (routedOutputs, routedCount, mainFirst, studioPlayback, routedOffset, n);
+        if (hasPlayback)
+        {
+            // 녹음 모니터 (gom 2026-12-10 "같은 asio 장치 내에서 아웃풋을 다른걸 고르게"): another output pair of this
+            // same device, or the master's pair (기본). A pair this device does not have plays on the master's pair.
+            const int wanted = playbackFirst.load (std::memory_order_relaxed);
+            const int first = wanted < 0 ? mainFirst : outputFirst (wanted);
+            const bool hasPair = first + 1 < routedCount && routedOutputs[first] != nullptr && routedOutputs[first + 1] != nullptr;
+            addToOutputs (routedOutputs, routedCount, hasPair ? first : mainFirst, studioPlayback, routedOffset, n);
+        }
         finishOutput (outputs, numOutputs, offset, n, split ? monitorStage.getArrayOfWritePointers() : nullptr, monitorOutput,
                       { masterBus.getReadPointer (0), masterBus.getReadPointer (1) });
     }
@@ -1311,8 +1120,6 @@ void MixEngine::audioDeviceAboutToStart (juce::AudioIODevice* device)
     const double sr = device->getCurrentSampleRate();
     const int bs = device->getCurrentBufferSizeSamples();
     const MonitorAccess monitorAccess (*this);
-    // Also covers a producer restart while a new playback driver is opening off the graph.
-    playbackInputRestart.store (true, std::memory_order_release);
     if (isSplitMonitor())
     {
         if (auto* output = monitorAccess.output)
@@ -1341,8 +1148,6 @@ void MixEngine::audioDeviceStopped()
     studioEngine.deviceStopped();
     deviceRunning.store (false, std::memory_order_release);
     const MonitorAccess monitorAccess (*this);
-    if (auto* output = monitorAccess.playback) output->requestRestart();
-    else playbackInputRestart.store (true, std::memory_order_release);
     if (isSplitMonitor())
     {
         if (auto* output = monitorAccess.output) output->requestRestart();
@@ -1356,8 +1161,6 @@ void MixEngine::audioDeviceError (const juce::String&)
     studioEngine.deviceStopped();
     deviceRunning.store (false, std::memory_order_release);   // the status line says "오디오 멈춤" instead of pretending
     const MonitorAccess monitorAccess (*this);
-    if (auto* output = monitorAccess.playback) output->requestRestart();
-    else playbackInputRestart.store (true, std::memory_order_release);
     if (isSplitMonitor())
     {
         if (auto* output = monitorAccess.output) output->requestRestart();
