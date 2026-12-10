@@ -83,6 +83,8 @@ public:
     recording::Options getRecordingOptions() const;
     bool getStudioCollabRaw() const;
     void setStudioCollabRaw (bool);
+    PlaybackMonitorChoice getStudioPlaybackMonitor() const;
+    void setStudioPlaybackMonitor (const PlaybackMonitorChoice&);
     juce::String getStudioSessionDirectory() const;
     void setStudioSessionDirectory (const juce::String&);
     juce::String getStudioImportDirectory() const;

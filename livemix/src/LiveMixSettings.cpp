@@ -258,6 +258,16 @@ void LiveMixSettings::setCollabPersonVolume (const juce::String& nickname, float
 
 bool LiveMixSettings::getStudioCollabRaw() const { return settings->getBoolValue ("studioCollabRaw", false); }
 void LiveMixSettings::setStudioCollabRaw (bool raw) { settings->setValue ("studioCollabRaw", raw); }
+PlaybackMonitorChoice LiveMixSettings::getStudioPlaybackMonitor() const
+{
+    const auto name = settings->getValue ("studioPlaybackMonitorDevice");
+    return { name, name.isEmpty() ? 0 : settings->getIntValue ("studioPlaybackMonitorFirst", 0) };
+}
+void LiveMixSettings::setStudioPlaybackMonitor (const PlaybackMonitorChoice& choice)
+{
+    settings->setValue ("studioPlaybackMonitorDevice", choice.deviceName);
+    settings->setValue ("studioPlaybackMonitorFirst", choice.deviceName.isEmpty() ? 0 : choice.firstOutput);
+}
 juce::String LiveMixSettings::getStudioSessionDirectory() const { return settings->getValue ("studioSessionDirectory"); }
 void LiveMixSettings::setStudioSessionDirectory (const juce::String& path) { settings->setValue ("studioSessionDirectory", path); }
 juce::String LiveMixSettings::getStudioImportDirectory() const { return settings->getValue ("studioImportDirectory"); }

@@ -204,6 +204,9 @@ namespace icon
     constexpr const char* folderPlus = "M12 19h-7a2 2 0 0 1 -2 -2v-11a2 2 0 0 1 2 -2h4l3 3h7a2 2 0 0 1 2 2v3.5M16 19h6M19 16v6";
     constexpr const char* folderOpen = "M5 19l2.757 -7.351a1 1 0 0 1 .936 -.649h12.307a1 1 0 0 1 .986 1.164l-.996 5.211"
                                        "a2 2 0 0 1 -1.964 1.625h-14.026a2 2 0 0 1 -2 -2v-11a2 2 0 0 1 2 -2h4l3 3h7a2 2 0 0 1 2 2v2";
+    // 녹음 모니터's device not playing (Tabler's outline alert-triangle, 3.48.0)
+    constexpr const char* alertTriangle = "M12 9v4M10.363 3.591l-8.106 13.534a1.914 1.914 0 0 0 1.636 2.871h16.214"
+                                          "a1.914 1.914 0 0 0 1.636 -2.87l-8.106 -13.536a1.914 1.914 0 0 0 -3.274 0M12 16h.01";
 
     inline juce::Path path (const char* svg) { return juce::Drawable::parseSVGPath (svg); }
 

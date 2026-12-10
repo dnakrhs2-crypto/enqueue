@@ -1,9 +1,12 @@
 #pragma once
 
+#include "MixModel.h"
+
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #include <functional>
 #include <memory>
+#include <vector>
 
 namespace gocue::livemix
 {
@@ -19,7 +22,7 @@ class StudioExportWindow;
 /** 레코딩 (gom 2026-12-09): the DVW edit window inside LiveMix - the mic channels (up to 8) recorded raw, before any
     plugin, and cut-edited (Ctrl+E, cut / copy / paste, delete, fades, the smart tool; nothing moves by itself), then
     exported one file per track. A window of its own, any size: the 세션 menu, the top bar (time, ■ ▶ ●, 합방으로 보낼
-    소리, 내보내기), the track headers, the lanes and the bottom scroll bar. The main window owns it (made on first use)
+    소리, 트랙 크기, 녹음 모니터, 내보내기), the track headers, the lanes and the bottom scroll bar. The main window owns it (made on first use)
     and keeps it, hidden, while LiveMix runs. */
 class StudioWindow : public juce::DocumentWindow
 {
@@ -36,6 +39,18 @@ public:
     void showSessionMenu (juce::Component& item, juce::Component* over, std::function<void()> closed = {});
     /** Its two items with Tabler's folder icons: 1 새로 만들기, 2 불러오기. */
     static juce::PopupMenu sessionMenu();
+
+    /** 녹음 모니터's menu (gom 2026-12-10): 기본, then the ASIO devices besides the main one, by name. The device playing
+        now ('running') lists its output pairs when it has more than one; another device opens on 1-2. A chosen device
+        that is gone stays listed, ticked and off. What each item picks goes into 'choices' (item id = index + 1;
+        choices[0] is 기본). */
+    static juce::PopupMenu playbackMonitorMenu (const PlaybackMonitorChoice& chosen, bool running, const juce::StringArray& devices,
+                                                const juce::StringArray& channelNames, std::vector<PlaybackMonitorChoice>& choices);
+    /** 녹음 모니터's value: 기본, or the device and its output pair ('FlexASIO 1-2'). */
+    static juce::String playbackMonitorText (const PlaybackMonitorChoice&);
+    /** What picking an item in 녹음 모니터's menu does: the device opens (a chosen one that does not play is tried at
+        once), why not goes to the top bar; what already plays, picked again, only takes that reason off. */
+    void pickPlaybackMonitor (const PlaybackMonitorChoice&);
     /** 새로 만들기 (also 새 세션, Ctrl+N): a folder, then a new session in it - in a new dated folder there when the folder
         is not empty; an older session in it is never opened. The window shows it; cancelled, nothing changes. */
     void chooseSessionFolder (juce::Component* over);

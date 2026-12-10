@@ -1,6 +1,7 @@
 #pragma once
 
 #include "StudioStyle.h"
+#include "StudioText.h"
 
 namespace gocue::livemix::studio
 {
@@ -66,6 +67,65 @@ public:
 private:
     bool on = false;
     juce::Path glyph;
+};
+
+/** A pt-button that opens a menu (녹음 모니터): its value at the left - a long device name shortened in the middle, its
+    output pair kept - and a caret at the right. A warning (the chosen device is not playing) puts the warning
+    triangle before the value; the value keeps the button's own ink, which the warning colour would not read on. */
+class PtMenuButton : public juce::Button
+{
+public:
+    PtMenuButton() : juce::Button ({}) { setWantsKeyboardFocus (false); }
+
+    void setValue (const juce::String& newValue, bool isWarning)
+    {
+        if (newValue != value || isWarning != warning)
+        {
+            value = newValue;
+            warning = isWarning;
+            repaint();
+        }
+    }
+
+    const juce::String& getValue() const noexcept { return value; }
+    bool isWarning() const noexcept { return warning; }
+
+    void paintButton (juce::Graphics& g, bool, bool down) override
+    {
+        using namespace look;
+        const auto r = getLocalBounds();
+        const bool off = ! isEnabled();
+        const bool pressed = down && ! off;
+
+        g.setColour (off ? ptOffFace : pressed ? ptFace.darker (0.18f) : ptFace);
+        g.fillRect (r);
+        if (pressed)
+            bevel (g, r, ptDark, ptTop, ptTop, ptDark);
+        else
+            bevel (g, r, ptTop, ptDark, ptDark, ptLeft);
+
+        const auto ink = off ? ptOffText : ptText;
+        auto inside = r.reduced (9, 0).translated (0, pressed ? 1 : 0);
+        icon::draw (g, caret, inside.removeFromRight (12).toFloat().withSizeKeepingCentre (12.0f, 12.0f), ink, true);
+        inside.removeFromRight (6);
+
+        if (warning)
+        {
+            icon::draw (g, alert, inside.removeFromLeft (14).toFloat().withSizeKeepingCentre (14.0f, 14.0f),
+                        off ? ptOffText : warningText, false);
+            inside.removeFromLeft (5);
+        }
+
+        g.setColour (ink);
+        g.setFont (PtTextButton::font());
+        g.drawText (text::middleText (PtTextButton::font(), value, inside.getWidth()), inside,
+                    juce::Justification::centredLeft, false);
+    }
+
+private:
+    juce::String value;
+    bool warning = false;
+    const juce::Path caret = look::icon::path (look::icon::caretDown), alert = look::icon::path (look::icon::alertTriangle);
 };
 
 /** ■ ▶ ●: the mock's transport buttons. ▶ shows sunk while playing, ● red while recording. */

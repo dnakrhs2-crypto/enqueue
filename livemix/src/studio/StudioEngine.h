@@ -19,8 +19,8 @@ namespace gocue::livemix::studio
     Sound paths (gom 2026-12-09):
         recording : each armed track's mic channel, its raw device input (before the plugin chain, the ON/OFF switch,
                     the pan) -> one WAV per track and take (24-bit, the device rate)
-        playback  : the session's tracks (mute / solo, fades) -> the main output pair (the headphones, heard even with
-                    monitoring off) and the collab send (the remote director hears the takes) - never OBS, never
+        playback  : the session's tracks (mute / solo, fades) -> the chosen playback monitor (main pair by default,
+                    heard even with monitoring off) and the collab send (the remote director hears the takes) - never OBS, never
                     간단 레코딩 (the master recording) and never the LUFS meter
         collab    : while the window is open the partner receives, as chosen, the master bus (플러그인 소리, as before)
                     or the mics' raw inputs (원음: each mic's input after its ON/OFF switch, mono mics centred, no

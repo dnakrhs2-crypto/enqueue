@@ -1,6 +1,7 @@
 #include "studio/StudioController.h"
 #include "ui/studio/StudioExportWindow.h"
 #include "MixDocument.h"
+#include "LiveMixPlaybackMonitorTestAccess.h"
 #include "LiveMixSettings.h"
 #include "Localisation.h"
 #include "CollabTransport.h"
@@ -84,6 +85,16 @@ juce::AudioBuffer<float> decoded (juce::AudioFormatReader& reader)
     return samples;
 }
 juce::String mapping() { return "Local\\LiveMix.Studio." + juce::Uuid().toString(); }
+
+bool packetEquals (const collab::Header& h, const uint8_t* payload, float left, float right)
+{
+    std::array<float, 2 * collab::framesPerPacket> data;
+    collab::unpackPcm24 (payload, data.data(), h.frames);
+    for (unsigned i = 0; i < h.frames; ++i)
+        if (std::abs (data[2 * i] - left) > 1.0e-6f || std::abs (data[2 * i + 1] - right) > 1.0e-6f)
+            return false;
+    return true;
+}
 
 struct RecordingSession
 {
@@ -437,45 +448,60 @@ void StudioTests::engine()
         }
     }
 
-    beginTest ("playback reaches the remapped monitor pair and collab, bypassing monitor mute, OBS, simple recording and LUFS");
+    std::vector<uint8_t> mainSend;
+    for (const bool separate : { false, true })
     {
+        beginTest (separate ? "independent playback monitor receives the region with monitoring off and preserves both collab feeds sample for sample"
+                            : "playback reaches the remapped monitor pair and collab, bypassing monitor mute, OBS, simple recording and LUFS");
+        Temp playbackFiles;
         const auto ringName = mapping();
         MixEngine mix (ringName);
-        MixSession m; m.master.outputFirst = 2;
+        MixSession m; m.addChannel(); m.master.outputFirst = 2;
         mix.applySession (m); mix.setMonitorMuted (true); mix.prepare (48000, 120);
+        auto* monitor = separate ? &PlaybackMonitorTestAccess::prepare (mix, 48000, 120) : nullptr;
         mix.setObsEnabled (true);
         ObsRing obs (ringName);
         collab::CollabTransport transport;
         mix.getCollab().attach (transport); mix.getCollab().setConnected (true);
         Session s; s.tracks.resize (2);
-        s.tracks[0].clips = { wave (temp.path, "Vocal", 0.25f, 0, 1, 5200) };
-        s.tracks[1].clips = { wave (temp.path, "Pair", 0.125f, -0.125f, 2, 5200) };
+        s.tracks[0].clips = { wave (playbackFiles.path, "Vocal", 0.25f, 0, 1, 5200) };
+        s.tracks[1].clips = { wave (playbackFiles.path, "Pair", 0.125f, -0.125f, 2, 5200) };
         auto& studio = mix.getStudio();
         studio.setSession (s); studio.setCollabSource (StudioEngine::CollabSource::plugin);
-        const auto simple = temp.path.getChildFile ("simple"); simple.createDirectory();
+        const auto simple = playbackFiles.path.getChildFile ("simple"); simple.createDirectory();
         expect (mix.startRecording ({ recording::Format::wav, 320, simple.getFullPathName().toStdString() }));
         expect (recording::checks::waitFor ([&] { return mix.getRecorder().snapshot().state == recording::State::recording; }));
         expect (studio.play (0));
         juce::AudioBuffer<float> out (4, 120);
         bool routed = true, sent = true;
-        int packets = 0;
+        std::vector<uint8_t> pcm;
+        std::array<int, 2> packets {};
+        std::array<float, 240> pulled {};
         for (int block = 0; block < 40; ++block)
         {
             if (block == 20) studio.setCollabSource (StudioEngine::CollabSource::raw);
             mix.renderBlock (nullptr, 0, out.getArrayOfWritePointers(), 4, 120);
             routed &= out.getMagnitude (0, 0, 120) == 0 && out.getMagnitude (1, 0, 120) == 0
-                && out.getSample (2, 119) == 0.375f && out.getSample (3, 119) == 0.125f;
+                && out.getSample (2, 119) == (separate ? 0.0f : 0.375f) && out.getSample (3, 119) == (separate ? 0.0f : 0.125f);
+            if (monitor)
+            {
+                monitor->pullForTest (pulled.data(), 120);
+                if (block >= 10) // FIFO prefill and ASRC startup fade have passed
+                    for (size_t i = 0; i < pulled.size(); i += 2)
+                        routed &= std::abs (pulled[i] - 0.375f) < 1.0e-5f && std::abs (pulled[i + 1] - 0.125f) < 1.0e-5f;
+            }
             mix.getCollab().drain ([&] (const collab::Header& h, const uint8_t* payload)
             {
-                std::array<float, 2 * collab::framesPerPacket> data;
-                collab::unpackPcm24 (payload, data.data(), h.frames);
-                ++packets;
-                for (unsigned i = 0; i < h.frames; ++i)
-                    sent &= std::abs (data[2 * i] - 0.375f) < 1.0e-6f && std::abs (data[2 * i + 1] - 0.125f) < 1.0e-6f;
+                ++packets[block < 20 ? 0 : 1];
+                pcm.insert (pcm.end(), payload, payload + h.payloadBytes);
+                sent &= packetEquals (h, payload, 0.375f, 0.125f);
             });
         }
         mix.getRecorder().finish();
-        expect (routed && sent && packets > 0);
+        expect (routed);
+        expect (sent && packets[0] > 0 && packets[1] > 0);
+        if (separate) expect (pcm == mainSend);
+        else mainSend = std::move (pcm);
         expect (obs.silent());
         mix.getLoudnessMeter().poll();
         expect (! mix.getLoudnessMeter().truePeakMax().valid);
@@ -488,10 +514,60 @@ void StudioTests::engine()
         s.tracks[1].solo = true; studio.setSession (s);
         mix.renderBlock (nullptr, 0, out.getArrayOfWritePointers(), 4, 120);
         const auto& stage = mix.*member (Stage {});
-        expect (stage.getSample (0, 10) == 0.125f && stage.getSample (1, 10) == -0.125f);
+        expect (stage.getSample (0, 10) == (separate ? 0.0f : 0.125f) && stage.getSample (1, 10) == (separate ? 0.0f : -0.125f));
         s.tracks[1].mute = true; studio.setSession (s);
         mix.renderBlock (nullptr, 0, out.getArrayOfWritePointers(), 4, 120);
         expect (stage.getMagnitude (0, 120) == 0);
+        if (monitor)
+        {
+            beginTest ("live mic stays on the main pair during region playback; stopped playback and a busy graph feed monitor silence");
+            (mix.*member (Split {})).store (false); (mix.*member (StereoOnly {})).store (false);
+            mix.setMonitorMuted (false);
+            mix.getChannelChain (m.channels[0].id)->addPlugin (std::make_unique<TestGainPlugin> (0.5f));
+            mix.getCollab().drain ([] (const collab::Header&, const uint8_t*) {}); // discard the solo/mute preview
+            s.tracks[1].mute = false; studio.setSession (s);
+            studio.stop(); expect (studio.play (0));
+            std::array<float, 120> mic;
+            mic.fill (0.5f);
+            const float* inputs[] { mic.data() };
+            studio.setCollabSource (StudioEngine::CollabSource::plugin);
+            int mixedPackets = 0;
+            for (int block = 0; block < 16; ++block)
+            {
+                if (block == 8) studio.setCollabSource (StudioEngine::CollabSource::raw);
+                mix.renderBlock (inputs, 1, out.getArrayOfWritePointers(), 4, 120);
+                monitor->pullForTest (pulled.data(), 120);
+                mix.getCollab().drain ([&] (const collab::Header& h, const uint8_t* payload)
+                {
+                    const float voice = block < 8 ? 0.25f : 0.5f;
+                    expect (packetEquals (h, payload, voice + 0.125f, voice - 0.125f));
+                    ++mixedPackets;
+                });
+            }
+            expectEquals (mixedPackets, 16);
+            expect (out.getSample (2, 119) == 0.25f && out.getSample (3, 119) == 0.25f);
+            expectWithinAbsoluteError (pulled[238], 0.125f, 1.0e-5f);
+            expectWithinAbsoluteError (pulled[239], -0.125f, 1.0e-5f);
+            studio.stop();
+            for (int block = 0; block < 16; ++block)
+            {
+                const auto fill = monitor->getFillMs();
+                const auto render = [&] { mix.renderBlock (inputs, 1, out.getArrayOfWritePointers(), 4, 120); };
+                if (block % 2 == 0)
+                {
+                    const juce::ScopedLock held (PlaybackMonitorTestAccess::graphLock (mix));
+                    std::thread (render).join();
+                }
+                else render();
+                expectWithinAbsoluteError (monitor->getFillMs() - fill, 2.5, 1.0e-9);
+                monitor->pullForTest (pulled.data(), 120);
+            }
+            expect (std::all_of (pulled.begin(), pulled.end(), [] (float sample) { return sample == 0; }));
+            expectEquals ((int) monitor->getUnderruns(), 0);
+            monitor->requestRestart(); expect (studio.play (0));
+            mix.renderBlock (nullptr, 0, out.getArrayOfWritePointers(), 4, 120);
+            expect (out.getSample (2, 119) == 0.125f && out.getSample (3, 119) == -0.125f);
+        }
     }
 
     beginTest ("device-rate playback duration and interpolation; refusal includes both sample rates");

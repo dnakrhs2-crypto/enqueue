@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../MixModel.h"
 #include "StudioEngine.h"
 #include "StudioExport.h"
 #include "StudioModel.h"
@@ -123,6 +124,18 @@ public:
     // 합방으로 보낼 소리 (remembered in the settings; applies only while the window is open)
     StudioEngine::CollabSource getCollabSource() const noexcept;
     void setCollabSource (StudioEngine::CollabSource);
+
+    struct PlaybackMonitorState
+    {
+        PlaybackMonitorChoice choice; // saved selection, including an unplugged device
+        bool running;                 // the independent output is delivering playback
+        juce::String lastError;
+    };
+    PlaybackMonitorChoice getPlaybackMonitor() const;
+    PlaybackMonitorState getPlaybackMonitorState() const;
+    juce::String setPlaybackMonitor (const PlaybackMonitorChoice&);
+    juce::StringArray getPlaybackMonitorDevices() const;
+    juce::StringArray getPlaybackMonitorChannelNames() const; // individual channel names in driver order
     void windowOpened();
     void windowClosed();                       // stops playing / recording first
 

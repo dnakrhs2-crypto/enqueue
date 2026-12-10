@@ -237,6 +237,15 @@ StudioController::StudioController (StudioEngine& e, MixDocument& d, LiveMixSett
         stop();
         if (onMessage) onMessage (reason);
     };
+    d.getEngine().onPlaybackDeviceChange = [this]
+    {
+        if (! impl->open) return;
+        const auto& mix = impl->doc.getEngine();
+        const auto main = mix.getMainAsioName();
+        if (mix.isDeviceRunning() && mix.getPlaybackMonitor().deviceName.isEmpty() && main.isNotEmpty() && main == getPlaybackMonitor().deviceName)
+            impl->settings.setStudioPlaybackMonitor ({});
+        impl->changed();
+    };
     impl->reset ({}, {});
 }
 StudioController::~StudioController()
@@ -248,6 +257,7 @@ StudioController::~StudioController()
     impl->cancelling = true;
     if (impl->exporter.joinable()) impl->exporter.join();
     impl->engine.onTakeInterrupted = {};
+    impl->doc.getEngine().onPlaybackDeviceChange = {};
     windowClosed();
 }
 const Session& StudioController::getSession() const noexcept { return impl->session; }
@@ -567,12 +577,46 @@ void StudioController::setCollabSource (StudioEngine::CollabSource source)
     if (impl->open) impl->engine.setCollabSource (source);
     impl->changed();
 }
+PlaybackMonitorChoice StudioController::getPlaybackMonitor() const
+{
+    return impl->settings.getStudioPlaybackMonitor();
+}
+StudioController::PlaybackMonitorState StudioController::getPlaybackMonitorState() const
+{
+    const auto& mix = impl->doc.getEngine();
+    return { getPlaybackMonitor(), mix.isPlaybackMonitorRunning(), mix.getPlaybackMonitorError() };
+}
+juce::String StudioController::setPlaybackMonitor (const PlaybackMonitorChoice& choice)
+{
+    auto& mix = impl->doc.getEngine();
+    const auto error = mix.setPlaybackMonitor (choice);
+    if (error.isEmpty())
+    {
+        impl->settings.setStudioPlaybackMonitor (mix.getPlaybackMonitor());
+        if (! impl->open) mix.setPlaybackMonitor ({});
+    }
+    impl->changed();
+    return error;
+}
+juce::StringArray StudioController::getPlaybackMonitorDevices() const
+{
+    return impl->doc.getEngine().getPlaybackMonitorDevices();
+}
+juce::StringArray StudioController::getPlaybackMonitorChannelNames() const
+{
+    return impl->doc.getEngine().getPlaybackMonitorChannelNames();
+}
 void StudioController::windowOpened()
 {
     impl->open = true;
     impl->startTimer (backupIntervalMs);
     syncChannels();
     impl->engine.setCollabSource (getCollabSource());
+    auto& mix = impl->doc.getEngine();
+    const auto error = mix.restorePlaybackMonitor (getPlaybackMonitor());
+    if (error.isEmpty()) impl->settings.setStudioPlaybackMonitor (mix.getPlaybackMonitor());
+    impl->changed();
+    if (error.isNotEmpty() && onMessage) onMessage (error);
 }
 void StudioController::windowClosed()
 {
@@ -581,6 +625,8 @@ void StudioController::windowClosed()
     stop();
     impl->open = false;
     impl->engine.setCollabSource (std::nullopt);
+    impl->doc.getEngine().setPlaybackMonitor ({});
+    impl->changed();
 }
 void StudioController::syncChannels()
 {

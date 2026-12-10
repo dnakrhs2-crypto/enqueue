@@ -1,5 +1,7 @@
 #include "../livemix/src/ui/MainComponent.h"
 #include "../livemix/src/ui/LiveMixLookAndFeel.h"
+#include "../livemix/src/ui/studio/StudioButtons.h"
+#include "../livemix/src/ui/studio/StudioToolbar.h"
 #include "../livemix/src/ui/studio/StudioTrackHeaders.h"
 #include "../livemix/src/ui/studio/StudioWindow.h"
 #include "../livemix/src/ui/studio/StudioStyle.h"
@@ -75,6 +77,31 @@ juce::Component* findDeep (juce::Component& root, const juce::String& id)
         if (auto* found = findDeep (*child, id))
             return found;
     return nullptr;
+}
+
+template <typename Wanted>
+Wanted* findOfType (juce::Component& root)
+{
+    if (auto* found = dynamic_cast<Wanted*> (&root))
+        return found;
+    for (auto* child : root.getChildren())
+        if (auto* found = findOfType<Wanted> (*child))
+            return found;
+    return nullptr;
+}
+
+/** A menu's items as they read: '* ' when ticked, ' >' with a submenu, ' (off)' when greyed; no separators. */
+juce::StringArray menuItems (const juce::PopupMenu& menu)
+{
+    juce::StringArray items;
+    for (juce::PopupMenu::MenuItemIterator it (menu); it.next();)
+    {
+        const auto& item = it.getItem();
+        if (! item.isSeparator)
+            items.add (juce::String (item.isTicked ? "* " : "") + item.text + (item.subMenu != nullptr ? " >" : "")
+                       + (item.isEnabled ? "" : " (off)"));
+    }
+    return items;
 }
 
 bool pumpUntil (const std::function<bool()>& done)
@@ -447,6 +474,118 @@ public:
             }
         }
 
+        beginTest ("녹음 모니터 sits after 트랙 크기 showing 기본; its menu lists 기본, then the other ASIO devices; off during a take");
+        {   // gom 2026-12-10: "녹음 모니터 칸을 위에 하나 더 만들어 별도로 만지지 않으면 "기본"으로 해놓고", placed as "b안"
+            auto* monitor = dynamic_cast<PtMenuButton*> (findDeep (content, "studio-playback-monitor"));
+            auto* taller = findDeep (content, "studio-track-size-plus");
+            auto* shorter = findDeep (content, "studio-track-size-minus");
+            auto* toolbar = findOfType<StudioToolbar> (content);
+            expect (monitor != nullptr && taller != nullptr && shorter != nullptr && toolbar != nullptr);
+            if (monitor != nullptr && taller != nullptr && shorter != nullptr && toolbar != nullptr)
+            {
+                const auto shown = [&] { return monitor->getValue() + (monitor->isWarning() ? " !" : ""); };
+                expect (monitor->getX() > juce::jmax (taller->getRight(), shorter->getRight()) && monitor->isVisible());
+                expect (monitor->getTitle() == tr ("녹음 모니터") && monitor->isEnabled());
+                expect (c.getPlaybackMonitor().deviceName.isEmpty() && shown() == tr ("기본"), shown());
+
+                // a chosen device that is not playing (no audio device runs here): its name and pair, warned
+                settings.setStudioPlaybackMonitor ({ "Gone ASIO", 2 });
+                c.setCollabSource (c.getCollabSource());   // anything: the window reads the state again
+                expect (shown() == "Gone ASIO 3-4 !" && monitor->getTooltip().startsWith ("Gone ASIO"), shown());
+                settings.setStudioPlaybackMonitor ({});
+                c.setCollabSource (c.getCollabSource());
+                expect (shown() == tr ("기본") && monitor->getTooltip().isEmpty(), shown());
+
+                // the window opened on a chosen device that cannot play: why, on the status line too (review
+                // 2026-12-10); it goes once the device plays or 기본 is chosen - a take's line put over it stays
+                auto* message = dynamic_cast<text::TwoLineMessage*> (findDeep (content, "studio-message"));
+                expect (message != nullptr);
+                if (message != nullptr)
+                {
+                    settings.setStudioPlaybackMonitor ({ "Gone ASIO", 2 });
+                    c.windowClosed();
+                    c.windowOpened();
+                    const auto why = c.getPlaybackMonitorState().lastError;
+                    expect (why.isNotEmpty() && message->getText() == why && shown() == "Gone ASIO 3-4 !"
+                                && c.getPlaybackMonitor().deviceName == "Gone ASIO",
+                            why + " / " + message->getText() + " / " + shown());
+                    expect (c.setPlaybackMonitor ({}).isEmpty());
+                    expect (message->getText().isEmpty() && shown() == tr ("기본"), message->getText());
+
+                    settings.setStudioPlaybackMonitor ({ "Gone ASIO", 2 });
+                    c.windowClosed();
+                    c.windowOpened();
+                    expect (message->getText() == why, message->getText());
+                    toolbar->showMessage ("take", true);
+                    expect (c.setPlaybackMonitor ({}).isEmpty());
+                    expect (message->getText() == "take" && shown() == tr ("기본"), message->getText());
+                    toolbar->showMessage ({}, false);
+
+                    // the menu: a device picked from 기본 that does not open leaves 기본 and says why; 기본 picked
+                    // again takes that off and changes nothing else - a take's line put over it stays (review
+                    // 2026-12-10, round 2)
+                    window.pickPlaybackMonitor ({ "Gone ASIO", 0 });
+                    const auto failed = message->getText();
+                    expect (failed.isNotEmpty() && c.getPlaybackMonitor().deviceName.isEmpty() && shown() == tr ("기본"),
+                            failed + " / " + shown());
+                    window.pickPlaybackMonitor ({});
+                    expect (message->getText().isEmpty() && shown() == tr ("기본")
+                                && c.getPlaybackMonitor().deviceName.isEmpty(), message->getText());
+
+                    window.pickPlaybackMonitor ({ "Gone ASIO", 0 });
+                    expect (message->getText() == failed, message->getText());
+                    toolbar->showMessage ("take", true);
+                    window.pickPlaybackMonitor ({});
+                    expect (message->getText() == "take", message->getText());
+                    toolbar->showMessage ({}, false);
+                }
+
+                toolbar->setTransport (false, true);
+                expect (! monitor->isEnabled(), "no device opened or closed under a take");
+                toolbar->setTransport (false, false);
+                expect (monitor->isEnabled());
+
+                std::vector<PlaybackMonitorChoice> choices;
+                const juce::StringArray devices { "FlexASIO", "Another ASIO" };
+                auto menu = StudioWindow::playbackMonitorMenu ({}, false, devices, {}, choices);
+                expect (menuItems (menu) == juce::StringArray { "* " + tr ("기본"), "FlexASIO", "Another ASIO" },
+                        menuItems (menu).joinIntoString (" | "));
+                expect (choices.size() == 3 && choices[0].deviceName.isEmpty() && choices[1].deviceName == "FlexASIO"
+                        && choices[1].firstOutput == 0 && choices[2].deviceName == "Another ASIO");
+
+                // the device playing now: its output pairs, written as the main window's pickers write them
+                const juce::StringArray six { "Out 1", "Out 2", "Out 3", "Out 4", "Out 5", "Out 6" };
+                menu = StudioWindow::playbackMonitorMenu ({ "FlexASIO", 2 }, true, devices, six, choices);
+                expect (menuItems (menu) == juce::StringArray { tr ("기본"), "* FlexASIO >", "Another ASIO" },
+                        menuItems (menu).joinIntoString (" | "));
+                for (juce::PopupMenu::MenuItemIterator it (menu); it.next();)
+                    if (auto* pairs = it.getItem().subMenu.get())
+                    {
+                        expect (menuItems (*pairs) == juce::StringArray { "1-2  Out 1", "* 3-4  Out 3", "5-6  Out 5" },
+                                menuItems (*pairs).joinIntoString (" | "));
+                        for (juce::PopupMenu::MenuItemIterator pair (*pairs); pair.next();)
+                        {
+                            const auto id = pair.getItem().itemID;
+                            expect (id > 0 && id <= (int) choices.size() && choices[(size_t) id - 1].deviceName == "FlexASIO"
+                                    && pair.getItem().text.startsWith (juce::String (choices[(size_t) id - 1].firstOutput + 1) + "-"));
+                        }
+                    }
+
+                // chosen but not playing: a plain item that opens it again on its pair
+                menu = StudioWindow::playbackMonitorMenu ({ "FlexASIO", 2 }, false, devices, {}, choices);
+                expect (menuItems (menu) == juce::StringArray { tr ("기본"), "* FlexASIO", "Another ASIO" });
+                expect (choices.size() == 3 && choices[1].deviceName == "FlexASIO" && choices[1].firstOutput == 2);
+                // chosen and unplugged: still listed, ticked and greyed
+                menu = StudioWindow::playbackMonitorMenu ({ "Gone ASIO", 0 }, false, { "Another ASIO" }, {}, choices);
+                expect (menuItems (menu) == juce::StringArray { tr ("기본"), "Another ASIO", "* Gone ASIO (off)" },
+                        menuItems (menu).joinIntoString (" | "));
+                menu = StudioWindow::playbackMonitorMenu ({}, false, {}, {}, choices);
+                expect (menuItems (menu) == juce::StringArray { "* " + tr ("기본"), tr ("ASIO 장치 없음") + " (off)" });
+                expect (StudioWindow::playbackMonitorText ({}) == tr ("기본")
+                        && StudioWindow::playbackMonitorText ({ "FlexASIO", 2 }) == "FlexASIO 3-4");
+            }
+        }
+
         beginTest ("G / H zoom along the time; the bottom bar's buttons and Ctrl+Alt+[ / ] size the waveforms 1..32 times");
         reset();
         const auto pps = timeline->getPixelsPerSecond();
@@ -605,12 +744,21 @@ public:
         beginTest ("the narrowest 레코딩 window keeps why a take did not start whole in the status line");
         {
             auto* message = dynamic_cast<text::TwoLineMessage*> (findDeep (content, "studio-message"));
+            auto* monitor = dynamic_cast<PtMenuButton*> (findDeep (content, "studio-playback-monitor"));
             const int narrowest = window.getConstrainer() != nullptr ? window.getConstrainer()->getMinimumWidth() : 0;
-            expect (message != nullptr && narrowest >= 820);
-            if (message != nullptr && narrowest > 0)
+            expect (message != nullptr && monitor != nullptr && narrowest >= 820);
+            if (message != nullptr && monitor != nullptr && narrowest > 0)
             {
                 const auto size = window.getBounds();
+                window.setSize (1200, size.getHeight());   // the first window: every cell at its width
+                expect (monitor->getWidth() == 170, "녹음 모니터 in the first window: " + juce::String (monitor->getWidth()) + " px");
                 window.setSize (narrowest, size.getHeight());
+                // a narrower bar takes 녹음 모니터's room first, 기본 still whole beside the caret (review 2026-12-10:
+                // the window fitted to a 1366 x 768 screen at 125 % had no status line left)
+                expect (monitor->getRight() < message->getX(), "녹음 모니터 whole, before the status line");
+                expect (monitor->getWidth() < 170 && message->getWidth() >= 200
+                            && ! text::middleText (PtTextButton::font(), tr ("기본"), monitor->getWidth() - 36).containsChar (0x2026),
+                        juce::String (monitor->getWidth()) + " / " + juce::String (message->getWidth()));
                 const auto noArm = tr ("녹음 대기 중인 마이크 트랙이 없습니다.");
                 const auto otherRate = trf ("장치 레이트({0} Hz)가 세션 레이트({1} Hz)와 다릅니다.", "192000", "44100");
                 const auto shown = [&] (const juce::String& text, int width) { return text::twoLines (message->getFont(), text, width); };
@@ -621,7 +769,8 @@ public:
                         --width;
                     return width;
                 };
-                logMessage ("narrowest window " + juce::String (narrowest) + " px: status line " + juce::String (message->getWidth())
+                logMessage ("narrowest window " + juce::String (narrowest) + " px: 녹음 모니터 " + juce::String (monitor->getWidth())
+                            + " px, status line " + juce::String (message->getWidth())
                             + " px, needs " + juce::String (needs (noArm)) + " / " + juce::String (needs (otherRate)));
                 key ('R', 0);   // nothing armed
                 expect (message->getText() == noArm && ! message->getShownText().containsChar (0x2026), message->getShownText());

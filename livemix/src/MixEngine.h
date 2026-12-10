@@ -83,6 +83,13 @@ public:
    #endif
     bool isSplitMonitor() const noexcept { return splitMonitor.load (std::memory_order_acquire); }
     bool isMonitorRunning() const noexcept;
+    /** Studio region playback, message thread. Empty device name follows the master output pair. */
+    juce::StringArray getPlaybackMonitorDevices();
+    juce::String setPlaybackMonitor (const PlaybackMonitorChoice&); // "" on success, previous choice kept on failure
+    const PlaybackMonitorChoice& getPlaybackMonitor() const noexcept { return playbackChoice; }
+    bool isPlaybackMonitorRunning() const noexcept;
+    juce::String getPlaybackMonitorError() const;
+    juce::StringArray getPlaybackMonitorChannelNames() const;
     /** The open device plays as it was opened: its input, and the separate monitor output when it has one. Only then is
         it reused as it is (the same device picked again, a session saved with it); a stopped part is reopened. */
     bool isRunningWhole() const noexcept { return isDeviceRunning() && (! isSplitMonitor() || isMonitorRunning()); }
@@ -184,6 +191,7 @@ public:
 private:
     friend class studio::StudioController;
     friend struct MixEngineTestAccess;
+    friend struct PlaybackMonitorTestAccess;
     friend struct MixTransportTestAccess;
     friend struct CollabEngineTestAccess;
     friend struct RecordingEngineTestAccess;
@@ -289,6 +297,14 @@ private:
     void removeCallback();
     struct MonitorAccess;
     void timerCallback() override; // device lifecycle work, never posted from either audio callback
+    void serviceSplitMonitor();
+    void servicePlaybackMonitor();
+    void recoverPlaybackMonitor();
+    void schedulePlaybackRetry();
+    juce::String restorePlaybackMonitor (const PlaybackMonitorChoice&); // window opened: retain this choice even if unavailable
+    juce::String getMainAsioName() const;
+    void replacePlaybackMonitor (std::unique_ptr<MonitorOutput>);
+    juce::String openPlaybackMonitor (const PlaybackMonitorChoice&);
     int outputFirst (int requested, bool mono = false) const noexcept;
     ChannelNode* findChannel (const juce::Uuid& id) const noexcept;
     AuxNode* findAux (const juce::Uuid& id) const noexcept;
@@ -315,6 +331,15 @@ private:
     std::atomic<MonitorOutput*> publishedMonitor { nullptr };
     std::atomic<unsigned> monitorReaders { 0 };
     std::atomic<bool> monitorRestartRequested { false }; // an input restart while the monitor is unpublished
+    std::unique_ptr<MonitorOutput> playbackMonitor;
+    std::atomic<MonitorOutput*> publishedPlaybackMonitor { nullptr }; // also covered by monitorReaders
+    std::atomic<bool> playbackInputRestart { false };
+    PlaybackMonitorChoice playbackChoice; // wanted while Studio is open, also while the driver is unavailable
+    double playbackRetryDueMs = 0.0;
+    int playbackRetryFailures = 0;
+    juce::String playbackMonitorError, reportedPlaybackError;
+    bool playbackWasRunning = false;
+    std::function<void()> onPlaybackDeviceChange; // implicit route/driver changes, on the message thread
     MixDevice openedDevice;
     int openCount = 0;   // openDevice() calls (message thread)
     // The device last opened on purpose, brought back when it stops on its own and leaves no device open: an
