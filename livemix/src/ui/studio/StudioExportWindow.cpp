@@ -17,7 +17,7 @@ void showPath (juce::Label& label, const juce::String& path)
 } // namespace
 
 //==============================================================================
-ExportGoButton::ExportGoButton() : juce::Button ({})
+ExportGoButton::ExportGoButton (bool secondaryFace) : juce::Button ({}), secondary (secondaryFace)
 {
     setWantsKeyboardFocus (false);
 }
@@ -54,14 +54,19 @@ void ExportGoButton::paintButton (juce::Graphics& g, bool over, bool down)
         return;
     }
 
-    auto fill = Palette::accent;
+    auto fill = secondary ? Palette::card2 : Palette::accent;
     if (down)
         fill = fill.darker (0.15f);
     else if (over)
         fill = fill.brighter (0.08f);
     g.setColour (fill);
     g.fillRoundedRectangle (bounds, Palette::controlRadius);
-    g.setColour (juce::Colours::white);
+    if (secondary)
+    {
+        g.setColour (Palette::line);
+        g.drawRoundedRectangle (bounds, Palette::controlRadius, 1.0f);
+    }
+    g.setColour (secondary ? Palette::text : juce::Colours::white);
     g.drawText (getButtonText(), getLocalBounds(), juce::Justification::centred, false);
 }
 
@@ -117,8 +122,13 @@ StudioExportPanel::StudioExportPanel (StudioController& c, LiveMixSettings& s, s
 
     go.setComponentID ("export-start");
     go.setButtonText (tr ("내보내기"));
-    go.onClick = [this] { start(); };
+    go.onClick = [this] { start (false); };
     addAndMakeVisible (go);
+
+    bounce.setComponentID ("export-solo-bounce");
+    bounce.setButtonText (tr ("솔로 채널 바운싱"));
+    bounce.onClick = [this] { start (true); };
+    addAndMakeVisible (bounce);
 
     setWantsKeyboardFocus (true);
     setSize (panelWidth, panelHeight);
@@ -160,11 +170,17 @@ void StudioExportPanel::refresh()
     resultFolder.setVisible (done.has_value());
     openFolder.setVisible (done.has_value());
 
-    // regions to export, and no take running (the toolbar's 내보내기 is off then too)
-    const bool ready = ! running && ! controller.isRecording() && controller.getSession().length() > 0;
-    go.setProgress (running ? std::optional<double> (progress) : std::nullopt);
+    // regions to export, and no take running (the toolbar's 내보내기 is off then too); 솔로 채널 바운싱 needs a soloed,
+    // unmuted track with regions. The one running shows its bar, the other is off meanwhile
+    const bool idle = ! running && ! controller.isRecording();
+    const bool ready = idle && controller.getSession().length() > 0;
+    const bool bounceReady = idle && controller.canSoloBounce();
+    go.setProgress (running && ! bouncing ? std::optional<double> (progress) : std::nullopt);
     go.setEnabled (ready);
-    go.setAlpha (ready || running ? 1.0f : 0.38f);
+    go.setAlpha (ready || (running && ! bouncing) ? 1.0f : 0.38f);
+    bounce.setProgress (running && bouncing ? std::optional<double> (progress) : std::nullopt);
+    bounce.setEnabled (bounceReady);
+    bounce.setAlpha (bounceReady || (running && bouncing) ? 1.0f : 0.38f);
 
     // the failure takes one line or two (the reason, then the file: 'C:\…\메인 마이크.wav')
     const int errorRow = error.isVisible() ? errorGap + error.heightFor (juce::jmax (1, error.linesAt (panelWidth - 32))) : 0;
@@ -208,7 +224,10 @@ void StudioExportPanel::resized()
         area.removeFromTop (1);
     }
     area.removeFromTop (12);
-    go.setBounds (area.removeFromTop (33));
+    row = area.removeFromTop (33);   // 내보내기 | 솔로 채널 바운싱, halves like WAV | MP3
+    go.setBounds (row.removeFromLeft ((row.getWidth() - 8) / 2));
+    row.removeFromLeft (8);
+    bounce.setBounds (row);
 
     if (done)
     {
@@ -253,12 +272,13 @@ bool StudioExportPanel::keyPressed (const juce::KeyPress& key)
     return false;
 }
 
-void StudioExportPanel::start()
+void StudioExportPanel::start (bool soloBounce)
 {
     if (controller.isExporting() || controller.isRecording())
         return;
 
     ExportOptions options;
+    options.soloBounce = bouncing = soloBounce;
     options.format = format;
     options.mp3Kbps = settings.getRecordingOptions().mp3Kbps;   // the 간단 레코딩 window's bitrate
     options.folder = folder();
@@ -274,7 +294,7 @@ void StudioExportPanel::start()
                                 if (safe == nullptr || safe->controller.getSessionGeneration() != started)
                                     return;
                                 safe->progress = p;
-                                safe->go.setProgress (p);
+                                (safe->bouncing ? safe->bounce : safe->go).setProgress (p);
                             },
                             [safe, started] (const ExportResult& result)
                             {

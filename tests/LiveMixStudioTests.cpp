@@ -390,6 +390,7 @@ public:
     void overdub();
     void engine();
     void exports();
+    void soloBounce();
     void controller();
     void takeNumbers();
     void firstSave();
@@ -1349,6 +1350,157 @@ void StudioTests::exports()
     expect (missing.result.failed() && ! missing.folder.exists());
 }
 
+void StudioTests::soloBounce()
+{
+    beginTest ("solo mono tracks sum into one PCM24 file over their combined span, with fades and silent gaps");
+    Temp temp;
+    Session s;
+    s.tracks.resize (4);
+    auto& a = s.tracks[0];
+    auto& b = s.tracks[2];
+    a.name = "A";
+    b.name = "B";
+    a.solo = b.solo = true;
+    a.stereo = true; // input width can change after recording
+    auto first = wave (temp.path, "A take", 0.5f, 0, 1, 4000);
+    first.position = 9000;
+    first.fadeIn = first.fadeOut = 3;
+    auto tail = first;
+    tail.id = juce::Uuid();
+    tail.position = 19000;
+    tail.length = 3000;
+    tail.fadeIn = tail.fadeOut = 0;
+    a.clips = { first, tail };
+    auto early = wave (temp.path, "B take", 0.25f, 0, 1, 10000);
+    early.position = 1000;
+    b.clips = { early };
+    auto pair = wave (temp.path, "Pair", -0.25f, 0.625f, 2, 24000);
+    s.tracks[1].clips = { pair };
+    s.tracks[3].clips = { pair };
+    s.tracks[3].clips.front().id = juce::Uuid();
+    s.tracks[3].solo = s.tracks[3].mute = true;
+    expect (canSoloBounce (s) && soloBounceTracks (s) == std::vector<const Track*> { &a, &b });
+
+    ExportOptions options;
+    options.folder = temp.path.getChildFile ("export");
+    options.soloBounce = true;
+    std::vector<double> progress;
+    const auto mono = exportTracks (s, options, [&] (double p) { progress.push_back (p); return true; });
+    expect (mono.result.wasOk() && mono.files.size() == 1 && mono.folder.getParentDirectory() == options.folder);
+    expect (progress.size() >= 3 && progress.front() == 0 && progress.back() == 1
+            && std::is_sorted (progress.begin(), progress.end()));
+    if (mono.files.size() == 1)
+    {
+        expect (mono.files[0] == mono.folder.getChildFile ("A + B.wav") && mono.folder.getNumberOfChildFiles (juce::File::findFiles) == 1);
+        auto reader = readWave (mono.files[0]);
+        expect (reader && reader->numChannels == 1 && reader->bitsPerSample == 24 && reader->lengthInSamples == 21000);
+        if (reader && reader->numChannels == 1 && reader->lengthInSamples == 21000)
+        {
+            const auto pcm = decoded (*reader);
+            expect (pcm.getSample (0, 0) == 0.25f && pcm.getSample (0, 8000) == 0.25f);
+            expect (pcm.getSample (0, 8001) == 0.5f && pcm.getSample (0, 8002) == 0.75f && pcm.getSample (0, 9999) == 0.75f);
+            expect (pcm.getSample (0, 10000) == 0.5f && pcm.getSample (0, 11998) == 0.25f && pcm.getSample (0, 11999) == 0);
+            expect (pcm.getMagnitude (12000, 6000) == 0 && pcm.getSample (0, 18000) == 0.5f && pcm.getSample (0, 20999) == 0.5f);
+        }
+    }
+
+    beginTest ("a stereo region keeps both sides, adds mono equally and saturates peaks at PCM24 full scale");
+    pair.id = early.id;
+    pair.position = early.position;
+    pair.length = early.length;
+    b.clips = { pair };
+    const auto stereo = exportTracks (s, options);
+    expect (stereo.result.wasOk() && stereo.files.size() == 1);
+    if (stereo.files.size() == 1)
+    {
+        auto reader = readWave (stereo.files[0]);
+        expect (reader && reader->numChannels == 2 && reader->bitsPerSample == 24 && reader->lengthInSamples == 21000);
+        if (reader && reader->numChannels == 2 && reader->lengthInSamples == 21000)
+        {
+            const auto pcm = decoded (*reader);
+            constexpr float step = 1.0f / 8388608;
+            expectWithinAbsoluteError (pcm.getSample (0, 8001), 0.0f, step);
+            expectWithinAbsoluteError (pcm.getSample (1, 8001), 0.875f, step);
+            expect (pcm.getSample (0, 8002) == 0.25f && pcm.getSample (1, 8002) == 1.0f - step);
+            expect (pcm.getSample (0, 18000) == 0.5f && pcm.getSample (1, 18000) == 0.5f);
+        }
+    }
+
+    beginTest ("MP3 writes one stereo file at the selected bitrate");
+    options.format = recording::Format::mp3;
+    options.mp3Kbps = 128;
+    const auto mp3 = exportTracks (s, options);
+    expect (mp3.result.wasOk() && mp3.files.size() == 1);
+    if (mp3.files.size() == 1)
+    {
+        expect (mp3.files[0] == mp3.folder.getChildFile ("A + B.mp3") && mp3.folder.getNumberOfChildFiles (juce::File::findFiles) == 1);
+        recording::checks::Result check;
+        const auto encoded = recording::checks::mp3 (check, mp3.files[0], 48000, 128);
+        expect (encoded.mpegFrames >= 21000 && encoded.audio.getMagnitude (0, encoded.audio.getNumSamples()) > 0.1f);
+    }
+
+    beginTest ("joined track names are sanitised and limited to 100 characters");
+    options.format = recording::Format::wav;
+    a.name = "  A/B";
+    b.name = juce::String::repeatedString ("b", 110);
+    const auto named = exportTracks (s, options);
+    expect (named.result.wasOk() && named.files.size() == 1
+            && named.files[0].getFileName() == "A_B + " + juce::String::repeatedString ("b", 94) + ".wav");
+
+    beginTest ("cancellation and a missing source remove the partial bounce and its folder");
+    const auto completed = options.folder.getNumberOfChildFiles (juce::File::findFilesAndDirectories);
+    double stoppedAt = 0;
+    const auto cancelled = exportTracks (s, options, [&] (double p) { stoppedAt = p; return p == 0; });
+    expect (stoppedAt > 0 && stoppedAt < 1 && cancelled.result.failed() && cancelled.files.isEmpty() && ! cancelled.folder.exists());
+    const auto missing = temp.path.getChildFile ("missing.wav");
+    a.clips.back().file = missing;
+    const auto failed = exportTracks (s, options);
+    expect (failed.result.failed() && failed.result.getErrorMessage().contains (missing.getFullPathName())
+            && failed.files.isEmpty() && ! failed.folder.exists());
+    expectEquals (options.folder.getNumberOfChildFiles (juce::File::findFilesAndDirectories), completed);
+
+    beginTest ("no solo, an empty solo and a muted solo report the existing no-regions error");
+    options.folder = temp.path.getChildFile ("no-solo");
+    expect (options.folder.createDirectory().wasOk());
+    for (auto& track : s.tracks) track.solo = false;
+    const auto expectNoBounce = [&]
+    {
+        expect (! canSoloBounce (s) && soloBounceTracks (s).empty());
+        const auto empty = exportTracks (s, options);
+        expect (empty.result.failed() && empty.result.getErrorMessage() == tr ("내보낼 오디오 리전이 없습니다.")
+                && empty.files.isEmpty() && options.folder.getNumberOfChildFiles (juce::File::findFilesAndDirectories) == 0);
+    };
+    expectNoBounce();
+    a.clips.clear();
+    a.solo = true;
+    expectNoBounce();
+    b.solo = b.mute = true;
+    expectNoBounce();
+
+    beginTest ("the controller follows solo and mute changes and remembers a successful bounce destination");
+    RecordingSession rig;
+    auto& control = rig.control;
+    rig.arm();
+    const auto id = control.getSession().tracks.front().id;
+    control.setSolo (id, true);
+    expect (! control.canSoloBounce());
+    expect (rig.take() && control.canSoloBounce());
+    control.setMute (id, true);
+    expect (! control.canSoloBounce());
+    control.setMute (id, false);
+    control.setSolo (id, false);
+    expect (! control.canSoloBounce());
+    control.setSolo (id, true);
+    expect (control.canSoloBounce() && ! control.duplicateTrack (id).isNull());
+    options.folder = rig.temp.path.getChildFile ("deliver");
+    bool bounced = false;
+    control.exportAsync (options, {}, [&] (const ExportResult& result)
+    {
+        bounced = result.result.wasOk() && result.files.size() == 1 && result.files[0].getFileName() == "Vocal.wav";
+    });
+    expect (dispatchUntil ([&] { return ! control.isExporting(); }) && bounced && control.getExportFolder() == options.folder);
+}
+
 void StudioTests::controller()
 {
     Temp temp;
@@ -1486,6 +1638,48 @@ void StudioTests::controller()
             expect (dispatchUntil ([&] { return ! control.isExporting(); }));
             panel.refresh();
             expect (! result->isVisible());
+        }
+    }
+    {
+        // 솔로 채널 바운싱 beside 내보내기 (gom 2026-12-11 "A로가자"): the same row in halves, off until a soloed and
+        // unmuted track has regions, then one file of the soloed tracks in a new dated folder of the 저장 위치
+        StudioExportPanel panel (control, settings, {});
+        auto* go = dynamic_cast<juce::Button*> (panel.findChildWithID ("export-start"));
+        auto* bounce = dynamic_cast<juce::Button*> (panel.findChildWithID ("export-solo-bounce"));
+        auto* result = panel.findChildWithID ("export-open-folder");
+        expect (go != nullptr && bounce != nullptr && result != nullptr && ! control.getSession().tracks.empty());
+        if (go != nullptr && bounce != nullptr && result != nullptr && ! control.getSession().tracks.empty())
+        {
+            const auto soloed = control.getSession().tracks.front().id;
+            expect (go->isEnabled() && ! bounce->isEnabled() && ! control.canSoloBounce());
+            expect (go->getY() == bounce->getY() && go->getHeight() == bounce->getHeight() && go->getRight() < bounce->getX()
+                    && std::abs (go->getWidth() - bounce->getWidth()) <= 1 && bounce->getRight() == panel.getWidth() - 16);
+            control.setSolo (soloed, true);
+            control.setMute (soloed, true);   // soloed and muted: not heard, so not bounced
+            panel.refresh();
+            expect (! bounce->isEnabled());
+            control.setMute (soloed, false);
+            panel.refresh();
+            expect (bounce->isEnabled() && go->isEnabled());
+            const auto into = control.getExportFolder();
+            const auto before = into.findChildFiles (juce::File::findDirectories, false);
+            bounce->onClick();
+            expect (control.isExporting() && ! go->isEnabled() && ! bounce->isEnabled());
+            expect (dispatchUntil ([&] { return ! control.isExporting(); }) && result->isVisible());
+            panel.refresh();
+            expect (go->isEnabled() && bounce->isEnabled());
+            auto made = into.findChildFiles (juce::File::findDirectories, false);
+            for (const auto& old : before)
+                made.removeFirstMatchingValue (old);
+            expect (made.size() == 1);
+            if (made.size() == 1)
+            {
+                const auto files = made[0].findChildFiles (juce::File::findFiles, false);
+                expect (files.size() == 1 && files[0].hasFileExtension (".wav"));
+            }
+            control.setSolo (soloed, false);
+            panel.refresh();
+            expect (! bounce->isEnabled());
         }
     }
     control.newSession();
@@ -2182,6 +2376,7 @@ static StudioTests channelGroup ("syncTracks", &StudioTests::channels);
 static StudioTests peakGroup ("Peaks", &StudioTests::peaks);
 static StudioTests engineGroup ("Engine", &StudioTests::engine);
 static StudioTests exportGroup ("Export", &StudioTests::exports);
+static StudioTests soloBounceGroup ("Solo bounce", &StudioTests::soloBounce);
 static StudioTests controllerGroup ("Controller", &StudioTests::controller);
 static StudioTests takeNumberGroup ("Take numbering", &StudioTests::takeNumbers);
 static StudioTests firstSaveGroup ("First save", &StudioTests::firstSave);

@@ -155,6 +155,7 @@ public:
 
     //==============================================================================
     // 내보내기, on a background thread: progress (0..1) and done come back on the message thread.
+    bool canSoloBounce() const;
     void exportAsync (const ExportOptions&, std::function<void (double)> progress,
                       std::function<void (const ExportResult&)> done);
     bool isExporting() const noexcept;

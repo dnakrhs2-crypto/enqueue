@@ -779,6 +779,7 @@ juce::File StudioController::getExportFolder() const
     if (hasFile()) return impl->file.getParentDirectory();
     return impl->working.isDirectory() ? impl->working : impl->recordingDirectory();
 }
+bool StudioController::canSoloBounce() const { return studio::canSoloBounce (impl->session); }
 bool StudioController::isExporting() const noexcept { return impl->exporting; }
 int StudioController::getSessionGeneration() const noexcept { return impl->generation; }
 void StudioController::exportAsync (const ExportOptions& options, std::function<void (double)> progress,

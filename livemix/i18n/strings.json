@@ -2220,6 +2220,12 @@
     "where": "livemix/src/ui/studio/StudioToolbar.cpp"
   },
   {
+    "ko": "솔로 채널 바운싱",
+    "en": "Bounce solo channels",
+    "ja": "ソロをバウンス",
+    "where": "livemix/src/ui/studio/StudioExportWindow.cpp"
+  },
+  {
     "ko": "웹 초대",
     "en": "Web invite",
     "ja": "Web招待",
