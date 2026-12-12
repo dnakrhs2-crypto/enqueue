@@ -111,6 +111,16 @@ class MeterBar : public juce::Component
 public:
     explicit MeterBar (bool stereoBars = false) : stereo (stereoBars) {}
 
+    void reset()
+    {
+        for (int row = 0; row < 2; ++row)
+        {
+            display[row] = hold[row] = 0.0f;
+            holdTicks[row] = 0;
+        }
+        repaint();
+    }
+
     void push (MixEngine::Meter m, bool paint = true)
     {
         push (0, m.left);

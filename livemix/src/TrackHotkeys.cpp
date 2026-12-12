@@ -20,9 +20,19 @@ namespace
     juce::String labelFor (const MixSession& session, Kind kind, int number)
     {
         const auto index = (size_t) number - 1;
-        const auto& name = kind == Kind::mic ? session.channels[index].name
-            : kind == Kind::fx ? session.fx[index].name : session.auxes[index].name;
-        return name.trim() + " ON/OFF";
+        const auto name = (kind == Kind::mic ? session.channels[index].name
+            : kind == Kind::fx ? session.fx[index].name : session.auxes[index].name).trim();
+        const auto sameName = [&] (const auto& tracks)
+        {
+            return std::count_if (tracks.begin(), tracks.end(), [&] (const auto& t) { return t.name.trim() == name; });
+        };
+        if (sameName (session.channels) + sameName (session.fx) + sameName (session.auxes) > 1)
+        {
+            const auto target = kind == Kind::mic ? newMicName (number)
+                : kind == Kind::fx ? "FX " + juce::String (number) : trf ("억스 {0}", number);
+            return target + " · " + name + " ON/OFF";
+        }
+        return name + " ON/OFF";
     }
 }
 

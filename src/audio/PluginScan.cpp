@@ -2,6 +2,7 @@
 #include "PluginScan.h"
 #include <condition_variable>
 #include <cstring>
+#include <map>
 #include <windows.h>
 #include <werapi.h>
 
@@ -174,6 +175,7 @@ bool PluginScanCoordinator::findPluginTypesFor (juce::AudioPluginFormat& format,
     Result result;
     result.format = format.getName();
     result.file = file;
+    const auto cancelled = [this] { return shouldExit() || cancelRequested || juce::Thread::currentThreadShouldExit(); };
     const auto finish = [&] (Outcome outcome)
     {
         result.outcome = outcome;
@@ -182,12 +184,12 @@ bool PluginScanCoordinator::findPluginTypesFor (juce::AudioPluginFormat& format,
         result.elapsedMs = (juce::int64) (juce::Time::getMillisecondCounterHiRes() - started);
         if (outcome == Outcome::crashed || outcome == Outcome::timedOut
             || (outcome == Outcome::completed && result.numTypes == 0))
-            result.runtime = runtimeCheck.check (file, result.format, [this] { return shouldExit() || cancelRequested; });
+            result.runtime = runtimeCheck.check (file, result.format, cancelled);
         record (result);
         // Cancellation must not permanently blacklist an innocent file.
         return outcome == Outcome::completed || outcome == Outcome::cancelled;
     };
-    if (shouldExit() || cancelRequested) return finish (Outcome::cancelled);
+    if (cancelled()) return finish (Outcome::cancelled);
     bool awaitingReady = connection == nullptr;
     if (awaitingReady)
     {
@@ -201,7 +203,7 @@ bool PluginScanCoordinator::findPluginTypesFor (juce::AudioPluginFormat& format,
     }
     for (;;)
     {
-        if (shouldExit() || cancelRequested) return finish (Outcome::cancelled);
+        if (cancelled()) return finish (Outcome::cancelled);
         if (juce::Time::getMillisecondCounterHiRes() - started >= juce::jmax (1, options.timeoutMs))
             return finish (Outcome::timedOut);
         if (auto message = connection->waitForMessage())
@@ -236,6 +238,73 @@ bool PluginScanCoordinator::findPluginTypesFor (juce::AudioPluginFormat& format,
 }
 
 void PluginScanCoordinator::scanFinished() { connection.reset(); }
+
+void PluginScanCoordinator::removeType (juce::KnownPluginList& list, const juce::PluginDescription& removed)
+{
+    list.removeType (removed);
+    for (auto type : list.getTypes())
+        if (type.fileOrIdentifier == removed.fileOrIdentifier && type.pluginFormatName == removed.pluginFormatName)
+        {
+            type.lastFileModTime = {};   // also survives saving and reopening the catalogue
+            list.addType (type);
+        }
+}
+
+int PluginScanCoordinator::scanFiles (juce::KnownPluginList& list, juce::AudioPluginFormat& format,
+                                      const juce::StringArray& files, const juce::File& crashMarker,
+                                      std::function<void (double, const juce::String&)> progress)
+{
+    // JUCE may describe either the VST3 bundle or a library below Contents/x86_64-win.
+    // Group by the actual scan target so changes to a shell replace just that file's classes.
+    std::map<juce::File, std::vector<juce::PluginDescription>> previous;
+    for (const auto& file : files) previous[juce::File (file)];
+    for (const auto& type : list.getTypesForFormat (format))
+    {
+        if (! juce::File::isAbsolutePath (type.fileOrIdentifier)) continue;
+        auto file = juce::File (type.fileOrIdentifier);
+        for (;;)
+        {
+            if (auto it = previous.find (file); it != previous.end())
+            {
+                it->second.push_back (type);
+                break;
+            }
+            const auto parent = file.getParentDirectory();
+            if (parent == file) break;
+            file = parent;
+        }
+    }
+
+    int effects = 0;
+    for (int i = files.size(); --i >= 0;)
+    {
+        if (cancelRequested || juce::Thread::currentThreadShouldExit()) break;
+        const auto& file = files[i];
+        const auto& old = previous.at (juce::File (file));
+        // A shell's installed effects can change without the shell binary changing.
+        if (old.size() == 1 && ! old.front().hasSharedContainer && ! format.pluginNeedsRescanning (old.front()))
+        {
+            if (! old.front().isInstrument) ++effects;
+            continue;
+        }
+
+        progress (1.0 - (double) (i + 1) / files.size(), format.getNameOfPluginFromIdentifier (file));
+        if (crashMarker != juce::File()) crashMarker.replaceWithText (file, true, true);
+        juce::OwnedArray<juce::PluginDescription> found;
+        const bool loaded = list.scanAndAddFile (file, false, found, format);
+        if (crashMarker != juce::File()) crashMarker.deleteFile();
+        if (! loaded) continue;   // no replacement on cancellation, crash, timeout or failure to load
+
+        for (const auto& type : old)
+            if (std::none_of (found.begin(), found.end(), [&] (const auto* d) { return d->isDuplicateOf (type); }))
+                list.removeType (type);
+        for (const auto* type : found)
+            if (! type->isInstrument) ++effects;
+    }
+    list.scanFinished();
+    return effects;
+}
+
 void PluginScanCoordinator::prepareForScan (juce::KnownPluginList& list, const juce::File& crashMarker)
 {
     cancelRequested = false;

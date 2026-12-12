@@ -25,6 +25,7 @@ public:
 
     /** Shows 'chain' (null hides the rows). 'title' names the owner. */
     void setChain (PluginChain* chain, const juce::String& title);
+    void setOwnerTitle (const juce::String& newTitle);
     PluginChain* getChain() const noexcept { return chain; }
     void refresh();
 
@@ -69,6 +70,7 @@ private:
     void saveChainAsPreset();
     const MixChannel* owningChannel() const;
     const MixMaster* owningMaster() const;
+    bool heldOff (const juce::Uuid& slotId) const;
     bool owningAux() const;   // an aux channel's chain: plugins only, like an FX chain
     void showSetMenu();
     void saveChainAsSet (const PluginSetEntry& entry);

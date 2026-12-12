@@ -178,6 +178,8 @@ void FxDrawer::setDeviceChannels (const juce::StringArray& outs)
 
 void FxDrawer::selectFx (const juce::Uuid& id)
 {
+    if (selected != id)
+        meter_.reset();
     selected = id;
     refresh();
 }
@@ -185,7 +187,7 @@ void FxDrawer::selectFx (const juce::Uuid& id)
 void FxDrawer::pushMeter (const juce::Uuid& fxId, MixEngine::Meter meter)
 {
     if (fxId == selected)
-        meter_.push (meter);
+        meter_.push (meter, isShowing());
 }
 
 void FxDrawer::refresh()
@@ -194,7 +196,10 @@ void FxDrawer::refresh()
     const auto& session = document.getSession();
 
     if (fx() == nullptr)
+    {
         selected = session.fx.empty() ? juce::Uuid::null() : session.fx.front().id;
+        meter_.reset();
+    }
 
     rebuildTabs();
     const auto* f = fx();

@@ -237,8 +237,7 @@ private:
         if (c == nullptr || selectedGroup < 0 || selectedGroup >= (int) (*c).size())
             return false;
 
-        const auto& members = (*c)[(size_t) selectedGroup].slots;
-        return std::find (members.begin(), members.end(), slotId) != members.end();
+        return (*c)[(size_t) selectedGroup].contains (slotId);
     }
 
     /** What is shown, read again from the session and the live chain. */
@@ -262,7 +261,7 @@ private:
         groups.clear();
 
         for (const auto& g : (*c))
-            groups.push_back ({ (int) g.slots.size(), g.off });
+            groups.push_back ({ document.liveMemberCount (channelId, g), g.off });
 
         const int wanted = juce::jmin (selectedGroup, (int) groups.size() - 1);   // updateContent() below may report the old row gone (selectedRowsChanged (-1)): the row meant is put back after it
 

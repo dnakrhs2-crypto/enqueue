@@ -14,14 +14,6 @@ namespace
     juce::Component::SafePointer<BackupWindow> openWindow;
     juce::Component* currentWindow();   // the open window as a Component (BackupWindow is defined below)
 
-    /** The account worked: keep what the operator asked to keep - also when the window is already gone. */
-    void persistAccount (LiveMixSettings& settings, const WebDavBackup::Target& target, bool remember)
-    {
-        settings.setBackupUser (target.accountId);
-        settings.setBackupRememberPassword (remember);
-        settings.setBackupPassword (remember ? target.accountPassword : juce::String());
-    }
-
     /** 계정 만들기: a small window of its own. The id and the password (twice) go in, the account is made on the
         server, "등록완료!" shows, and 확인 closes the window - the backup window then signs in with the new account. */
     class RegisterContent : public juce::Component
@@ -285,6 +277,17 @@ namespace
             remember.setButtonText (tr ("이 PC에 기억"));
             remember.setToggleState (settings.getBackupRememberPassword(), juce::dontSendNotification);
             remember.setWantsKeyboardFocus (false);
+            remember.onClick = [this]
+            {
+                const bool keep = remember.getToggleState();
+                settings.setBackupRememberPassword (keep);
+                // The stored user names the credential, even if the login fields have since been edited.
+                if (! keep)
+                    settings.setBackupPassword ({});
+                else if (verifiedPassword.isNotEmpty() && idEditor.getText().trim() == settings.getBackupUser()
+                         && passwordEditor.getText() == verifiedPassword)
+                    settings.setBackupPassword (verifiedPassword);
+            };
             addAndMakeVisible (remember);
 
             if (remember.getToggleState())
@@ -469,6 +472,17 @@ namespace
     private:
         enum { columnOwner = 1, columnPc, columnName, columnDate, columnSize, columnKind };
 
+        // A request can finish after the choice changed or the window closed. Only a successful
+        // request verifies a password, and the latest preference decides whether to store it.
+        static void persistAccount (LiveMixSettings& prefs, const WebDavBackup::Target& target,
+                                    juce::Component::SafePointer<BackupContent> dialog)
+        {
+            prefs.setBackupUser (target.accountId);
+            prefs.setBackupPassword (prefs.getBackupRememberPassword() ? target.accountPassword : juce::String());
+            if (dialog != nullptr)
+                dialog->verifiedPassword = target.accountPassword;
+        }
+
         WebDavBackup::Target currentTarget() const
         {
             return BackupServer::target (idEditor.getText(), passwordEditor.getText());
@@ -576,11 +590,10 @@ namespace
             const auto target = currentTarget();
             juce::Component::SafePointer<BackupContent> safe (this);
             auto* prefs = &settings;   // outlives every window (the application's)
-            const bool keep = remember.getToggleState();
-            const auto started = backup.signIn (target, [safe, target, prefs, keep] (bool ok, const juce::String& message, std::vector<WebDavBackup::Entry> found, bool everyone)
+            const auto started = backup.signIn (target, [safe, target, prefs] (bool ok, const juce::String& message, std::vector<WebDavBackup::Entry> found, bool everyone)
             {
                 if (ok)
-                    persistAccount (*prefs, target, keep);
+                    persistAccount (*prefs, target, safe);
 
                 if (safe == nullptr)
                     return;
@@ -661,11 +674,10 @@ namespace
             juce::Component::SafePointer<BackupContent> safe (this);
             auto status = callbacks.status;
             auto* prefs = &settings;
-            const bool keep = remember.getToggleState();
-            const auto started = backup.start (target, document.getFile(), remotePath, [safe, target, status, prefs, keep] (bool ok, const juce::String& message)
+            const auto started = backup.start (target, document.getFile(), remotePath, [safe, target, status, prefs] (bool ok, const juce::String& message)
             {
                 if (ok)
-                    persistAccount (*prefs, target, keep);
+                    persistAccount (*prefs, target, safe);
 
                 if (status)
                     status (message, ! ok);   // the main window hears the result even when this window is gone
@@ -741,11 +753,10 @@ namespace
             juce::Component::SafePointer<BackupContent> safe (this);
             auto status = callbacks.status;
             auto* prefs = &settings;
-            const bool keep = remember.getToggleState();
-            const auto started = backup.startUploads (target, std::move (files), [safe, target, status, prefs, keep] (bool ok, const juce::String& message)
+            const auto started = backup.startUploads (target, std::move (files), [safe, target, status, prefs] (bool ok, const juce::String& message)
             {
                 if (ok)
-                    persistAccount (*prefs, target, keep);
+                    persistAccount (*prefs, target, safe);
 
                 if (status)
                     status (message, ! ok);
@@ -809,11 +820,10 @@ namespace
                 const auto target = safe->currentTarget();
                 auto status = safe->callbacks.status;
                 auto* prefs = &safe->settings;
-                const bool keep = safe->remember.getToggleState();
-                const auto started = safe->backup.startDelete (target, path, [safe, target, status, prefs, keep] (bool ok, const juce::String& message)
+                const auto started = safe->backup.startDelete (target, path, [safe, target, status, prefs] (bool ok, const juce::String& message)
                 {
                     if (ok)
-                        persistAccount (*prefs, target, keep);
+                        persistAccount (*prefs, target, safe);
 
                     if (status)
                         status (message, ! ok);
@@ -884,11 +894,10 @@ namespace
                 const auto target = safe->currentTarget();
                 auto status = safe->callbacks.status;
                 auto* prefs = &safe->settings;
-                const bool keep = safe->remember.getToggleState();
-                const auto started = safe->backup.startRename (target, path, newName, [safe, target, status, prefs, keep] (bool ok, const juce::String& message)
+                const auto started = safe->backup.startRename (target, path, newName, [safe, target, status, prefs] (bool ok, const juce::String& message)
                 {
                     if (ok)
-                        persistAccount (*prefs, target, keep);
+                        persistAccount (*prefs, target, safe);
 
                     if (status)
                         status (message, ! ok);
@@ -952,11 +961,10 @@ namespace
                 const auto target = safe->currentTarget();
                 auto status = safe->callbacks.status;
                 auto* prefs = &safe->settings;
-                const bool keep = safe->remember.getToggleState();
-                const auto started = safe->backup.start (target, safe->document.getFile(), path, [safe, target, status, prefs, keep] (bool ok, const juce::String& message)
+                const auto started = safe->backup.start (target, safe->document.getFile(), path, [safe, target, status, prefs] (bool ok, const juce::String& message)
                 {
                     if (ok)
-                        persistAccount (*prefs, target, keep);
+                        persistAccount (*prefs, target, safe);
 
                     if (status)
                         status (message, ! ok);
@@ -1023,8 +1031,7 @@ namespace
             auto restore = callbacks.restore;
             auto presetRestored = callbacks.presetRestored;
             auto* prefs = &settings;
-            const bool keep = remember.getToggleState();
-            const auto started = backup.startDownload (target, entry.path, file, [safe, mine, target, file, wanted, status, restore, presetRestored, preset, prefs, keep] (bool ok, const juce::String& message)
+            const auto started = backup.startDownload (target, entry.path, file, [safe, mine, target, file, wanted, status, restore, presetRestored, preset, prefs] (bool ok, const juce::String& message)
             {
                 auto report = [&] (const juce::String& text, bool error)
                 {
@@ -1045,7 +1052,7 @@ namespace
                     return;
                 }
 
-                persistAccount (*prefs, target, keep);
+                persistAccount (*prefs, target, safe);
 
                 // its name in the folder, now that it is here: a file made under that name meanwhile keeps it
                 auto destination = wanted;
@@ -1187,6 +1194,7 @@ namespace
         juce::Label idCaption, passwordCaption, hint, nameCaption, selectedCaption;
         TwoLineLabel statusLabel;
         juce::TextEditor idEditor, passwordEditor, nameEditor;
+        juce::String verifiedPassword;
         juce::ToggleButton remember;
         juce::TextButton signInButton, createButton, uploadButton, uploadPresetsButton, restoreButton;
         juce::TextButton overwriteButton, renameButton, deleteButton;

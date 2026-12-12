@@ -78,12 +78,14 @@ namespace
         std::function<void (const juce::PluginDescription&)> onPick;
         std::function<void()> onCancel;
 
+        void setTarget (const juce::String& text) { target.setText (text, juce::dontSendNotification); }
+
         PluginPicker (juce::Array<juce::PluginDescription> types, juce::String chainName)
             : all (std::move (types)), shown (all)
         {
             target.setFont (bodyFont (13.0f));
             target.setColour (juce::Label::textColourId, Palette::dimText);
-            target.setText (chainName, juce::dontSendNotification);
+            setTarget (chainName);
             addAndMakeVisible (target);
 
             search.setFont (bodyFont (14.5f));
@@ -342,7 +344,7 @@ struct ChainDrawer::Row : public juce::Component, public juce::SettableTooltipCl
         bypassed = slot.bypassed.load() || missing;
         name.setColour (juce::Label::textColourId, bypassed ? Palette::dimText : Palette::text);
         power.setToggleState (! bypassed, juce::dontSendNotification);
-        power.setEnabled (! missing);
+        power.setEnabled (! missing && ! owner.heldOff (slot.state.slotId));
         open.setEnabled (! missing);
         number.setColour (juce::Label::backgroundColourId, bypassed ? Palette::lampOff : Palette::accent);
         repaint();
@@ -478,9 +480,23 @@ void ChainDrawer::setChain (PluginChain* newChain, const juce::String& newTitle)
     ++revision;   // every rebind: deferred work posted for the previous binding is dropped, whatever the pointer
     closePluginSearch();   // the search names the chain it adds to: another chain (or none) means another search
     chain = newChain;
+    setOwnerTitle (newTitle);
+    refresh();
+}
+
+void ChainDrawer::setOwnerTitle (const juce::String& newTitle)
+{
+    if (newTitle == ownerTitle)
+        return;
     ownerTitle = newTitle;
     title.setText (trf ("{0} · VST3 체인", newTitle), juce::dontSendNotification);
-    refresh();
+    if (pickerWindow != nullptr)
+        if (auto* picker = dynamic_cast<PluginPicker*> (pickerWindow->getContentComponent()))
+            picker->setTarget (title.getText());
+    if (chain != nullptr)
+        for (int i = 0; i < chain->getNumSlots(); ++i)
+            if (auto* plugin = chain->getSlot (i).plugin.get())
+                windows.setTitleIfOpen (*plugin, ownerTitle + " - " + plugin->getName());
 }
 
 void ChainDrawer::refresh()
@@ -609,7 +625,7 @@ void ChainDrawer::showPluginSearch()
         return;
     }
 
-    auto* picker = new PluginPicker (types, trf ("{0} · VST3 체인", ownerTitle));
+    auto* picker = new PluginPicker (types, title.getText());
 
     // a window of its own, not a modal dialog: the mixer (and every plugin editor) stays usable meanwhile
     auto* window = new PickerWindow (tr ("플러그인 검색"));
@@ -730,13 +746,8 @@ void ChainDrawer::applyPreset (const PluginPreset& preset, bool replace)
     // either restore or append publishes an instance, including a deleted member whose slot ID returns.
     const auto applyOffGroups = [&] (PluginSlotState& state)
     {
-        const auto* channel = owningChannel();
-        const auto* master = owningMaster();
-        const auto* groups = channel != nullptr ? &channel->pluginGroups : master != nullptr ? &master->pluginGroups : nullptr;
-        if (groups != nullptr)
-            for (const auto& group : *groups)
-                if (group.off && std::find (group.slots.begin(), group.slots.end(), state.slotId) != group.slots.end())
-                    state.bypassed = true;
+        if (heldOff (state.slotId))
+            state.bypassed = true;
     };
 
     if (replace)
@@ -879,6 +890,13 @@ bool ChainDrawer::owningAux() const
 const MixMaster* ChainDrawer::owningMaster() const
 {
     return chain == &document.getEngine().getMasterChain() ? &document.getSession().master : nullptr;
+}
+
+bool ChainDrawer::heldOff (const juce::Uuid& slotId) const
+{
+    if (const auto* master = owningMaster()) return heldOffByGroup (master->pluginGroups, slotId);
+    if (const auto* channel = owningChannel()) return heldOffByGroup (channel->pluginGroups, slotId);
+    return false;
 }
 
 void ChainDrawer::showSetMenu()
@@ -1122,7 +1140,10 @@ void ChainDrawer::toggleBypass (int index)
         if (safeThis == nullptr || safeThis->chain == nullptr || safeThis->revision != forRevision || index < 0 || index >= safeThis->chain->getNumSlots())
             return;
 
-        safeThis->chain->setBypassed (index, ! safeThis->chain->getSlot (index).bypassed.load());
+        const auto& slot = safeThis->chain->getSlot (index);
+        if (safeThis->heldOff (slot.state.slotId))
+            return;
+        safeThis->chain->setBypassed (index, ! slot.bypassed.load());
         safeThis->document.markDirty();
 
         if (safeThis->onChainEdited)

@@ -88,6 +88,30 @@ namespace
     }
 
     double finiteOr (double value, double fallback) { return std::isfinite (value) ? value : fallback; }
+
+    template <typename Tracks, typename MakeName>
+    juce::String unusedName (const Tracks& tracks, int number, MakeName makeName)
+    {
+        for (;;)
+        {
+            const auto name = makeName (number++);
+            if (std::none_of (tracks.begin(), tracks.end(), [&] (const auto& track) { return track.name.trim() == name; }))
+                return name;
+        }
+    }
+
+    juce::String fxName (int number) { return "FX " + juce::String (number); }
+    juce::String auxName (int number) { return trf ("억스 {0}", number); }
+}
+
+bool MixPluginGroup::contains (const juce::Uuid& slotId) const
+{
+    return std::find (slots.begin(), slots.end(), slotId) != slots.end();
+}
+
+bool heldOffByGroup (const std::vector<MixPluginGroup>& groups, const juce::Uuid& slotId)
+{
+    return std::any_of (groups.begin(), groups.end(), [&] (const auto& group) { return group.off && group.contains (slotId); });
 }
 
 juce::String MixDevice::readSampleFormat (const juce::var& value)
@@ -157,7 +181,7 @@ int MixSession::addChannel (const juce::String& newName)
         return -1;
 
     MixChannel c;
-    c.name = newName.isNotEmpty() ? newName : newMicName ((int) channels.size() + 1);
+    c.name = newName.isNotEmpty() ? newName : unusedName (channels, (int) channels.size() + 1, newMicName);
 
     // the next free input after the last channel's
     if (! channels.empty())
@@ -179,14 +203,7 @@ int MixSession::addAux (const juce::String& newName)
         return -1;
 
     MixAux a;
-    a.name = newName;
-    if (a.name.isEmpty())   // like a new mic channel: its place in the list (the card's AUX badge), the next number if taken
-        for (int number = (int) auxes.size() + 1;; ++number)
-        {
-            a.name = trf ("억스 {0}", number);
-            if (std::none_of (auxes.begin(), auxes.end(), [&] (const MixAux& existing) { return existing.name == a.name; }))
-                break;
-        }
+    a.name = newName.isNotEmpty() ? newName : unusedName (auxes, (int) auxes.size() + 1, auxName);
 
     auxes.push_back (std::move (a));
     return (int) auxes.size() - 1;
@@ -198,7 +215,7 @@ int MixSession::addFx (const juce::String& newName)
         return -1;
 
     MixFx f;
-    f.name = newName.isNotEmpty() ? newName : "FX " + juce::String ((int) fx.size() + 1);
+    f.name = newName.isNotEmpty() ? newName : unusedName (fx, (int) fx.size() + 1, fxName);
     fx.push_back (std::move (f));
 
     for (auto& c : channels)
@@ -294,7 +311,7 @@ void MixSession::sanitise()
         uniqueId (f.id);
 
         if (f.name.isEmpty())
-            f.name = "FX " + juce::String ((int) i + 1);
+            f.name = unusedName (fx, (int) i + 1, fxName);
 
         f.returnAmount = juce::jlimit (0.0, 1.0, finiteOr (f.returnAmount, 1.0));
         clampOutput (f.output);
@@ -306,7 +323,7 @@ void MixSession::sanitise()
         uniqueId (c.id);
 
         if (c.name.isEmpty())
-            c.name = newMicName ((int) i + 1);
+            c.name = unusedName (channels, (int) i + 1, newMicName);
 
         if ((int) c.pluginGroups.size() > maxPluginGroups)
             c.pluginGroups.resize ((size_t) maxPluginGroups);
@@ -345,7 +362,7 @@ void MixSession::sanitise()
         auto& a = auxes[i];
         uniqueId (a.id);   // shared namespace with mic and FX ids
         if (a.name.isEmpty())
-            a.name = trf ("억스 {0}", (int) i + 1);
+            a.name = unusedName (auxes, (int) i + 1, auxName);
         a.pan = juce::jlimit (-1.0, 1.0, finiteOr (a.pan, 0.0));
         a.output.directFirst = juce::jlimit (0, maxDeviceChannels - (a.mono ? 1 : 2), a.output.directFirst);
     }

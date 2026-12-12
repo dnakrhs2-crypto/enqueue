@@ -84,6 +84,7 @@ public:
     void removePluginGroup (const juce::Uuid& channelId, int group);   // an OFF group's members come back on
     void setPluginGroupMember (const juce::Uuid& channelId, int group, const juce::Uuid& slotId, bool member);   // joining an OFF group switches the plugin off at once, leaving it switches it on
     void setPluginGroupOff (const juce::Uuid& channelId, int group, bool off);
+    int liveMemberCount (const juce::Uuid& channelId, const MixPluginGroup& group) const;
     int addMasterPluginGroup() { return addPluginGroup (juce::Uuid::null()); }
     void removeMasterPluginGroup (int group) { removePluginGroup (juce::Uuid::null(), group); }
     void setMasterPluginGroupMember (int group, const juce::Uuid& slotId, bool member) { setPluginGroupMember (juce::Uuid::null(), group, slotId, member); }
@@ -136,14 +137,12 @@ public:
 
     std::function<void()> onStructureChanged;
     std::function<void()> onValueChanged;
-    /** Runtime bypass repair only: refresh the open chain without announcing a document edit. */
+    /** Runtime bypass repair only: refresh the chain views without announcing a document edit. */
     std::function<void (PluginChain&)> onChainRuntimeChanged;
 
 private:
     juce::Result save (const juce::File& file, const MixSession* captureForSave);
     bool bypassSlot (const juce::Uuid& channelId, const juce::Uuid& slotId, bool bypass);   // true when the live slot's bypass changed
-    /** Another OFF group of this owner (not 'exceptGroup') holds the slot: switching one group on must not run it. */
-    static bool heldOffElsewhere (const std::vector<MixPluginGroup>& groups, const juce::Uuid& slotId, int exceptGroup);
     std::vector<MixPluginGroup>* pluginGroupsFor (const juce::Uuid& channelId);
     PluginChain* groupChain (const juce::Uuid& channelId) const;
     bool liveChainHas (const juce::Uuid& channelId, const juce::Uuid& slotId) const;

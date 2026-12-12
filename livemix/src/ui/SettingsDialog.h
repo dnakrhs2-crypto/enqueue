@@ -31,7 +31,8 @@ namespace SettingsDialog
                std::function<void()> onHotkeysChanged, std::function<void (bool capturing)> onHotkeyCapture,
                std::function<ControlServer::Status()> controlStatus, std::function<void (bool)> controlEnabled,
                AcceptedFormatsQuery acceptedFormats = {}, std::function<void()> onOpenFailed = {}, TrackList tracks = {},
-               std::function<void()> onRestart = {}, std::function<void()> onMonitorButtonChanged = {});
+               std::function<void()> onRestart = {}, std::function<void()> onMonitorButtonChanged = {},
+               std::function<void()> onTrayChanged = {});
     void closeIfOpen();
     /** The session's mics / FX changed (added, removed, renamed, another session): an open settings window redraws
         its ON/OFF hotkey rows. */

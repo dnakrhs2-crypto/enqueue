@@ -416,7 +416,7 @@ public:
         scanCoordinator = isolatedScanner.get();
         host.getKnownPlugins().setCustomScanner (std::move (isolatedScanner));
 
-        // JUCE drives progress/cancellation; plugin code runs on the worker's message thread.
+        // Plugin code runs on the worker's message thread.
         scanner = std::make_unique<PluginScanListComponent> (host.getFormatManager(), host.getKnownPlugins(),
                                                             crashMarker, *scanCoordinator, tr ("LiveMix 플러그인 스캔"));
         addChildComponent (*scanner);
@@ -709,7 +709,7 @@ private:
 
     void changeListenerCallback (juce::ChangeBroadcaster*) override { refreshPlugins(); }
 
-    /** Runs while JUCE's scanner is up: when it is gone (done or cancelled), the status line says what is known now. */
+    /** A cancelled scan has no completion count, even if the catalogue already contains effects. */
     void timerCallback() override
     {
         if (scanner->isScanning())
@@ -718,9 +718,9 @@ private:
         stopTimer();
         refreshPlugins();
         const auto skipped = scanCoordinator->getSkippedMessage();
-        setStatus (skipped.isNotEmpty() ? skipped
-                                       : trf ("스캔 끝: 플러그인 {0}개 (스캔 창에서 고른 폴더 기준)", juce::String (allTypes.size())),
-                   skipped.isNotEmpty());
+        const auto count = scanner->getEffectCount();
+        setStatus (skipped.isNotEmpty() ? skipped : count
+            ? trf ("스캔 끝: 플러그인 {0}개 (스캔 창에서 고른 폴더 기준)", juce::String (*count)) : juce::String(), skipped.isNotEmpty());
         statusLabel.setTooltip (skipped);
         runtimeHint.showResults (scanCoordinator->getRuntimeResults());
     }
@@ -869,7 +869,7 @@ private:
         if (row < 0 || row >= types.size())
             return;
 
-        host.getKnownPlugins().removeType (types[row]);   // the list announces the change: the table refreshes
+        PluginScanCoordinator::removeType (host.getKnownPlugins(), types[row]);
         setStatus (trf ("목록에서 뺐습니다 (다시 스캔하면 돌아옵니다): {0}", types[row].name), false);
     }
 

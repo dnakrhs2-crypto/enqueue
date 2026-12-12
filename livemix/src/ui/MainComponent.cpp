@@ -142,7 +142,6 @@ MainComponent::MainComponent (MixDocument& doc, LiveMixSettings& s, ObsPluginAct
     statusRight.setFont (bodyFont (12.5f));
     statusRight.setColour (juce::Label::textColourId, Palette::dimText);
     statusRight.setJustificationType (juce::Justification::centredRight);
-    statusRight.setText (tr ("최소화하면 트레이에서 계속 동작합니다"), juce::dontSendNotification);
     addAndMakeVisible (statusRight);
 
     noticeText.setMultiLine (true, true);
@@ -167,6 +166,14 @@ MainComponent::MainComponent (MixDocument& doc, LiveMixSettings& s, ObsPluginAct
     windows.setRememberWindowPositions (true);
     document.onChainRuntimeChanged = [this] (PluginChain& chain)
     {
+        if (&chain == &engine.getMasterChain())
+            masterCard.refresh();
+        else
+            for (auto& card : cards)
+                if (engine.getChannelChain (card->getChannelId()) == &chain)
+                    card->refresh();
+        if (pluginGroupsWindow != nullptr)
+            pluginGroupsWindow->refresh();
         if (chainDrawer.getChain() == &chain)
             chainDrawer.refresh();
     };
@@ -489,7 +496,10 @@ void MainComponent::rebuildCards()
         else if (chain != chainDrawer.getChain())
             chainDrawer.setChain (chain, titleForChainOwner());   // the same owner, a rebuilt chain (a file was opened)
         else
+        {
+            chainDrawer.setOwnerTitle (titleForChainOwner());
             chainDrawer.refresh();
+        }
     }
 
     layoutCards();
@@ -519,7 +529,10 @@ void MainComponent::refreshValues()
     topBar.setFxCount ((int) document.getSession().fx.size());
 
     if (drawer == Drawer::chain)
+    {
+        chainDrawer.setOwnerTitle (titleForChainOwner());
         chainDrawer.refresh();
+    }
 
     layoutCards();
 }
@@ -607,7 +620,9 @@ void MainComponent::resized()
     noticeClose.setVisible (noticeVisible);
     auto status = area.removeFromBottom (30);
     const bool narrowStatus = getWidth() < 700;   // portrait: a short tray hint, the rest of the line for the status
-    statusRight.setText (narrowStatus ? tr ("최소화·X → 트레이") : tr ("최소화하면 트레이에서 계속 동작합니다"), juce::dontSendNotification);
+    const bool showTray = settings.getMinimiseToTray() && (! narrowStatus || (! settings.getCloseAsk() && settings.getCloseToTray()));
+    statusRight.setText (showTray ? (narrowStatus ? tr ("최소화·X → 트레이") : tr ("최소화하면 트레이에서 계속 동작합니다"))
+                                  : juce::String(), juce::dontSendNotification);
     auto statusR = status.reduced (16, 0);
     statusR.removeFromRight (18);   // room for the grip
     statusRight.setBounds (statusR.removeFromRight (narrowStatus ? 124 : statusR.getWidth() / 2));
@@ -1053,12 +1068,7 @@ void MainComponent::timerCallback()
         card->pushMeter (engine.readAuxMeter (card->getAuxId()), card->getBounds().intersects (inView));
 
     for (const auto& f : document.getSession().fx)
-    {
-        const auto m = engine.readFxMeter (f.id);
-
-        if (drawer == Drawer::fx)
-            fxDrawer.pushMeter (f.id, m);
-    }
+        fxDrawer.pushMeter (f.id, engine.readFxMeter (f.id));
 
     masterCard.pushMeter (engine.readMasterMeter());
 
@@ -2158,11 +2168,11 @@ ControlDispatcher::PluginGroupWindowsResponse MainComponent::controlPluginGroupW
         hasGroup = true;
         if (auto* chain = engine.getChannelChain (channel.id))
         {
-            const auto& members = channel.pluginGroups[group].slots;
+            const auto& members = channel.pluginGroups[group];
             for (int i = 0; i < chain->getNumSlots(); ++i)
             {
                 const auto& slot = chain->getSlot (i);
-                if (slot.plugin != nullptr && std::find (members.begin(), members.end(), slot.state.slotId) != members.end())
+                if (slot.plugin != nullptr && members.contains (slot.state.slotId))
                     targets.push_back ({ slot.plugin.get(), channel.name + " - " + slot.plugin->getName() });
             }
         }
@@ -2219,11 +2229,11 @@ void MainComponent::togglePluginGroupWindows (int group)
         hasGroup = true;
         if (auto* chain = engine.getChannelChain (channel.id))
         {
-            const auto& members = channel.pluginGroups[(size_t) group].slots;
+            const auto& members = channel.pluginGroups[(size_t) group];
             for (int i = 0; i < chain->getNumSlots(); ++i)
             {
                 const auto& slot = chain->getSlot (i);
-                if (slot.plugin != nullptr && std::find (members.begin(), members.end(), slot.state.slotId) != members.end())
+                if (slot.plugin != nullptr && members.contains (slot.state.slotId))
                     targets.push_back ({ slot.plugin.get(), channel.name + " - " + slot.plugin->getName() });
             }
         }
@@ -2398,7 +2408,8 @@ void MainComponent::showSettingsDialog()
                               if (! shown && wasOff)
                                   safe->showStatus (tr ("모니터링 켜짐"));
                               safe->resized();
-                          });
+                          },
+                          [safe] { if (safe != nullptr) safe->resized(); });
 }
 
 } // namespace gocue::livemix

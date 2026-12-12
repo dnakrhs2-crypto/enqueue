@@ -128,7 +128,7 @@ public:
         scanCoordinator = isolatedScanner.get();
         host.getKnownPlugins().setCustomScanner (std::move (isolatedScanner));
 
-        // JUCE drives progress/cancellation; plugin code runs on the worker's message thread.
+        // Plugin code runs on the worker's message thread.
         scanner = std::make_unique<PluginScanListComponent> (host.getFormatManager(), host.getKnownPlugins(),
                                                             settings.getDeadMansPedalFile(), *scanCoordinator,
                                                             ko ("Enqueue 플러그인 스캔"), settings.getPropertiesFile());
@@ -295,7 +295,8 @@ private:
         stopTimer();
         refreshPlugins();
         const auto skipped = scanCoordinator->getSkippedMessage();
-        setStatus (skipped.isNotEmpty() ? skipped : ko ("스캔 끝: 플러그인 ") + juce::String (all.size()) + ko ("개"),
+        setStatus (skipped.isNotEmpty() ? skipped : scanner->getEffectCount()
+                   ? ko ("스캔 끝: 플러그인 ") + juce::String (all.size()) + ko ("개") : juce::String(),
                    skipped.isNotEmpty());
         status.setTooltip (skipped);
         runtimeHint.showResults (scanCoordinator->getRuntimeResults());
@@ -437,7 +438,7 @@ private:
             return;
 
         const auto name = shown.getReference (row).name;
-        host.getKnownPlugins().removeType (shown.getReference (row));   // the list announces the change: the table refreshes
+        PluginScanCoordinator::removeType (host.getKnownPlugins(), shown.getReference (row));
         setStatus (ko ("목록에서 뺐습니다 (다시 스캔하면 돌아옵니다): ") + name, false);
     }
 

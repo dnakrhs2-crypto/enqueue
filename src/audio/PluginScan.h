@@ -40,6 +40,11 @@ public:
     void cancel() noexcept { cancelRequested = true; }
     /** Before constructing the directory scanner: a stale crash marker can re-blacklist files. */
     void prepareForScan (juce::KnownPluginList&, const juce::File& crashMarker = {});
+    /** Re-check a shared file even if removing a class left just one registered effect. */
+    static void removeType (juce::KnownPluginList&, const juce::PluginDescription&);
+    /** Returns the non-instrument count for the selected files, including unchanged ones. */
+    int scanFiles (juce::KnownPluginList&, juce::AudioPluginFormat&, const juce::StringArray& files,
+                   const juce::File& crashMarker, std::function<void (double, const juce::String&)> progress);
     std::vector<Result> getResults() const;
     std::vector<PluginRuntimeResult> getRuntimeResults() const;
     /** Paths are kept separately from the blacklist, including completed scans with zero types. */

@@ -53,7 +53,7 @@ namespace
                          std::function<void (bool)> hotkeyCapture, std::function<ControlServer::Status()> controlStatus,
                          std::function<void (bool)> controlEnabled, SettingsDialog::AcceptedFormatsQuery acceptedFormats,
                          std::function<void()> openFailed, SettingsDialog::TrackList tracks, std::function<void()> restart,
-                         std::function<void()> monitorButtonChanged)
+                         std::function<void()> monitorButtonChanged, std::function<void()> trayChanged)
             : engine (e), settings (s), onDeviceChanged (std::move (deviceChanged)), onOpenFailed (std::move (openFailed)),
               onHotkeysChanged (std::move (hotkeysChanged)), onHotkeyCapture (std::move (hotkeyCapture)),
               getControlStatus (std::move (controlStatus)), onControlEnabled (std::move (controlEnabled)),
@@ -180,9 +180,17 @@ namespace
                 addAndMakeVisible (t);
             };
 
-            toggle (minimiseToTray, tr ("최소화하면 트레이로 (창은 사라지고 소리는 계속)"), settings.getMinimiseToTray(), [this] (bool on) { settings.setMinimiseToTray (on); });
-            toggle (closeAsk, tr ("닫을 때 물어보기 (종료할지 트레이로 갈지)"), settings.getCloseAsk(), [this] (bool on) { settings.setCloseAsk (on); });
-            toggle (closeToTray, tr ("물어보지 않을 때: 트레이로 (끄면 종료)"), settings.getCloseToTray(), [this] (bool on) { settings.setCloseToTray (on); });
+            const auto traySetting = [this, trayChanged] (auto setter)
+            {
+                return [this, trayChanged, setter] (bool on)
+                {
+                    (settings.*setter) (on);
+                    if (trayChanged) trayChanged();
+                };
+            };
+            toggle (minimiseToTray, tr ("최소화하면 트레이로 (창은 사라지고 소리는 계속)"), settings.getMinimiseToTray(), traySetting (&LiveMixSettings::setMinimiseToTray));
+            toggle (closeAsk, tr ("닫을 때 물어보기 (종료할지 트레이로 갈지)"), settings.getCloseAsk(), traySetting (&LiveMixSettings::setCloseAsk));
+            toggle (closeToTray, tr ("물어보지 않을 때: 트레이로 (끄면 종료)"), settings.getCloseToTray(), traySetting (&LiveMixSettings::setCloseToTray));
             toggle (startWithWindows, tr ("Windows 시작할 때 LiveMix 실행"), settings.getStartWithWindows(), [this] (bool on)
             {
                 settings.setStartWithWindows (on);
@@ -1128,7 +1136,7 @@ void SettingsDialog::show (MixEngine& engine, LiveMixSettings& settings, juce::C
                            std::function<void()> onHotkeysChanged, std::function<void (bool capturing)> onHotkeyCapture,
                            std::function<ControlServer::Status()> controlStatus, std::function<void (bool)> controlEnabled,
                            AcceptedFormatsQuery acceptedFormats, std::function<void()> onOpenFailed, TrackList tracks,
-                           std::function<void()> onRestart, std::function<void()> onMonitorButtonChanged)
+                           std::function<void()> onRestart, std::function<void()> onMonitorButtonChanged, std::function<void()> onTrayChanged)
 {
     if (openDialog != nullptr)
     {
@@ -1139,7 +1147,7 @@ void SettingsDialog::show (MixEngine& engine, LiveMixSettings& settings, juce::C
     auto* content = new SettingsContent (engine, settings, std::move (onDeviceChanged), std::move (onHotkeysChanged), std::move (onHotkeyCapture),
                                          std::move (controlStatus), std::move (controlEnabled), std::move (acceptedFormats),
                                          std::move (onOpenFailed), std::move (tracks), std::move (onRestart),
-                                         std::move (onMonitorButtonChanged));
+                                         std::move (onMonitorButtonChanged), std::move (onTrayChanged));
     auto* scroller = new juce::Viewport();
     scroller->setViewedComponent (content, true);
     scroller->setScrollBarsShown (true, true);   // sideways only when a narrow display squeezed the window under the content's width

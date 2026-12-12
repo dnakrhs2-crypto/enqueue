@@ -289,7 +289,7 @@ void ChannelCard::refresh()
         const bool off = exists && c->pluginGroups[(size_t) i].off;
         b.setEnabled (exists);
         b.setToggleState (off, juce::dontSendNotification);
-        b.setTooltip (exists ? trf ("플러그인 그룹 {0} ({1}개){2}", juce::String (i + 1), juce::String ((int) c->pluginGroups[(size_t) i].slots.size()), (off ? tr (": 꺼져 있음 - 누르면 켭니다") : tr (": 누르면 이 그룹의 플러그인을 끕니다")))
+        b.setTooltip (exists ? trf ("플러그인 그룹 {0} ({1}개){2}", juce::String (i + 1), juce::String (document.liveMemberCount (c->id, c->pluginGroups[(size_t) i])), (off ? tr (": 꺼져 있음 - 누르면 켭니다") : tr (": 누르면 이 그룹의 플러그인을 끕니다")))
                              : trf ("플러그인 그룹 {0}은 아직 없습니다 ('플러그인 그룹'에서 만듭니다)", juce::String (i + 1)));
     }
 

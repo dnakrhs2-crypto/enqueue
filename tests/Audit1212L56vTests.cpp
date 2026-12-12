@@ -313,11 +313,14 @@ struct GroupLists
         if (left->getX() > right->getX()) std::swap (left, right);
     }
 
-    juce::MemoryBlock row() const
+    juce::MemoryBlock row() const { return paintedRow (*left); }
+    juce::MemoryBlock memberRow() const { return paintedRow (*right); }
+
+    static juce::MemoryBlock paintedRow (juce::ListBox& list)
     {
-        auto* model = left->getListBoxModel();
-        if (model->getNumRows() != 1) throw std::runtime_error ("Expected group 1");
-        juce::Image image (juce::Image::ARGB, left->getWidth(), left->getRowHeight(), true);
+        auto* model = list.getListBoxModel();
+        if (model->getNumRows() != 1) throw std::runtime_error ("Expected one row");
+        juce::Image image (juce::Image::ARGB, list.getWidth(), list.getRowHeight(), true);
         {
             juce::Graphics g (image);
             model->paintListBoxItem (0, g, image.getWidth(), image.getHeight(), true);
@@ -326,6 +329,84 @@ struct GroupLists
         return { pixels.data, (size_t) (pixels.height * pixels.lineStride) };
     }
 };
+
+void repeatedGroupOff (rc::Result& r)
+{
+    Mixer m (r);
+    auto& host = m.engine.getPluginHost();
+    juce::OwnedArray<juce::PluginDescription> types;
+    const auto plugin = juce::File (LM_VST3_SHELL).getSiblingFile ("LiveMix Test Params.vst3");
+    host.getVST3Format()->findAllTypesForFile (types, plugin.getFullPathName());
+    r.require (types.size() == 1, "Load the half-gain fixture for a real session round trip");
+    juce::String error;
+    auto instance = host.createInstance (*types[0], m.engine.getSampleRate(), m.engine.getBlockSize(), error);
+    r.require (instance != nullptr, error.toStdString());
+    m.chain().addPlugin (std::move (instance));
+    const auto id = m.mic().id;
+    m.doc.addPluginGroup (id);
+    m.doc.setPluginGroupMember (id, 0, m.chain().getSlot (0).state.slotId, true);
+    auto& drawer = m.openChain();
+    click (control<juce::Button> (m.card(), tr ("플러그인 그룹")));
+    const GroupLists lists (visibleWindow<PluginGroupsWindow>());
+    const auto on = lists.memberRow();
+    const auto chipOff = [&] { return control<ChainChip> (m.card()).off; };
+    const auto powerOn = [&] { return control<juce::ToggleButton> (drawer).getToggleState(); };
+    r.require (! chipOff() && powerOn() && std::abs (m.render() - 0.25f) < 1e-6f, "Effect on in both views and audio");
+    click (control<juce::TextButton> (m.card(), "1"));
+    const auto off = lists.memberRow();
+    auto& power = control<juce::ToggleButton> (drawer);
+    if (power.isEnabled()) click (power);
+    r.require (on != off && lists.memberRow() == off && chipOff() && ! powerOn()
+               && std::abs (m.render() - 0.5f) < 1e-6f, "Group OFF holds the individual switch and shows the bypassed member");
+    const auto file = m.temp.path.getChildFile ("off.livemix");
+    r.require (m.doc.save (file).wasOk(), "Save group OFF");
+
+    using P = ControlProtocol;
+    const juce::Uuid instanceId;
+    auto& groups = m.main().getMuteGroups();
+    ControlState state { ControlState::capture (m.doc, groups, true) };
+    ControlDispatcher dispatcher (m.doc, groups, state, instanceId, [] { return true; });
+    const auto repeat = [&] (const P::CommandArgs& args, bool changesSavedBypass)
+    {
+        const auto revision = state.getCurrent().revision;
+        const auto reply = dispatcher.dispatch ({ "1", instanceId, m.doc.getSessionGeneration(), {}, args });
+        const auto& ack = std::get<P::Ack> (reply);
+        i18nshots::dispatch();
+        r.require (! ack.changed && ack.context.revision == revision + (changesSavedBypass ? 1 : 0),
+                   "Group unchanged, only a new dirty flag advances the revision");
+        r.require (chipOff() && ! powerOn() && lists.memberRow() == off && std::abs (m.render() - 0.5f) < 1e-6f,
+                   "Card, drawer, open member list and dry output agree after OFF");
+    };
+    repeat (P::SetPluginGroupOff { id, 1, true }, false);
+    r.require (! m.doc.isDirty(), "Already correct OFF stays clean");
+
+    // Reproduce the old drawer's direct switch write, both without and with a subsequent save.
+    m.chain().setBypassed (0, false);
+    i18nshots::dispatch();
+    r.require (! chipOff() && powerOn() && lists.memberRow() == on && std::abs (m.render() - 0.25f) < 1e-6f,
+               "Old individual ON left all three views active");
+    m.doc.discardUnsavedChanges();
+    repeat (P::SetPluginGroupOffEverywhere { 1, true }, false);
+    r.require (! m.doc.isDirty(), "Returning to the stored bypass is a runtime-only repair");
+    m.chain().setBypassed (0, false);
+    r.require (m.main().saveSession() && ! m.doc.isDirty(), "Old session saved with an active member");
+    const auto old = file.getSiblingFile ("legacy.livemix");
+    r.require (file.copyFileTo (old), "Keep a copy for testing old sessions");
+    repeat (P::SetPluginGroupOff { id, 1, true }, true);
+    r.require (m.doc.isDirty() && m.doc.checkPluginStates(), "Bypass differs from the stored state even when parameters match");
+    m.main().newSession();
+    i18nshots::dispatch();
+    MixSession saved;
+    r.require (MixSession::load (file, saved).wasOk() && saved.channels.at (0).chain.at (0).bypassed,
+               "Leaving the session saved the repaired switch");
+    for (const auto& session : { file, old })
+    {
+        m.main().openSession (session);
+        i18nshots::dispatch();
+        r.require (m.doc.getFile() == session && m.chain().getSlot (0).plugin && m.chain().getSlot (0).bypassed.load()
+                   && chipOff() && std::abs (m.render() - 0.5f) < 1e-6f, "Both current and legacy files reopen bypassed");
+    }
+}
 
 void deletedMember (rc::Result& r)
 {
@@ -412,6 +493,18 @@ void renamedOwner (rc::Result& r)
              << "', editor '" << editorTitle << "', preset '" << preset << "'";
     r.require (title.getText() == trf ("{0} · VST3 체인", newName)
                && editorTitle == newName + " - " + effect && preset == newName, observed.toStdString());
+
+    m.engine.getPluginHost().getKnownPlugins().addType (m.chain().getSlot (0).plugin->getPluginDescription());
+    drawer.showPluginSearch();
+    auto* picker = i18nshots::dialogNamed (tr ("플러그인 검색"));
+    r.require (picker != nullptr, "Open plugin search");
+    click (control<juce::Button> (drawer, tr ("열기")));
+    m.doc.renameChannel (m.mic().id, oldName);
+    i18nshots::dispatch();
+    r.require (i18nshots::dialogNamed (tr ("플러그인 검색")) == picker
+               && control<juce::Label> (*picker->getContentComponent()).getText() == trf ("{0} · VST3 체인", oldName)
+               && visibleWindow<PluginEditorWindow>().getName() == oldName + " - " + effect,
+               "Renaming keeps the open search and editor on the same chain and updates both titles");
 }
 
 juce::String micHotkeyLabel (juce::DialogWindow& settings, int number)
@@ -450,6 +543,16 @@ void newMicNames (rc::Result& r)
     observed << "Inputs " << m.mic().inputFirst + 1 << "/" << m.mic (1).inputFirst + 1
              << ", cards '" << firstName << "' / '" << nextName << "', keys '" << firstKey << "' / '" << nextKey << "'";
     r.require (firstName == second.name && firstName != nextName && firstKey != nextKey, observed.toStdString());
+    m.doc.renameChannel (m.mic (1).id, firstName);
+    i18nshots::dispatch();
+    r.require (m.mic (1).name == firstName && micHotkeyLabel (settings, 1) != micHotkeyLabel (settings, 2),
+               "Duplicate user names stay intact and the hotkey rows identify their different targets");
+    const auto reverb = m.doc.getSession().fx.at (0).id;
+    m.doc.addFx();
+    m.doc.removeFx (reverb);
+    m.doc.addFx();
+    const auto& fx = m.doc.getSession().fx;
+    r.require (fx.at (0).name == "FX 2" && fx.at (1).name != fx.at (0).name, "Replacing reverb keeps the existing FX 2 unique");
 }
 
 // Sample the painted bar above the dB scale. Compare with the same silent
@@ -529,6 +632,13 @@ void minimiseHint (rc::Result& r)
     r.require (m.main().getWidth() >= 700 && hint.isShowing() && m.settings.getMinimiseToTray(),
                "Wide main window, minimise to tray enabled");
     auto& settings = m.openSettings();
+    m.main().setSize (680, 860);
+    r.require (m.settings.getCloseAsk() && hint.getText().isEmpty(), "Narrow hint is hidden while closing asks first");
+    auto& ask = control<juce::ToggleButton> (settings, tr ("닫을 때 물어보기 (종료할지 트레이로 갈지)"));
+    click (ask);
+    r.require (hint.getText() == tr ("최소화·X → 트레이"), "Narrow hint when both actions go to tray");
+    click (ask);
+    m.main().setSize (1400, 860);
     click (control<juce::ToggleButton> (settings, tr ("최소화하면 트레이로 (창은 사라지고 소리는 계속)")));
     settings.closeButtonPressed();
     i18nshots::dispatch();
@@ -564,6 +674,7 @@ public:
         rc::run (report, "audit1212 L56v-4: L6-5 마이크를 삭제하고 추가해도 핫키 이름이 구별된다", newMicNames);
         rc::run (report, "audit1212 L56v-5: L6-7 무음 FX 탭에는 이전 탭의 레벨과 피크가 없다", fxTabMeter);
         rc::run (report, "audit1212 L56v-6: L6-9 트레이를 끄면 하단 안내와 최소화 동작이 일치한다", minimiseHint);
+        rc::run (report, "audit1212 L56v-7: L5-3 L6-2 같은 OFF를 다시 보내도 카드·그룹 창·저장·소리가 일치한다", repeatedGroupOff);
     }
 };
 

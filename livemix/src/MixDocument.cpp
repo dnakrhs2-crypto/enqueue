@@ -29,7 +29,7 @@ namespace
     {
         const auto found = std::find_if (saved.begin(), saved.end(), [&] (const PluginSlotState& s) { return s.slotId == live.slotId; });
         return found != saved.end() && found->format == live.format && found->fileOrIdentifier == live.fileOrIdentifier
-            && found->uniqueId == live.uniqueId && found->stateBase64 == live.stateBase64;
+            && found->uniqueId == live.uniqueId && found->bypassed == live.bypassed && found->stateBase64 == live.stateBase64;
     }
 
     MixSession defaultSession (const MixEngine& engine)
@@ -125,7 +125,21 @@ juce::Result MixDocument::load (const juce::File& newFile, juce::StringArray* wa
     file = newFile;
     if (! session.nameChosen)
         settleNameOfAnOlderFile (session, file);   // a file from before 0.8.0 (or one with no name of its own)
-    dirty = false;
+    // Older files can have an active member in an OFF group. Keep the file snapshot above
+    // for comparisons, but give the new graph the effective bypass from its very first block.
+    bool corrected = false;
+    const auto applyGroups = [&] (auto& owner)
+    {
+        for (auto& slot : owner.chain)
+            if (! slot.bypassed && heldOffByGroup (owner.pluginGroups, slot.slotId))
+            {
+                slot.bypassed = true;
+                corrected = true;
+            }
+    };
+    for (auto& channel : session.channels) applyGroups (channel);
+    applyGroups (session.master);
+    dirty = corrected;
     juce::StringArray restoreErrors;
     engine.applySession (session, &restoreErrors, true);
     engine.setObsEnabled (session.master.sendToObs);
@@ -542,12 +556,11 @@ void MixDocument::removePluginGroup (const juce::Uuid& channelId, int group)
         return;
 
     const ValueBatch batch (*this);
-    if ((*groups)[(size_t) group].off)
-        for (const auto& slotId : (*groups)[(size_t) group].slots)
-            if (! heldOffElsewhere (*groups, slotId, group))
-                bypassSlot (channelId, slotId, false);   // a group that was off does not leave its plugins off behind it (unless another OFF group holds them)
-
+    const auto removed = std::move ((*groups)[(size_t) group]);
     groups->erase (groups->begin() + group);
+    if (removed.off)
+        for (const auto& slotId : removed.slots)
+            bypassSlot (channelId, slotId, heldOffByGroup (*groups, slotId));
     valueChanged();
 }
 
@@ -576,8 +589,8 @@ void MixDocument::setPluginGroupMember (const juce::Uuid& channelId, int group, 
     {
         g.slots.erase (it);
 
-        if (g.off && ! heldOffElsewhere (*groups, slotId, group))
-            bypassSlot (channelId, slotId, false);
+        if (g.off)
+            bypassSlot (channelId, slotId, heldOffByGroup (*groups, slotId));
     }
     else
     {
@@ -596,6 +609,9 @@ void MixDocument::setPluginGroupOff (const juce::Uuid& channelId, int group, boo
 
     auto& g = (*groups)[(size_t) group];
     const bool changed = g.off != off;
+    if (! changed && ! off)
+        return;   // a repeated ON leaves manual bypass alone, including in an all-mics command
+
     const ValueBatch batch (*this);
     g.off = off;
 
@@ -605,28 +621,34 @@ void MixDocument::setPluginGroupOff (const juce::Uuid& channelId, int group, boo
         // group's existing intent, so those notifications must not turn a protocol no-op into an edit.
         const juce::ScopedValueSetter<bool> repairScope (repairingGroupBypass, ! changed);
         for (const auto& slotId : g.slots)
-            if (off || ! heldOffElsewhere (*groups, slotId, group))
-                runtimeChanged = bypassSlot (channelId, slotId, off) || runtimeChanged;
+            if (bypassSlot (channelId, slotId, heldOffByGroup (*groups, slotId)))
+                runtimeChanged = true;
     }
 
     if (changed)
         valueChanged();
-    else if (runtimeChanged && onChainRuntimeChanged)
-        if (auto* chain = groupChain (channelId))
-            onChainRuntimeChanged (*chain);
+    else if (runtimeChanged)
+    {
+        // Compare just this group's bypass flags. Reading plugin state here can itself change it.
+        const auto saved = savedPluginStates.find (channelId);
+        if (! pluginEditsDiscarded && saved != savedPluginStates.end()
+            && std::any_of (saved->second.begin(), saved->second.end(), [&] (const auto& slot)
+                { return ! slot.bypassed && g.contains (slot.slotId) && liveChainHas (channelId, slot.slotId); }))
+            valueChanged();
+        else if (onChainRuntimeChanged)
+            if (auto* chain = groupChain (channelId))
+                onChainRuntimeChanged (*chain);
+    }
 }
 
-bool MixDocument::heldOffElsewhere (const std::vector<MixPluginGroup>& groups, const juce::Uuid& slotId, int exceptGroup)
+int MixDocument::liveMemberCount (const juce::Uuid& channelId, const MixPluginGroup& group) const
 {
-    for (size_t i = 0; i < groups.size(); ++i)
-    {
-        const auto& other = groups[i];
-
-        if ((int) i != exceptGroup && other.off && std::find (other.slots.begin(), other.slots.end(), slotId) != other.slots.end())
-            return true;
-    }
-
-    return false;
+    int count = 0;
+    if (const auto* chain = groupChain (channelId))
+        for (int i = 0; i < chain->getNumSlots(); ++i)
+            if (group.contains (chain->getSlot (i).state.slotId))
+                ++count;
+    return count;
 }
 
 bool MixDocument::liveChainHas (const juce::Uuid& channelId, const juce::Uuid& slotId) const

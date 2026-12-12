@@ -43,6 +43,7 @@ public:
     ~PluginWindowManager() override;
 
     void open (juce::AudioPluginInstance& plugin, const juce::String& title);
+    void setTitleIfOpen (const juce::AudioPluginInstance& plugin, const juce::String& title);
     /** Called synchronously from a global hotkey: claim the foreground before creating a slow editor. */
     void openInForeground (juce::AudioPluginInstance& plugin, const juce::String& title);
     bool isOpen (const juce::AudioPluginInstance& plugin) const;

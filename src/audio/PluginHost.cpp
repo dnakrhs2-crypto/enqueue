@@ -200,10 +200,15 @@ std::unique_ptr<juce::AudioPluginInstance> PluginHost::createInstance (const Plu
         description.uniqueId = state.uniqueId;
     }
 
+    const auto available = [] (const juce::String& file)
+    {
+        return file.isNotEmpty() && (! juce::File::isAbsolutePath (file) || juce::File (file).exists());
+    };
     bool choseBundled = false;
     if (bundledPluginsDirectory != juce::File())
         for (const auto& type : knownPlugins.getTypes())
-            if (keyFor (type) == keyFor (description) && isBundledPluginFile (type.fileOrIdentifier))
+            if (keyFor (type) == keyFor (description) && isBundledPluginFile (type.fileOrIdentifier)
+                && available (type.fileOrIdentifier))
             {
                 description = type;
                 choseBundled = true;
@@ -212,13 +217,13 @@ std::unique_ptr<juce::AudioPluginInstance> PluginHost::createInstance (const Plu
 
     if (description.uniqueId != 0 && ! choseBundled)
     {
-        // the known list wins (a plugin may have moved) - but by the saved file, or the saved name, before a bare id:
-        // two plugins of one format may share an id (the list allows it when their files differ), and the first one
-        // scanned must not quietly take a state saved for the other
+        // A scan of a new folder leaves the old registration in place. Prefer the original
+        // file while it exists, then a usable copy with the same format, id and name.
+        // Count even stale ids so a missing file cannot make an unrelated id look unique.
         const auto known = knownPlugins.getTypes();
-        const juce::PluginDescription* byFile = nullptr;
-        const juce::PluginDescription* byName = nullptr;
+        const juce::PluginDescription* match = nullptr;
         const juce::PluginDescription* byId = nullptr;
+        const bool originalAvailable = available (description.fileOrIdentifier);
         int idMatches = 0;
 
         for (const auto& k : known)
@@ -226,19 +231,28 @@ std::unique_ptr<juce::AudioPluginInstance> PluginHost::createInstance (const Plu
             if (k.uniqueId != description.uniqueId || k.pluginFormatName != description.pluginFormatName)
                 continue;
 
+            const bool sameFile = k.fileOrIdentifier.isNotEmpty() && k.fileOrIdentifier.equalsIgnoreCase (description.fileOrIdentifier);
+            if (originalAvailable)
+            {
+                if (! sameFile) continue;
+                match = &k;
+                break;
+            }
+
             ++idMatches;
             byId = &k;
-
-            if (byFile == nullptr && k.fileOrIdentifier.isNotEmpty() && k.fileOrIdentifier.equalsIgnoreCase (description.fileOrIdentifier))
-                byFile = &k;
-            else if (byName == nullptr && k.name.isNotEmpty() && k.name == description.name)
-                byName = &k;
+            const bool sameName = k.name.isNotEmpty() && k.name == description.name;
+            if (sameName && available (k.fileOrIdentifier))
+            {
+                match = &k;
+                break;
+            }
+            if (sameFile || (sameName && match == nullptr))
+                match = &k;   // retain the missing path for the diagnostic if no live copy exists
         }
 
-        if (byFile != nullptr)
-            description = *byFile;
-        else if (byName != nullptr)
-            description = *byName;
+        if (match != nullptr)
+            description = *match;
         else if (idMatches == 1)
             description = *byId;   // the one plugin with this id: it moved and was renamed
         else if (idMatches > 1)

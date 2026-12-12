@@ -28,11 +28,15 @@ struct LiveMixSettings : livemix::LiveMixSettings
 struct WebDavBackup : livemix::WebDavBackup
 {
     int logins = 0;
+    bool waitForReply = false;
+    std::function<void()> pending;
     juce::Result signIn (const Target& request, SignInDone reply)
     {
         const bool ok = request.accountId == "auditor" && request.accountPassword == "demo-only";
         if (ok) ++logins;
-        juce::MessageManager::callAsync ([reply, ok] { reply (ok, ok ? "OK" : "Denied", {}, false); });
+        const auto completeSignIn = [reply, ok] { reply (ok, ok ? "OK" : "Denied", {}, false); };
+        if (waitForReply) pending = completeSignIn;
+        else juce::MessageManager::callAsync (completeSignIn);
         return juce::Result::ok();
     }
 };
@@ -270,10 +274,21 @@ bool rescanShell (rc::Result& r, bool standalone, juce::String& observed)
     const auto sizeBefore = log.getSize();
     p.scan (shell);   // same directory and unmodified module
     const auto after = names();
+    const bool restored = after == original && table.getTableListBoxModel()->getNumRows() == 3;
     observed << (standalone ? " File" : " Bundle") << ": same path " << (int) samePath
              << ", rescanned by worker " << (int) (log.getSize() > sizeBefore) << ", " << after.joinIntoString (", ")
              << " (" << table.getTableListBoxModel()->getNumRows() << " rows).";
-    return after == original && table.getTableListBoxModel()->getNumRows() == 3;
+    if (standalone)
+    {
+        const auto replacement = singleEffect().getChildFile ("Contents/x86_64-win").getChildFile (singleEffect().getFileName());
+        r.require (replacement.copyFileTo (shell), "Update the installed effects at the same path");
+        p.scan (shell);
+        r.require (names().size() == 1 && names()[0] == "Alpha", "Drop retired shell classes on a successful scan");
+        const auto bytes = log.getSize();
+        p.scan (shell);
+        r.require (log.getSize() == bytes, "An unchanged single effect skips the worker");
+    }
+    return restored;
 }
 
 void removedEffect (rc::Result& r)
@@ -333,6 +348,33 @@ void rememberLogin (rc::Result& r)
     observed << "After unchecking: checked " << (int) checked << ", password retained " << (int) saved
              << ", successful sign-ins " << server.logins << " (expected 2)";
     r.require (! checked && ! saved && server.logins == 2, observed.toStdString());
+
+    auto& fourth = open();
+    auto* password = dynamic_cast<juce::TextEditor*> (i18nshots::findComponent (fourth, [] (juce::Component& c)
+    {
+        auto* editor = dynamic_cast<juce::TextEditor*> (&c);
+        return editor && editor->getPasswordCharacter() != 0;
+    }));
+    r.require (password != nullptr, "Find the password field again");
+    password->setText ("not-verified");
+    click (remember (fourth));
+    r.require (settings.saved.isEmpty(), "Checking the box alone cannot save an unverified password");
+    click (remember (fourth));
+    password->setText ("demo-only");
+    click (child<juce::Button> (fourth, tr ("로그인")));
+    click (remember (fourth));
+    dismiss (fourth);
+    r.require (settings.saved == "demo-only" && settings.getBackupRememberPassword(), "Enable remembering after sign-in");
+
+    server.waitForReply = true;
+    audit1212_backup::BackupDialog::show (document, settings, server, nullptr, {});
+    i18nshots::dispatch();
+    auto* last = i18nshots::dialogNamed (tr ("온라인 백업"));
+    r.require (last && server.pending && server.logins == 4, "Auto-login waiting for its response");
+    click (remember (*last));
+    dismiss (*last);
+    server.pending();
+    r.require (! settings.getBackupRememberPassword() && settings.saved.isEmpty(), "The late response cannot restore the password");
 }
 
 // Model slow storage without changing the worker or the plug-in. The scan
@@ -400,6 +442,10 @@ void cancelScan (rc::Result& r)
     juce::String observed;
     observed << "Scan log cancelled, blacklisted " << (int) blocked << ", retry 3 effects, alert: " << warning.replace ("\n", " ");
     r.require (! blocked && ! warning.contains (file.getFileName()), observed.toStdString());
+
+    const auto empty = p.install (juce::File (LM_VST3_EMPTY), "NoEffects");
+    p.start (empty.getParentDirectory());
+    r.require (p.finish().contains (empty.getFileName()), "A completed scan returning zero types still warns");
 }
 
 void folderCount (rc::Result& r)
@@ -443,6 +489,17 @@ void folderCount (rc::Result& r)
     const auto expected = trf ("스캔 끝: 플러그인 {0}개 (스캔 창에서 고른 폴더 기준)", juce::String ((int) inFolder));
     const bool labelledTotal = status.contains (tr ("전체")) && status.contains (juce::String (effects.size()));
     r.require (status == expected || labelledTotal, "Selected folder 1, total 12, status: " + status.toStdString());
+    const auto empty = p.files.root.getChildFile ("Empty");
+    r.require (empty.createDirectory().wasOk(), "Create an empty search folder");
+    p.start (empty);
+    r.require (p.finish().isEmpty() && p.host.getAllEffectTypes().size() == effects.size(), "Keep previously registered effects");
+    auto& scanner = child<PluginScanListComponent> (p.content());
+    r.require (scanner.getEffectCount() == 0, "A completed scan of an empty folder found zero effects");
+    click (child<juce::Button> (p.content(), tr ("VST3 스캔")));
+    auto* chooser = juce::Component::getCurrentlyModalComponent();
+    r.require (chooser != nullptr, "Reopen the folder chooser");
+    chooser->exitModalState (0);
+    r.require (p.finish().isEmpty() && ! scanner.getEffectCount(), "Cancelling the chooser has no completion result");
 }
 
 void phoneRebuffer (rc::Result& r)

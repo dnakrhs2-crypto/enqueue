@@ -29,16 +29,6 @@ namespace
         return value.isString() && text.length() == 32 && text.containsOnly ("0123456789abcdefABCDEF")
             && ! juce::Uuid (text).isNull();
     }
-
-    bool hasSlot (const MixPluginGroup& group, const juce::Uuid& id)
-    {
-        return std::find (group.slots.begin(), group.slots.end(), id) != group.slots.end();
-    }
-
-    bool heldOff (const std::vector<MixPluginGroup>& groups, const juce::Uuid& id)
-    {
-        return std::any_of (groups.begin(), groups.end(), [&] (const auto& group) { return group.off && hasSlot (group, id); });
-    }
 }
 
 juce::String PluginSet::toJson() const
@@ -166,7 +156,7 @@ juce::Result PluginSet::fromJson (const juce::String& json, PluginSet& out)
                 if (! validId (id))
                     return juce::Result::fail (tr ("세트 파일의 플러그인 그룹 멤버가 잘못됐습니다."));
                 const juce::Uuid slot (id.toString());
-                if (! hasSlot (group, slot))
+                if (! group.contains (slot))
                     group.slots.push_back (slot);
             }
             set.groups->push_back (std::move (group));
@@ -285,7 +275,7 @@ PluginSet capturePluginSet (int number, const juce::String& source, const juce::
         set.groups = *groups;
     else
         for (auto& state : set.plugins)
-            if (heldOff (*groups, state.slotId))
+            if (heldOffByGroup (*groups, state.slotId))
                 state.bypassed = false;
 
     if (includeSends && channel != nullptr)
@@ -367,7 +357,7 @@ PluginSetApplication planPluginSet (const PluginSet& set, const MixChannel* chan
         // (the rule capture uses when groups are left out)
         if (set.groups)
             for (auto& state : result.plugins)
-                if (heldOff (*set.groups, state.slotId))
+                if (heldOffByGroup (*set.groups, state.slotId))
                     state.bypassed = false;
         return result;
     }
@@ -382,7 +372,7 @@ PluginSetApplication planPluginSet (const PluginSet& set, const MixChannel* chan
             MixPluginGroup group;
             group.off = saved.off;
             for (const auto& id : saved.slots)
-                if (! id.isNull() && ! hasSlot (group, id)
+                if (! id.isNull() && ! group.contains (id)
                     && std::any_of (result.plugins.begin(), result.plugins.end(), [&] (const auto& state) { return state.slotId == id; }))
                     group.slots.push_back (id);
             result.groups->push_back (std::move (group));
@@ -391,7 +381,7 @@ PluginSetApplication planPluginSet (const PluginSet& set, const MixChannel* chan
 
     const auto& groups = result.groups ? *result.groups : *oldGroups;
     for (auto& state : result.plugins)
-        if (heldOff (groups, state.slotId))
+        if (heldOffByGroup (groups, state.slotId))
             state.bypassed = true;
     if (set.sends && channel != nullptr)
         result.sends = matchPluginSetSends (*set.sends, fx);

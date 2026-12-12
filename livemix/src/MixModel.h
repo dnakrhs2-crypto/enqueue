@@ -32,7 +32,11 @@ struct MixPluginGroup
 {
     std::vector<juce::Uuid> slots;
     bool off = false;   // switched off right now: its members are bypassed
+
+    bool contains (const juce::Uuid& slotId) const;
 };
+
+bool heldOffByGroup (const std::vector<MixPluginGroup>& groups, const juce::Uuid& slotId);
 
 /** A mic channel: one ASIO input (or a stereo pair) through a VST3 chain, a mic ON/OFF switch, sends and outputs.
     No gain fader: the channel is unity at centre pan. */
