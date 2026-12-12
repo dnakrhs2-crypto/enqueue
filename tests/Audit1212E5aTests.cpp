@@ -646,22 +646,44 @@ private:
         expect (replaceMain ("", LevelMatrix::silentDb), "clearing the value silences them");
     }
 
+    // The gang menu opens inside the right-click's mouse-down and then hears every mouse event of the app. When this
+    // process is not the foreground one (the tests on the user's desktop), the menu closes itself on the first such
+    // event more than 10 ms after it opened (PopupMenu checkButtonState): the right-click's own mouse-up, or its
+    // mouse-down once opening the window took that long. A global listener added before the click runs ahead of the
+    // menu's own, inside that same mouse-down, and chooses the item there.
+    struct MenuChoice final : juce::MouseListener
+    {
+        explicit MenuChoice (juce::String wanted) : label (std::move (wanted)) { juce::Desktop::getInstance().addGlobalMouseListener (this); }
+        ~MenuChoice() override { juce::Desktop::getInstance().removeGlobalMouseListener (this); }
+
+        void mouseDown (const juce::MouseEvent&) override
+        {
+            auto* menu = found ? nullptr : Component::getCurrentlyModalComponent();
+            if (menu == nullptr) return;
+            for (auto* item : menu->getChildren())
+                if (auto* handler = item->getAccessibilityHandler(); handler != nullptr && handler->getTitle().startsWith (label))
+                {
+                    found = true;
+                    pressed = handler->getActions().invoke (juce::AccessibilityActionType::press);
+                    return;
+                }
+        }
+
+        const juce::String label;
+        bool found = false, pressed = false;
+    };
+
     bool menuItem (Grid& grid, int output, const juce::String& label, int row = 0)
     {
+        MenuChoice choice (label);
         click (grid, cell (output, row), juce::ModifierKeys::rightButtonModifier);
-        auto* menu = Component::getCurrentlyModalComponent();
-        if (menu == nullptr) return false;
-        for (auto* item : menu->getChildren())
+        dispatch();
+        if (! choice.found)
         {
-            auto* handler = item->getAccessibilityHandler();
-            if (handler != nullptr && handler->getTitle().startsWith (label))
-            {
-                const bool pressed = handler->getActions().invoke (juce::AccessibilityActionType::press);
-                dispatch();
-                return pressed;
-            }
+            std::fprintf (stderr, "MENU ITEM MISSING: '%s' after a right-click on output %d row %d\n", label.toRawUTF8(), output, row);
+            std::fflush (stderr);
         }
-        return false;
+        return choice.pressed;
     }
 
     void muteGang()
