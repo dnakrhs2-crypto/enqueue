@@ -208,6 +208,8 @@ public:
         switchWhileTyping();
         switchPatchFields();
         undoCurveDrag();
+        incompleteProperties();
+        changeStopFade();
     }
 
 private:
@@ -625,6 +627,149 @@ private:
         if (! require (type (labelled<Editor> (*dialog, ko ("큐 출력 개수 (1~128)")), "8", false), "edit B")) return;
         pointer (*list, list->getRowPosition (0, true).getCentre().toFloat());
         expect (doc.patches[0].numCueOutputs == count && doc.patches[1].numCueOutputs == 8);
+    }
+
+    void incompleteProperties()
+    {
+        beginTest ("Review A1 - empty output count on patch switch preserves routing and names");
+        {
+            InspectorFixture f;
+            auto& doc = f.document();
+            auto a = AudioPatch::makeDefault ("A");
+            a.numCueOutputs = 8;
+            a.sanitise();
+            a.cueOutputNames.set (7, "Monitor");
+            a.setRouting (7, 0, -9);
+            doc.setPatches ({ a, AudioPatch::makeDefault ("B") });
+            f.engine.setPatches (doc.patches);
+            f.command (CommandIDs::audioPatches);
+            dispatch();
+            auto* dialog = Component::getCurrentlyModalComponent();
+            auto* list = dialog != nullptr ? child<juce::ListBox> (*dialog) : nullptr;
+            auto* count = dialog != nullptr ? labelled<Editor> (*dialog, ko ("큐 출력 개수 (1~128)")) : nullptr;
+            const auto before = doc.patches.front();
+            if (! require (list != nullptr && type (count, "", false), "clear the eight-output count")) return;
+            pointer (*list, list->getRowPosition (1, true).getCentre().toFloat());
+            pointer (*list, list->getRowPosition (0, true).getCentre().toFloat());
+            expect (count->getText() == "8" && doc.patches.front() == before, "keep all eight outputs and their settings");
+        }
+
+        beginTest ("Review A1 - incomplete cue numbers restore the display without an undo step");
+        InspectorFixture f;
+        auto& doc = f.document();
+        auto& cues = doc.cues;
+        const auto music = f.addSound();
+        cues.update (0, [] (Cue& c) { c.wallClock.enabled = true; c.wallClock.hour = 17; c.duck.enabled = true; c.duck.levelDb = -9; });
+        Cue mic, wait, group, fade;
+        mic.type = CueType::mic;
+        mic.mic.numInputs = 4;
+        mic.levels.resize (4, 2);
+        mic.levels.inputDb[3] = -6;
+        wait.type = CueType::control;
+        wait.control.kind = ControlKind::wait;
+        wait.control.seconds = 7.5;
+        group.type = CueType::group;
+        group.group.mode = GroupMode::playlist;
+        group.group.crossfade = true;
+        group.group.crossfadeSeconds = 8;
+        fade.type = CueType::fade;
+        fade.fade.targetId = music.id;
+        fade.fade.durationSeconds = 3.5;
+        for (const auto& cue : { mic, wait, group, fade }) cues.add (cue);
+        auto reject = [&] (Editor* field, const char* invalid, bool enter)
+        {
+            if (! require (field != nullptr && field->isShowing(), "number editor is visible")) return false;
+            const auto previous = field->getText();
+            const int depth = doc.getHistory().getUndoDepth();
+            const int row = cues.getSelectedIndex();
+            if (! require (type (field, invalid, enter), "entered the incomplete value")) return false;
+            if (! enter && (! f.row (row == 0 ? 1 : 0) || ! f.row (row))) return false;
+            return doc.getHistory().getUndoDepth() == depth && field->getText() == previous;
+        };
+        if (! require (f.row (0), "select music")) return;
+        auto* page = f.tab (ko ("트리거"));
+        auto* toggle = page != nullptr ? child<juce::ToggleButton> (*page, [] (auto& t)
+            { return t.getButtonText().startsWith (ko ("시간 트리거")); }) : nullptr;
+        expect (toggle != nullptr && reject (beside<Editor> (*toggle), "", false) && cues.get (0).wallClock.hour == 17, "blank hour");
+        page = f.tab (ko ("트리거")); // switching to a mic and back rebuilds the tabs
+        expect (page != nullptr && reject (labelled<Editor> (*page, ko ("레벨 (dB, 음수 = 덕)")), "-", true)
+                && cues.get (0).duck.levelDb == -9, "unfinished duck gain");
+        page = f.row (1) ? f.tab (ko ("입력")) : nullptr;
+        expect (page != nullptr && reject (labelled<Editor> (*page, ko ("채널 수")), "", false)
+                && cues.get (1).mic.numInputs == 4 && cues.get (1).levels == mic.levels, "blank mic input count");
+        page = f.row (2) ? f.tab (ko ("동작")) : nullptr;
+        expect (page != nullptr && reject (labelled<Editor> (*page, ko ("대기 시간")), "3x", true)
+                && cues.get (2).control.seconds == 7.5, "invalid wait suffix");
+        page = f.row (3) ? f.tab (ko ("그룹")) : nullptr;
+        expect (page != nullptr && reject (child<Editor> (*page), "2..5", true) && cues.get (3).group.crossfadeSeconds == 8,
+                "malformed crossfade");
+        page = f.row (4) ? f.tab (ko ("페이드")) : nullptr;
+        expect (page != nullptr && reject (labelled<Editor> (*page, ko ("시간")), "1:.", true)
+                && cues.get (4).fade.durationSeconds == 3.5, "unfinished fade time");
+    }
+
+    void changeStopFade()
+    {
+        beginTest ("Review A6 - paste levels while playing then stop from the active card");
+        {
+            InspectorFixture f;
+            f.addSound ("Source");
+            const auto music = f.addSound ("Live");
+            f.document().cues.update (0, [] (Cue& c) { c.fadeOutMs = 5000; });
+            if (! require (f.row (0) && f.shortcut ('C') && f.row (1) && f.command (CommandIDs::go), "copy and play")) return;
+            f.settle();
+            if (! require (f.row (1) && paste (f, true) && f.document().cues.get (1).fadeOutMs == 5000, "paste stop fade")) return;
+            f.active().onStopRequested (music.id);
+            f.settle();
+            auto p = f.position (music.id);
+            expect (p && p->fadingOut && p->fadeOutRemainingSeconds > 4.8 && f.renderPeak() > 0.08f, "card uses five seconds");
+            f.command (CommandIDs::undo);
+            f.settle();
+            p = f.position (music.id);
+            expect (f.document().cues.get (1).fadeOutMs == 0 && p && p->fadeOutRemainingSeconds > 4.7,
+                    "undo does not shorten an already running fade");
+        }
+
+        for (const auto& action : { juce::String ("cart"), juce::String ("second trigger"), juce::String ("undo"),
+                                    juce::String ("redo"), juce::String ("F") })
+        {
+            beginTest ("Review A6 - edit stop fade and use " + action);
+            InspectorFixture f;
+            auto& doc = f.document();
+            if (action == "cart") doc.setActiveContainer (doc.addContainer ("Cart", true));
+            const auto music = f.addSound();
+            doc.cues.update (0, [] (Cue& c) { c.secondTrigger = SecondTriggerAction::stop; });
+            doc.settings.fadeOutSeconds = 1;
+            auto& controller = ReopenLastProjectTestAccess::controller (*f.main);
+            auto* page = f.tab (ko ("기본"));
+            auto* field = page != nullptr ? labelled<Editor> (*page, ko ("정지 페이드 (ms)")) : nullptr;
+            if (action == "undo" || action == "redo")
+            {
+                if (! require (type (field, "3000"), "set the initial stop fade")) return;
+                if (! require (action == "undo" ? type (field, "0") : f.command (CommandIDs::undo), "start with no fade")) return;
+            }
+            if (! require (doc.cues.get (0).fadeOutMs == 0 && controller.fire (music.id) == CueController::GoResult::started,
+                           "start with zero stop time")) return;
+            f.settle();
+            if (action == "undo") f.command (CommandIDs::undo);
+            else if (action == "redo") f.command (CommandIDs::redo);
+            else if (! require (type (field, "3000"), "edit time while playing")) return;
+            if (! require (doc.cues.get (0).fadeOutMs == 3000, "three seconds in the document")) return;
+            if (action == "cart")
+            {
+                auto* cart = child<CueCartView> (*f.main);
+                if (! require (cart != nullptr && cart->onStop != nullptr, "cart stop")) return;
+                cart->onStop (music.id);
+            }
+            else if (action == "second trigger") controller.fire (music.id);
+            else if (action == "F") controller.fadeOutTarget();
+            else f.active().onStopRequested (music.id);
+            f.settle();
+            const auto p = f.position (music.id);
+            const double seconds = action == "F" ? 1.0 : 3.0;
+            expect (p && p->fadingOut && std::abs (p->fadeOutRemainingSeconds - (seconds - 4096.0 / 44100.0)) < 0.01,
+                    "new stop time, except F uses the project setting");
+        }
     }
 
     void undoCurveDrag()

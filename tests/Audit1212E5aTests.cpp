@@ -175,6 +175,8 @@ public:
         unchangedGain();
         muteGang();
         resetRouting();
+        resetLiveLevels();
+        undoOneCell();
     }
 
 private:
@@ -415,6 +417,107 @@ private:
         expect (f.engine.getLiveState (music.id, live) && live.trim.mainDb == -3 && live.gainDb == -12
                 && LevelMatrix::isSilent (live.levels.outputDb[0]) && live.levels.outputDb[1] == -9,
                 "editing another output and trim must preserve both completed fades");
+    }
+
+    static bool fadeMusic (EditorFixture& f, const juce::Uuid& target, bool volume)
+    {
+        auto& fades = ReopenLastProjectTestAccess::controller (*f.main).getFadeRunner();
+        Cue fade;
+        fade.type = CueType::fade;
+        fade.fade.targetId = target;
+        fade.fade.mode = volume ? FadeMode::volume : FadeMode::custom;
+        fade.fade.mainActive = volume;
+        fade.fade.mainDb = -12;
+        fade.fade.curve.domain = AudioDomain::decibel;
+        fade.fade.levels.resize (2, 2);
+        fade.fade.resizeActive (2, 2);
+        fade.fade.levels.outputDb[1] = -9;
+        fade.fade.setOutputActive (1, true);
+        if (! fades.start (fade)) return false;
+        f.now += fade.fade.durationSeconds + 1.0;
+        fades.tick();
+        AudioEngine::LiveState live;
+        return ! fades.isRunning (fade.id) && f.engine.getLiveState (target, live)
+               && (volume ? live.gainDb == -12 : live.levels.outputDb[1] == -9);
+    }
+
+    void resetLiveLevels()
+    {
+        beginTest ("Review A4 - explicit unity restores only the touched cells including their gang");
+        EditorFixture f;
+        const auto music = f.addSound();
+        f.command (CommandIDs::go);
+        auto* grid = gridOn (f.inspector(), ko ("레벨"));
+        if (! require (grid != nullptr && fadeMusic (f, music.id, false), "fade output 2")) return;
+        auto& history = f.document().getHistory();
+        const int depth = history.getUndoDepth();
+        AudioEngine::LiveState live;
+        for (int action = 0; action < 3; ++action)
+        {
+            if (! require (fadeMusic (f, music.id, true), "volume cue to -12 dB")) return;
+            const auto before = f.peaks();
+            if (action == 0) click (*grid, cell (0, 0), juce::ModifierKeys::leftButtonModifier, 2);
+            if (action == 1)
+            {
+                if (! require (startMainEdit (*grid, '0'), "type zero")) return;
+                auto* field = child<juce::TextEditor> (*grid);
+                if (! require (field != nullptr && press (*field, Key (Key::returnKey)), "commit zero")) return;
+            }
+            if (action == 2 && ! require (menuItem (*grid, 0, ko ("기본값으로")), "reset via menu")) return;
+            const auto after = f.peaks();
+            expect (f.engine.getLiveState (music.id, live) && live.gainDb == 0 && live.levels.outputDb[1] == -9
+                    && after.left > 3.9f * before.left && history.getUndoDepth() == depth,
+                    "restore the main only, no undo entry");
+        }
+        click (*grid, cell (2, 0), juce::ModifierKeys::leftButtonModifier, 2);
+        expect (f.engine.getLiveState (music.id, live) && live.levels.outputDb[1] == 0 && history.getUndoDepth() == depth,
+                "restore the faded output even though it was already zero in the document");
+        if (! require (fadeMusic (f, music.id, false) && fadeMusic (f, music.id, true)
+                       && menuItem (*grid, 0, ko ("갱 1")) && menuItem (*grid, 2, ko ("갱 1")), "gang main and output 2")) return;
+        expect (f.engine.getLiveState (music.id, live) && live.gainDb == -12 && live.levels.outputDb[1] == -9, "gang assignment is silent");
+        const int grouped = history.getUndoDepth();
+        click (*grid, cell (2, 0), juce::ModifierKeys::leftButtonModifier, 2);
+        expect (f.engine.getLiveState (music.id, live) && live.gainDb == 0 && live.levels.outputDb[1] == 0
+                && history.getUndoDepth() == grouped, "restore both gang members");
+
+        beginTest ("Review A4 - restore all default levels after fades without changing the document");
+        auto* page = tab (f.inspector(), ko ("레벨"));
+        auto* reset = page != nullptr ? child<juce::TextButton> (*page, [] (auto& b) { return b.getButtonText() == ko ("기본 레벨로"); }) : nullptr;
+        if (! require (reset != nullptr && fadeMusic (f, music.id, false) && fadeMusic (f, music.id, true), "both fades completed")) return;
+        reset->triggerClick();
+        dispatch();
+        expect (f.engine.getLiveState (music.id, live) && live.gainDb == 0 && live.levels.outputDb[1] == 0
+                && history.getUndoDepth() == grouped, "restore all live levels without a redundant undo entry");
+    }
+
+    void undoOneCell()
+    {
+        for (auto which : { cell (1, 0), cell (0, 1), cell (1, 1) })
+        {
+            const bool output = which == cell (1, 0), input = which == cell (0, 1);
+            beginTest (juce::String ("Review A5 - undo and redo preserve output 2 after editing ") +
+                       (output ? "output 1" : input ? "input 1" : "crosspoint 1-1"));
+            EditorFixture f;
+            const auto music = f.addSound();
+            f.command (CommandIDs::go);
+            auto* grid = gridOn (f.inspector(), ko ("레벨"));
+            if (! require (grid != nullptr && fadeMusic (f, music.id, true) && fadeMusic (f, music.id, false),
+                           "volume and output fades complete")) return;
+            auto check = [&] (double edited)
+            {
+                AudioEngine::LiveState live;
+                if (! f.engine.getLiveState (music.id, live)) return false;
+                const auto& m = live.levels;
+                return (output ? m.outputDb[0] : input ? m.inputDb[0] : m.crosspointDb[0][0]) == edited
+                    && m.outputDb[1] == -9 && live.gainDb == -12;
+            };
+            click (*grid, which);
+            if (! require (press (*grid, Key ('3', 0, '3')), "type 3")) return;
+            auto* editor = child<juce::TextEditor> (*grid);
+            if (! require (editor != nullptr && press (*editor, Key (Key::returnKey)) && check (-3), "lower only the chosen cell")) return;
+            expect (f.command (CommandIDs::undo) && check (0), "undo only the chosen cell");
+            expect (f.command (CommandIDs::redo) && check (-3), "redo only the chosen cell");
+        }
     }
 
     void deleteSecondCue()

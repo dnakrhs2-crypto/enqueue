@@ -12,6 +12,18 @@
 namespace gocue
 {
 
+/** A direct edit records the cells actually written, even at their saved levels.
+    History restores record just the differences between two saved matrices. */
+struct LevelEdits
+{
+    struct Cell { int input, output; double db; };  // -1 on one axis denotes the other axis's gain
+    bool main = false;
+    std::vector<Cell> cells;
+
+    static LevelEdits between (LevelMatrix before, LevelMatrix after);
+    void applyTo (LevelMatrix& live) const;
+};
+
 /** QLab-style level grid: a main cell (top-left), one level cell per output (top row), one per input
     (left column) and the crosspoints. Drag vertically to change a level (Shift = 0.1 dB steps), double-click
     to reset, type a value (no sign = negative, empty = silence), right-click for gangs. Ganged cells move
@@ -49,7 +61,7 @@ public:
     std::function<void()> onTypingCancelled;
 
     /** Every change (drag steps included). 'finished' is false while dragging: coalesce those. */
-    std::function<void (double mainDb, const LevelMatrix& matrix, bool finished)> onChange;
+    std::function<void (double mainDb, const LevelMatrix& matrix, bool finished, const LevelEdits& edits)> onChange;
 
     /** Preferred size for the current matrix (the parent usually wraps this in a viewport). */
     int getPreferredWidth() const noexcept;
@@ -85,7 +97,7 @@ private:
     CellRef cellAt (juce::Point<int> p) const noexcept;
     juce::Rectangle<int> boundsOf (const CellRef& c) const noexcept;
     double getValue (const CellRef& c) const noexcept;
-    void setValue (const CellRef& c, double db) noexcept;
+    void setValue (const CellRef& c, double db);
     int gangOf (const CellRef& c) const noexcept;
     void setGang (const CellRef& c, int gang) noexcept;
     double defaultValue (const CellRef& c) const noexcept;
@@ -101,6 +113,7 @@ private:
 
     double mainDb = 0.0;
     LevelMatrix matrix;
+    LevelEdits pendingEdits;
     juce::StringArray inputNames, outputNames;
     std::vector<bool> outputConnected;
     double minDb = -60.0, maxDb = 12.0;

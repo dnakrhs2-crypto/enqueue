@@ -926,7 +926,7 @@ private:
     {
         const auto* cue = shownCue();   // the cue this edit started on, even if the selection moved meanwhile
 
-        if (refreshing || cancellingEdit || document.isReplacingModel() || cue == nullptr)
+        if (refreshing || cancellingEdit || document.isReplacingModel() || ! editable || cue == nullptr)
             return;
 
         const auto text = fadeOutEditor.getText().trim();
@@ -951,7 +951,9 @@ private:
             return;
         }
 
+        const auto id = cue->id;
         edit (ko ("정지 페이드 변경"), [value] (Cue& c) { c.fadeOutMs = value; });
+        engine.setLiveStopFadeMs (id, value);
     }
 
     void commitGain()
@@ -1364,7 +1366,9 @@ private:
     juce::Label playlistHint, secondLabel, fadeStopSecondsLabel, fadeStopScopeLabel, duckLevelLabel, duckSecondsLabel, hint;
     juce::ComboBox secondCombo, fadeStopScopeCombo;
     juce::ToggleButton wallToggle, fadeStopToggle, duckToggle;
-    PropertyTextEditor hourEditor, minuteEditor, secondEditor, fadeStopSecondsEditor, duckLevelEditor, duckSecondsEditor;
+    using Format = PropertyTextEditor::Format;
+    PropertyTextEditor hourEditor { Format::integer }, minuteEditor { Format::integer }, secondEditor { Format::integer };
+    PropertyTextEditor fadeStopSecondsEditor { Format::decimal }, duckLevelEditor { Format::decimal }, duckSecondsEditor { Format::decimal };
     std::array<juce::TextButton, 7> dayButtons;
     juce::Uuid shownId = juce::Uuid::null();
     bool refreshing = false;
@@ -1406,7 +1410,10 @@ public:
         viewport.setScrollBarsShown (true, true);
         addAndMakeVisible (viewport);
 
-        grid.onChange = [this] (double mainDb, const LevelMatrix& m, bool finished) { commitLevels (mainDb, m, finished); };
+        grid.onChange = [this] (double mainDb, const LevelMatrix& m, bool finished, const LevelEdits& edits)
+        {
+            commitLevels (mainDb, m, finished, edits);
+        };
         grid.onTypingCancelled = [this] { refresh(); };
     }
 
@@ -1531,28 +1538,24 @@ private:
             return;
 
         const auto id = cue->id;
-        const int outputs = document.cueOutputsFor (*cue);
-        edit (name, [change, outputs, resetMain] (Cue& c)
-        {
-            c.levels.resize (inputCount (c), outputs);
-            change (c.levels);
-            if (resetMain)
-                c.gainDb = 0.0;
-        });
+        auto before = cue->levels;
+        before.resize (inputCount (*cue), document.cueOutputsFor (*cue));
+        auto after = before;
+        change (after);
+        if (after != before || (resetMain && cue->gainDb != 0.0))
+            edit (name, [&] (Cue& c)
+            {
+                c.levels = after;
+                if (resetMain)
+                    c.gainDb = 0.0;
+            });
 
         if (resetMain)
             engine.setLiveGainDb (id, 0.0);
         engine.editLiveLevelMatrix (id, change);
     }
 
-    static void applyChanges (std::vector<double>& live, const std::vector<double>& before, const std::vector<double>& after)
-    {
-        for (size_t i = 0; i < juce::jmin (live.size(), after.size()); ++i)
-            if (before[i] != after[i])
-                live[i] = after[i];
-    }
-
-    void commitLevels (double mainDb, LevelMatrix m, bool finished)
+    void commitLevels (double mainDb, LevelMatrix m, bool finished, const LevelEdits& edits)
     {
         // the grid keeps showing (and committing to) the cue the edit started on, even if the selection moved
         // meanwhile (auto-follow, playhead lock); a finished edit releases it
@@ -1579,20 +1582,13 @@ private:
                         c.levels = m;
                 });
             }, { "levels:" + id.toString(), false });
-
-            // A completed fade belongs to the playing instance. Gang assignments have no audio effect.
-            if (mainChanged)
-                engine.setLiveGainDb (id, mainDb);
-
-            if (before.inputDb != m.inputDb || before.outputDb != m.outputDb || before.crosspointDb != m.crosspointDb)
-                engine.editLiveLevelMatrix (id, [&] (LevelMatrix& live)
-                {
-                    applyChanges (live.inputDb, before.inputDb, m.inputDb);
-                    applyChanges (live.outputDb, before.outputDb, m.outputDb);
-                    for (int i = 0; i < juce::jmin (live.numInputs(), m.numInputs()); ++i)
-                        applyChanges (live.crosspointDb[(size_t) i], before.crosspointDb[(size_t) i], m.crosspointDb[(size_t) i]);
-                });
         }
+
+        // The live value may differ after a fade. Assigning a gang writes no levels.
+        if (edits.main)
+            engine.setLiveGainDb (id, mainDb);
+        if (! edits.cells.empty())
+            engine.editLiveLevelMatrix (id, [&] (LevelMatrix& live) { edits.applyTo (live); });
         if (finished) refresh();
     }
 
@@ -1867,7 +1863,7 @@ public:
         viewport.setViewedComponent (&grid, false);
         viewport.setScrollBarsShown (true, true);
         addAndMakeVisible (viewport);
-        grid.onChange = [this] (double mainDb, const LevelMatrix& m, bool) { commitLevels (mainDb, m); };
+        grid.onChange = [this] (double mainDb, const LevelMatrix& m, bool, const LevelEdits&) { commitLevels (mainDb, m); };
         grid.onActiveToggled = [this] (int kind, int in, int out, bool on) { commitActive (kind, in, out, on); };
     }
 
@@ -2287,7 +2283,7 @@ private:
     juce::Label targetLabel, durationLabel, rateLabel, hint;
     juce::ComboBox targetCombo;
     std::vector<juce::Uuid> targetIds;
-    PropertyTextEditor durationEditor, rateEditor;
+    PropertyTextEditor durationEditor { PropertyTextEditor::Format::time }, rateEditor { PropertyTextEditor::Format::decimal };
     juce::ToggleButton relativeToggle, stopToggle, levelsToggle, rateToggle, previewToggle;
     juce::TextButton fetchButton, allOnButton, allOffButton;
     juce::Viewport viewport;
@@ -2579,7 +2575,7 @@ private:
     juce::Label offsetLabel, offsetUnit;
     juce::ComboBox targetCombo, modeCombo;
     std::vector<juce::Uuid> targetIds;
-    PropertyTextEditor durationEditor, offsetEditor;
+    PropertyTextEditor durationEditor { PropertyTextEditor::Format::time }, offsetEditor { PropertyTextEditor::Format::decimal };
     juce::TextButton minus3, minus6, restore;
     juce::Uuid shownId = juce::Uuid::null();
     bool refreshing = false;
@@ -3153,7 +3149,7 @@ private:
     CueList& cues;
     AudioEngine& engine;
     juce::Label firstLabel, countLabel, deviceLabel, hint;
-    PropertyTextEditor firstEditor, countEditor;
+    PropertyTextEditor firstEditor { PropertyTextEditor::Format::integer }, countEditor { PropertyTextEditor::Format::integer };
     juce::Uuid shownId = juce::Uuid::null();
     bool refreshing = false;
     bool editable = true;
@@ -3362,7 +3358,7 @@ private:
     CueList& cues;
     juce::Label kindLabel, targetLabel, secondLabel, secondsLabel, secondsUnit, hint;
     juce::ComboBox kindCombo, targetCombo, secondCombo;
-    PropertyTextEditor secondsEditor;
+    PropertyTextEditor secondsEditor { PropertyTextEditor::Format::decimal };
     std::vector<juce::Uuid> targetIds, secondIds;
     juce::Uuid shownId = juce::Uuid::null();
     bool refreshing = false;
@@ -3796,7 +3792,7 @@ private:
     juce::Label modeLabel, crossfadeUnit;
     juce::ComboBox modeCombo;
     juce::ToggleButton loopToggle, shuffleToggle, crossfadeToggle;
-    PropertyTextEditor crossfadeEditor;
+    PropertyTextEditor crossfadeEditor { PropertyTextEditor::Format::decimal };
     TimelineEditor timeline;
     juce::String groupKeys = ShortcutDisplay::currentKeys (nullptr, CommandIDs::groupSelectedCues);
     juce::Uuid shownId = juce::Uuid::null();

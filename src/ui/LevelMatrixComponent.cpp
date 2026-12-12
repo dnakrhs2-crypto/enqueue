@@ -9,6 +9,40 @@
 namespace gocue
 {
 
+LevelEdits LevelEdits::between (LevelMatrix before, LevelMatrix after)
+{
+    // Stored matrices may omit default channels until the first grid edit.
+    const int inputs = juce::jmax (before.numInputs(), after.numInputs());
+    const int outputs = juce::jmax (before.numOutputs(), after.numOutputs());
+    before.resize (inputs, outputs);
+    after.resize (inputs, outputs);
+
+    LevelEdits edits;
+    for (int o = 0; o < outputs; ++o)
+        if (before.outputDb[(size_t) o] != after.outputDb[(size_t) o])
+            edits.cells.push_back ({ -1, o, after.outputDb[(size_t) o] });
+    for (int i = 0; i < inputs; ++i)
+    {
+        if (before.inputDb[(size_t) i] != after.inputDb[(size_t) i])
+            edits.cells.push_back ({ i, -1, after.inputDb[(size_t) i] });
+        for (int o = 0; o < outputs; ++o)
+            if (before.crosspointDb[(size_t) i][(size_t) o] != after.crosspointDb[(size_t) i][(size_t) o])
+                edits.cells.push_back ({ i, o, after.crosspointDb[(size_t) i][(size_t) o] });
+    }
+    return edits;
+}
+
+void LevelEdits::applyTo (LevelMatrix& live) const
+{
+    for (const auto& [i, o, db] : cells)
+    {
+        if (i >= live.numInputs() || o >= live.numOutputs()) continue;
+        if (i < 0) live.outputDb[(size_t) o] = db;
+        else if (o < 0) live.inputDb[(size_t) i] = db;
+        else live.crosspointDb[(size_t) i][(size_t) o] = db;
+    }
+}
+
 LevelMatrixComponent::LevelMatrixComponent()
 {
     ShortcutRouter::setComponentScope (*this, ShortcutScope::levelMatrix);
@@ -215,16 +249,17 @@ double LevelMatrixComponent::getValue (const CellRef& c) const noexcept
     return 0.0;
 }
 
-void LevelMatrixComponent::setValue (const CellRef& c, double db) noexcept
+void LevelMatrixComponent::setValue (const CellRef& c, double db)
 {
     switch (c.kind)
     {
-        case Kind::main:   mainDb = db; break;
+        case Kind::main:   mainDb = db; pendingEdits.main = true; return;
         case Kind::input:  matrix.inputDb[(size_t) c.in] = db; break;
         case Kind::output: matrix.outputDb[(size_t) c.out] = db; break;
         case Kind::cross:  matrix.crosspointDb[(size_t) c.in][(size_t) c.out] = db; break;
-        case Kind::none:   break;
+        case Kind::none:   return;
     }
+    pendingEdits.cells.push_back ({ c.in, c.out, db });
 }
 
 int LevelMatrixComponent::gangOf (const CellRef& c) const noexcept
@@ -715,7 +750,9 @@ void LevelMatrixComponent::showGangMenu (const CellRef& cell)
 void LevelMatrixComponent::notify (bool finished)
 {
     if (onChange)
-        onChange (mainDb, matrix, finished);
+        onChange (mainDb, matrix, finished, pendingEdits);
+    pendingEdits.cells.clear();
+    pendingEdits.main = false;
 }
 
 } // namespace gocue

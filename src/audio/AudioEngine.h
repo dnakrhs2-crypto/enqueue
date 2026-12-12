@@ -151,7 +151,7 @@ public:
     int getNumPlayingLockFree() const noexcept { return runningPlayers.load (std::memory_order_relaxed); }
     /** Lock-free and conservative: true from a committed start until a reap found nothing running. */
     bool mayBePlaying() const noexcept { return runningPlayers.load (std::memory_order_relaxed) > 0 || committedRunning.load (std::memory_order_relaxed); }
-    /** True while an instance of the cue is on its way out (a stop or fade-out was requested). */
+    /** True when only stopping instances or insert tails remain. */
     bool isStopping (const juce::Uuid& cueId) const;
     /** True from a panic that armed a chain reset until that reset ran (message thread): play() and resume() refuse
         meanwhile, so the gate never reopens over tails the reset has not cleared. */
@@ -190,6 +190,7 @@ public:
     /** Live slice markers for a running cue. */
     void setLiveSlices (const juce::Uuid& cueId, const std::vector<Slice>& slices, int firstSliceCount);
     void setLiveGainDb (const juce::Uuid& cueId, double gainDb);
+    void setLiveStopFadeMs (const juce::Uuid& cueId, int milliseconds);
     /** Live level matrix / trim for every unfinished instance, including LOAD (ramped over ~10 ms). Message thread. */
     void setLiveLevels (const juce::Uuid& cueId, const LevelMatrix& levels, const TrimLevels& trim);
     /** Change only the matrix, preserving each instance's own trim. Message thread. */
