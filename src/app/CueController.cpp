@@ -9,6 +9,22 @@ namespace gocue
 namespace
 {
     juce::String ko (const char* utf8) { return juce::String::fromUTF8 (utf8); }
+
+    int standbyAfter (const CueList& cues, int first, int after)
+    {
+        if (after < cues.size())
+            return after;   // including an explicit start-first-enter destination
+
+        // At the end keep a visible row. Another GO on a playlist must reach its skip action.
+        int last = cues.size() - 1;
+        for (int parent = cues.parentIndexOf (last); parent >= 0; parent = cues.parentIndexOf (parent))
+        {
+            const auto& group = cues.get (parent).group;
+            if (group.collapsed || (parent >= first && group.mode == GroupMode::playlist))
+                last = parent;
+        }
+        return last;
+    }
 }
 
 CueController::CueController (AudioEngine& e, ProjectDocument& d, Scheduler& s)
@@ -62,7 +78,7 @@ CueController::GoResult CueController::triggerControl (const Cue& cue, int index
             }
         }
 
-        waits[cue.id] = { clock(), clock() + ctl.seconds };
+        waits[cue.id] = { clock(), clock() + ctl.seconds, audition };
         status (ko ("대기 ") + juce::String (ctl.seconds, 2) + ko ("초: ") + cueLabel (index, cue));
         played.insert (cue.id);
         return GoResult::started;
@@ -87,6 +103,17 @@ CueController::GoResult CueController::triggerControl (const Cue& cue, int index
     const Cue targetCue = cues.get (target);
     const auto targetLabel = cueLabel (target, targetCue);
 
+    // Only playback actions on audition instances are local to an audition. Loading, moving
+    // the playhead and editing the target all change the show itself.
+    if (audition && ctl.kind != ControlKind::start)
+    {
+        if (ctl.kind != ControlKind::stop && ctl.kind != ControlKind::pause && ctl.kind != ControlKind::reset)
+            return GoResult::ignored;
+
+        if (hasLiveRun (targetCue))
+            return GoResult::ignored;
+    }
+
     switch (ctl.kind)
     {
         case ControlKind::start:
@@ -94,6 +121,14 @@ CueController::GoResult CueController::triggerControl (const Cue& cue, int index
             if (! targetCue.armed)
             {
                 status (ko ("비활성 큐: 시작하지 않음: ") + targetLabel);
+                break;
+            }
+
+            if (ctl.startTargetOnly)
+            {
+                // The recording already contains this cue's actual start and each continuation.
+                startById (targetCue.id, audition, nullptr, true);
+                status (ko ("시작: ") + targetLabel);
                 break;
             }
 
@@ -107,14 +142,14 @@ CueController::GoResult CueController::triggerControl (const Cue& cue, int index
                 {
                     const auto id = cues.get (i).id;
 
-                    if (engine.isPlaying (id) && engine.isPaused (id))
+                    if (engine.isPlaying (id) && engine.isPaused (id) && engine.isAuditioning (id) == audition)
                     {
                         engine.resume (id);
                         resumed = true;
                     }
                 }
             }
-            else if (engine.isPaused (targetCue.id))
+            else if (engine.isPaused (targetCue.id) && engine.isAuditioning (targetCue.id) == audition)
             {
                 engine.resume (targetCue.id);
                 resumed = true;
@@ -122,6 +157,7 @@ CueController::GoResult CueController::triggerControl (const Cue& cue, int index
 
             if (resumed)
             {
+                recordStart (cue.id);   // no new target start to record for a resume
                 status (ko ("재개: ") + targetLabel);
             }
             else
@@ -310,6 +346,7 @@ int CueController::startGroup (int index, bool audition)
 
 int CueController::startGroup (CueList& cues, int index, bool audition)
 {
+    audition = isAuditionRequested (audition);
     if (! cues.isValidIndex (index) || ! cues.get (index).isGroup())
         return juce::jmin (index + 1, cues.size());
 
@@ -396,8 +433,10 @@ int CueController::startGroup (CueList& cues, int index, bool audition)
             }
 
             const int chosen = candidates[(size_t) juce::jlimit (0, (int) candidates.size() - 1, randomChoice ((int) candidates.size()))];
-            used.insert (cues.get (chosen).id);
-            fireSequence (cues, chosen, audition);
+            const auto& child = cues.get (chosen);
+            used.insert (child.id);
+            const double from = clock();
+            scheduleStart (child.id, from + child.preWaitSeconds, audition, nullptr, { from });
             break;
         }
     }
@@ -426,13 +465,16 @@ void CueController::playlistStep (const juce::Uuid& groupId)
     const bool crossfade = group->group.crossfade && group->group.crossfadeSeconds > 0.0;
     const double xf = group->group.crossfadeSeconds;
 
-    for (int guard = 0; guard <= (int) run.order.size(); ++guard)
+    // Search the tail of this round, then one complete new order (including any skipped slots).
+    bool wrapped = false;
+    for (;;)
     {
         if (run.position >= (int) run.order.size())
         {
-            if (! loop || run.order.empty())
+            if (! loop || wrapped || run.order.empty())
                 break;
 
+            wrapped = true;
             run.position = 0;
 
             if (shuffle)
@@ -529,14 +571,18 @@ void CueController::playlistStep (const juce::Uuid& groupId)
                                     const double remaining = remainingSecondsOf (childId);
                                     return remaining >= 0.0 && remaining <= xf + nextPreWait;
                                 },
-                                [this, groupId, childId, crossfade, xf, nextPreWait]
+                                [this, groupId, childId, crossfade, xf, nextPreWait, audition]
                                 {
-                                    if (crossfade && engine.isPlaying (childId))
+                                    if (crossfade && engine.isPlaying (childId) && engine.isAuditioning (childId) == audition)
                                     {
                                         const int ms = (int) std::lround (xf * 1000.0);
 
                                         if (nextPreWait > 0.0)   // fade out when the next one actually starts
-                                            track (scheduler.schedule (clock() + nextPreWait, [this, childId, ms] { if (engine.isPlaying (childId)) engine.fadeOutAndStop (childId, ms); }), groupId, PendingKind::step);
+                                            track (scheduler.schedule (clock() + nextPreWait, [this, childId, ms, audition]
+                                            {
+                                                if (engine.isPlaying (childId) && engine.isAuditioning (childId) == audition)
+                                                    engine.fadeOutAndStop (childId, ms);
+                                            }), groupId, audition, PendingKind::step);
                                         else
                                             engine.fadeOutAndStop (childId, ms);
                                     }
@@ -546,7 +592,7 @@ void CueController::playlistStep (const juce::Uuid& groupId)
                                         ++next->second.position;
                                         playlistStep (groupId);
                                     }
-                                }), groupId, PendingKind::step);
+                                }), groupId, audition, PendingKind::step);
         return;
     }
 
@@ -681,11 +727,12 @@ void CueController::clearDucks()
     ducks.clear();
 }
 
-void CueController::track (int schedulerId, const juce::Uuid& owner, PendingKind kind, int runId)
+void CueController::track (int schedulerId, const juce::Uuid& owner, bool audition, PendingKind kind, int runId)
 {
     // forget entries the scheduler has already run
     pending.erase (std::remove_if (pending.begin(), pending.end(), [this] (const Pending& p) { return ! scheduler.isPending (p.id); }), pending.end());
     pending.push_back ({ schedulerId, owner, kind, runId });
+    pending.back().audition = audition;
 }
 
 int CueController::getNumPending() const
@@ -697,6 +744,15 @@ int CueController::getNumPending() const
             ++n;
 
     return n;
+}
+
+bool CueController::hasPendingStarts() const noexcept
+{
+    if (! playlists.empty() || std::any_of (pending.begin(), pending.end(), [this] (const Pending& p) { return scheduler.isPending (p.id); }))
+        return true;
+
+    const auto now = clock();
+    return std::any_of (waits.begin(), waits.end(), [now] (const auto& w) { return now < w.second.endsAt; });
 }
 
 std::vector<WaitProgress> CueController::getRunningWaits() const
@@ -724,7 +780,7 @@ std::vector<WaitProgress> CueController::getRunningWaits() const
 
     for (const auto& w : waits)
         if (now < w.second.endsAt)
-            out.push_back ({ w.first, WaitProgress::Kind::waitCue, w.second.startedAt, w.second.endsAt, false, juce::Uuid::null(), 0 });
+            out.push_back ({ w.first, WaitProgress::Kind::waitCue, w.second.startedAt, w.second.endsAt, w.second.audition, juce::Uuid::null(), 0 });
 
     return out;
 }
@@ -964,15 +1020,14 @@ CueController::GoResult CueController::trigger (const Cue& cue, bool audition)
     return trigger (cue, audition, nullptr);
 }
 
-CueController::GoResult CueController::trigger (const Cue& cue, bool audition, int* groupEnterIndex)
+CueController::GoResult CueController::trigger (const Cue& cue, bool audition, int* sequenceAfter)
 {
     // a cue that ends up starting itself (A -> start B -> start A, a group holding its own start cue) is refused
-    for (const auto& d : dispatchStack)
-        if (d.id == cue.id)
-        {
-            status (ko ("순환 참조라서 실행하지 않음: ") + cue.name, true);
-            return GoResult::failed;
-        }
+    if (std::find (dispatchStack.begin(), dispatchStack.end(), cue.id) != dispatchStack.end())
+    {
+        status (ko ("순환 참조라서 실행하지 않음: ") + cue.name, true);
+        return GoResult::failed;
+    }
 
     if (dispatchStack.size() >= 32)
     {
@@ -993,8 +1048,9 @@ CueController::GoResult CueController::trigger (const Cue& cue, bool audition, i
     }
 
     const DepthGuard depth (*this);
-    dispatchStack.push_back ({ cue.id, cue.isControl() });
-    const auto result = triggerImpl (cue, audition, groupEnterIndex);
+    const bool fadeInTarget = startNextAtLevelFor == cue.id;
+    dispatchStack.push_back (cue.id);
+    const auto result = triggerImpl (cue, audition, sequenceAfter);
     dispatchStack.pop_back();
 
     if (! firstTriggerSeen)
@@ -1003,16 +1059,11 @@ CueController::GoResult CueController::trigger (const Cue& cue, bool audition, i
         firstTriggerResult = result;
     }
 
-    if (recording && result == GoResult::started && ! cue.isGroup())   // a group's children record themselves
-    {
-        bool underControl = false;   // a start control cue records itself, not what it starts (else the replay starts it twice)
-
-        for (const auto& d : dispatchStack)
-            underControl = underControl || d.isControl;
-
-        if (! underControl)
-            recorded.push_back ({ cue.id, juce::jmax (0.0, clock() - recordingStart) });
-    }
+    // A group or Start may dispatch immediately or much later. Record the actual targets in both cases.
+    // A fade-in itself supplies its target's initial level and starts it on replay.
+    if (result == GoResult::started && ! fadeInTarget && ! cue.isGroup()
+        && ! (cue.isControl() && cue.control.kind == ControlKind::start))
+        recordStart (cue.id);
 
     return result;
 }
@@ -1034,6 +1085,16 @@ void CueController::applyPendingGoto()
     }
 }
 
+void CueController::recordStart (const juce::Uuid& id)
+{
+    if (! recording)
+        return;
+
+    recorded.push_back ({ id, juce::jmax (0.0, clock() - recordingStart) });
+    if (recorded.size() == 1)
+        document.markDirty();   // a pending timeline participates in normal Save / Discard / Cancel
+}
+
 void CueController::startRecording()
 {
     recording = true;
@@ -1051,12 +1112,15 @@ std::vector<CueController::RecordedStart> CueController::stopRecording()
     return result;
 }
 
-CueController::GoResult CueController::triggerImpl (const Cue& cue, bool audition, int* groupEnterIndex)
+CueController::GoResult CueController::triggerImpl (const Cue& cue, bool audition, int* sequenceAfter)
 {
     int index = -1;
     CueList* listPtr = document.listContaining (cue.id, &index);
     CueList& cues = listPtr != nullptr ? *listPtr : document.cues;   // the list the cue lives in (any list / cart)
-    const bool auditionNow = isAuditionRequested (audition);
+    audition = isAuditionRequested (audition);
+
+    if (audition && ! cue.isFade() && hasLiveRun (cue))
+        return GoResult::ignored;
 
     if (cue.isControl())
         return triggerControl (cue, index, audition);
@@ -1068,8 +1132,11 @@ CueController::GoResult CueController::triggerImpl (const Cue& cue, bool auditio
 
         if (isGroupActive (cues, index))
         {
-            if (cue.group.mode == GroupMode::playlist && playlists.count (cue.id) != 0)
+            if (const auto run = playlists.find (cue.id); cue.group.mode == GroupMode::playlist && run != playlists.end())
             {
+                if (run->second.audition != audition)
+                    return GoResult::ignored;
+
                 playlistSkip (cue.id, 1);
                 status (ko ("플레이리스트 다음: ") + cueLabel (index, cue));
                 return GoResult::ignored;
@@ -1111,15 +1178,15 @@ CueController::GoResult CueController::triggerImpl (const Cue& cue, bool auditio
         }
 
         const int after = startGroup (cues, index, audition);
-        if (groupEnterIndex != nullptr && cue.group.mode == GroupMode::startFirstEnter)
-            *groupEnterIndex = after;
+        if (sequenceAfter != nullptr && cue.group.mode == GroupMode::startFirstEnter)
+            *sequenceAfter = after;
         played.insert (cue.id);
         return GoResult::started;
     }
 
     if (cue.isFade())
     {
-        if (auditionNow)
+        if (audition)
         {
             // a fade acts on the live instance of its target: an audition would alter (or stop) the real show
             status (ko ("페이드 큐는 미리듣기할 수 없습니다: ") + cueLabel (index, cue), true);
@@ -1211,6 +1278,9 @@ CueController::GoResult CueController::triggerImpl (const Cue& cue, bool auditio
             return GoResult::failed;
         }
 
+        if (audition && ! engine.isAuditioning (targetId))
+            return GoResult::ignored;
+
         const auto instance = engine.getStartOrder (targetId);
         const double secondsToBoundary = engine.finishCurrentPass (targetId, cue.devamp.stopTarget);
 
@@ -1233,6 +1303,7 @@ CueController::GoResult CueController::triggerImpl (const Cue& cue, bool auditio
             const double deadline = clock() + secondsToBoundary + 1.0;   // a stalled position (device stopped) must not wait forever
 
             if (! nextId.isNull() && boundary >= 0)
+            {
                 track (scheduler.watch ([this, targetId, instance, boundary, deadline]
                                         {
                                             if (engine.getStartOrder (targetId) != instance)
@@ -1250,7 +1321,10 @@ CueController::GoResult CueController::triggerImpl (const Cue& cue, bool auditio
 
                                             if (auto* nextList = document.listContaining (nextId, &nextIndex))
                                                 fireSequence (*nextList, nextIndex, audition);
-                                        }), cue.id);
+                                        }), cue.id, audition);
+                if (sequenceAfter != nullptr)
+                    *sequenceAfter = sequenceEnd (cues, index + 1);
+            }
         }
 
         return GoResult::started;
@@ -1258,7 +1332,7 @@ CueController::GoResult CueController::triggerImpl (const Cue& cue, bool auditio
 
     // a normal GO on a cue that is auditioning restarts it with the real output (QLab); a fade-in's floor request
     // means a fresh instance whatever the second-trigger rule says
-    if (engine.isPlaying (cue.id) && startNextAtLevelFor != cue.id && ! (engine.isAuditioning (cue.id) && ! auditionNow))
+    if (engine.isPlaying (cue.id) && startNextAtLevelFor != cue.id && ! (engine.isAuditioning (cue.id) && ! audition))
     {
         switch (cue.secondTrigger)
         {
@@ -1492,17 +1566,39 @@ std::set<juce::Uuid> CueController::familyOf (const Cue& cue) const
     return family;
 }
 
-CueController::GoResult CueController::startById (const juce::Uuid& id, bool audition, int* groupEnterIndex)
+bool CueController::hasLiveRun (const Cue& cue) const
+{
+    const auto family = familyOf (cue);
+    for (const auto& id : family)
+    {
+        if ((engine.isPlaying (id) && ! engine.isAuditioning (id)) || fadeRunner.isRunning (id) || activeDucks.count (id) != 0)
+            return true;
+        if (const auto w = waits.find (id); w != waits.end() && ! w->second.audition && clock() < w->second.endsAt)
+            return true;
+        if (const auto run = playlists.find (id); run != playlists.end() && ! run->second.audition)
+            return true;
+    }
+
+    for (const auto& p : pending)
+        if (! p.audition && (family.count (p.owner) || family.count (p.postWaitOwner)) && scheduler.isPending (p.id))
+            return true;
+
+    return false;
+}
+
+CueController::GoResult CueController::startById (const juce::Uuid& id, bool audition, int* sequenceAfter, bool recordedStart)
 {
     const auto* cue = document.findCueAnywhere (id);
 
     if (cue == nullptr)
         return GoResult::failed;   // deleted while it was waiting
 
-    const Cue copy = *cue;
-    const auto result = trigger (copy, audition, groupEnterIndex);
+    Cue copy = *cue;
+    if (recordedStart && copy.isDevamp())
+        copy.devamp.startNextCue = false;   // the boundary start has its own entry in the timeline
+    const auto result = trigger (copy, audition, sequenceAfter);
 
-    if (result != GoResult::started)
+    if (result != GoResult::started || isAuditionRequested (audition))
         return result;
 
     // a group's own fade-stop-others / duck must not hit the children it just started - nor may a control cue's hit
@@ -1528,23 +1624,33 @@ CueController::GoResult CueController::fire (const juce::Uuid& cueId, bool audit
 }
 
 CueController::GoResult CueController::scheduleStart (const juce::Uuid& id, double atSeconds, bool audition, int* scheduledId,
-                                                     StartTiming timing, int* groupEnterIndex)
+                                                     StartTiming timing, int* sequenceAfter)
 {
     if (scheduledId != nullptr)
         *scheduledId = 0;
 
     if (atSeconds <= clock())
-        return startById (id, audition, groupEnterIndex);
+        return startById (id, audition, sequenceAfter);
 
     // the start is told its own scheduler id: a restart it causes must spare what the walk puts on for this very run
     auto startId = std::make_shared<int> (0);
-    *startId = scheduler.schedule (atSeconds, [this, id, audition, startId]
-                                              {
-                                                  const juce::ScopedValueSetter<int> firing (firingStartId, *startId);
-                                                  const juce::ScopedValueSetter<juce::Uuid> firingCue (firingStartCue, id);
-                                                  startById (id, audition);
-                                              });
-    track (*startId, id, PendingKind::start, *startId);
+    *startId = scheduler.schedule (atSeconds, [this, id, audition, startId, standby = timing.devampStandby]
+    {
+        const juce::ScopedValueSetter<int> firing (firingStartId, *startId);
+        const juce::ScopedValueSetter<juce::Uuid> firingCue (firingStartCue, id);
+        int after = -1;
+        startById (id, audition, &after);
+
+        // A devamp can only reserve its continuation when it actually fires. Respect a manual move meanwhile.
+        if (after < 0 || standby.isNull() || document.settings.goKeepsStandby)
+            return;
+
+        auto& list = document.cues;
+        const int index = list.indexOf (id);
+        if (index >= 0 && list.getPlayheadIndex() == index + 1 && list.getPlayhead()->id == standby)
+            list.setPlayheadIndex (standbyAfter (list, index, after));
+    });
+    track (*startId, id, audition, PendingKind::start, *startId);
 
     // what the UI shows while the start waits: the cue's pre-wait from the moment it began, and before that the
     // post-wait of the auto-continue cue it follows (see getRunningWaits)
@@ -1554,7 +1660,6 @@ CueController::GoResult CueController::scheduleStart (const juce::Uuid& id, doub
     entry.postWaitOwner = timing.postWaitOwner;
     entry.postWaitFrom = timing.postWaitFrom;
     entry.afterStartId = timing.afterStartId;
-    entry.audition = audition;
 
     if (scheduledId != nullptr)
         *scheduledId = *startId;
@@ -1605,7 +1710,7 @@ int CueController::sequenceEnd (const CueList& cues, int index) const
     const int bound = parent >= 0 ? cues.subtreeEnd (parent) : cues.size();
     int i = index;
 
-    while (cues.get (i).continueMode != ContinueMode::none)
+    while (! cues.get (i).armed || cues.get (i).continueMode != ContinueMode::none)
     {
         const int next = cues.subtreeEnd (i);
 
@@ -1625,6 +1730,11 @@ int CueController::fireSequence (int index, bool audition)
 
 int CueController::fireSequence (CueList& cues, int index, bool audition)
 {
+    return fireSequence (cues, index, audition, false);
+}
+
+int CueController::fireSequence (CueList& cues, int index, bool audition, bool fromGo)
+{
     if (! cues.isValidIndex (index))
         return juce::jmin (juce::jmax (index, 0), cues.size());
 
@@ -1635,6 +1745,7 @@ int CueController::fireSequence (CueList& cues, int index, bool audition)
     }
 
     const DepthGuard depth (*this);   // a goto inside the sequence applies once this walk is over
+    audition = isAuditionRequested (audition);
 
     // the sequence walks the siblings of 'index' (a group counts as one cue; its children are its own business)
     const int parent = cues.parentIndexOf (index);
@@ -1663,6 +1774,9 @@ int CueController::fireSequence (CueList& cues, int index, bool audition)
         // doubled - a hotkey pressed twice is one start
         if (i == index && cue.preWaitSeconds > 0.0 && (hasPendingFor (cue.id) || isCueActive (cue.id)))
         {
+            if (audition && hasLiveRun (cue))
+                return next;
+
             const bool playing = engine.isPlaying (cue.id);
             const bool running = isCueActive (cue.id);   // playing, waiting (a wait cue), or a group with children on the go
 
@@ -1674,7 +1788,7 @@ int CueController::fireSequence (CueList& cues, int index, bool audition)
             }
 
             // a normal GO on a cue that is auditioning restarts it for real whatever its rule says (as go() / trigger() do)
-            const bool auditionRestart = playing && engine.isAuditioning (cue.id) && ! isAuditionRequested (audition);
+            const bool auditionRestart = playing && engine.isAuditioning (cue.id) && ! audition;
             const auto rule = auditionRestart ? SecondTriggerAction::hardStopRestart : cue.secondTrigger;
 
             if (rule == SecondTriggerAction::nothing)
@@ -1693,10 +1807,8 @@ int CueController::fireSequence (CueList& cues, int index, bool audition)
                     if (! c.armed)
                         continue;
 
-                    if (k == index || ! isCueActive (c.id))
-                        cancelPendingFor (c.id);
-                    else
-                        cancelPendingFor (c.id, Cancel::startsOnly);   // running (playing, a playlist on its children, a wait): only its doubled start goes, its run (steps, follow) stays
+                    if (! audition || ! hasLiveRun (c))
+                        cancelPendingFor (c.id, k == index || ! isCueActive (c.id) ? Cancel::all : Cancel::startsOnly);
 
                     if (c.continueMode != ContinueMode::autoContinue || (c.isDevamp() && c.devamp.startNextCue))
                         break;   // where the start walk ends too
@@ -1716,16 +1828,22 @@ int CueController::fireSequence (CueList& cues, int index, bool audition)
         int runId = 0;   // the scheduled start's id: the follow put on below is that run's own (a restart from it keeps it)
         const bool enter = cue.isGroup() && cue.group.mode == GroupMode::startFirstEnter
                            && cue.continueMode == ContinueMode::none;
-        int enterAfter = -1;   // belongs to this start alone; a nested group/control cannot supply its destination
-        const auto result = scheduleStart (cue.id, startAt, audition, &runId, { t, postWaitOwner, postWaitFrom, postWaitStartId },
-                                           &enterAfter);
+        const bool devampNext = cue.isDevamp() && cue.devamp.startNextCue;
+        StartTiming timing { t, postWaitOwner, postWaitFrom, postWaitStartId };
+        if (devampNext && fromGo && ! document.settings.goKeepsStandby && next < cues.size())
+            timing.devampStandby = cues.get (next).id;
+
+        int after = -1;   // belongs to this start alone; a nested group/control cannot supply its destination
+        const auto result = scheduleStart (cue.id, startAt, audition, &runId, timing, &after);
 
         if (result == GoResult::ignored)
             return next;   // the second-trigger rule acted on (or kept) the running instance: its own sequence stands, no new one is put behind it
 
         // a devamp that starts the next cue itself is its own continuation: its continue mode is ignored
-        if (cue.continueMode == ContinueMode::none || (cue.isDevamp() && cue.devamp.startNextCue))
-            return enter && (enterAfter >= 0 || runId != 0) ? groupEnterDestination (cues, i, enterAfter) : next;
+        if (devampNext)
+            return after >= 0 ? after : next;
+        if (cue.continueMode == ContinueMode::none)
+            return enter && (after >= 0 || runId != 0) ? groupEnterDestination (cues, i, after) : next;
 
         if (cue.continueMode == ContinueMode::autoContinue)
         {
@@ -1752,7 +1870,7 @@ int CueController::fireSequence (CueList& cues, int index, bool audition)
 
                                         if (auto* nextList = document.listContaining (nextId, &nextIndex))
                                             fireSequence (*nextList, nextIndex, audition);
-                                    }), id, PendingKind::observer, runId);
+                                    }), id, audition, PendingKind::observer, runId);
 
         return sequenceEnd (cues, index);
     }
@@ -1791,9 +1909,18 @@ CueController::GoResult CueController::go (bool audition, double observedSeconds
     goKeyDown = true;
     lastGoTime = now;
 
-    if (! engine.getPausedCues().empty())
+    audition = isAuditionRequested (audition);
+    const auto playing = engine.getPlayingCues();
+    bool resumed = false;
+    for (const auto& p : playing)
+        if (! p.loaded && p.paused && p.audition == audition)
+        {
+            engine.resume (p.id);
+            resumed = true;
+        }
+
+    if (resumed)
     {
-        engine.resumeAll();
         status (ko ("재개"));
         return GoResult::resumed;
     }
@@ -1803,8 +1930,8 @@ CueController::GoResult CueController::go (bool audition, double observedSeconds
         // 스페이스바 재생/일시정지: what plays is paused (a loaded cue is not playing yet); a resume is the branch above
         bool pausedAny = false;
 
-        for (const auto& p : engine.getPlayingCues())
-            if (! p.loaded && ! p.paused)
+        for (const auto& p : playing)
+            if (! p.loaded && ! p.paused && p.audition == audition)
             {
                 engine.pause (p.id);
                 pausedAny = true;
@@ -1831,7 +1958,7 @@ CueController::GoResult CueController::go (bool audition, double observedSeconds
     // a running cue that is fired again follows its second-trigger rule instead of starting a sequence
     // (unless it is auditioning and this is a normal GO: then it restarts for real)
     if (engine.isPlaying (copy.id) && copy.secondTrigger != SecondTriggerAction::hardStopRestart
-        && ! (engine.isAuditioning (copy.id) && ! isAuditionRequested (audition)))
+        && ! (engine.isAuditioning (copy.id) && ! audition))
     {
         const auto result = trigger (copy, audition);
         if (! settings.goKeepsStandby)
@@ -1842,7 +1969,7 @@ CueController::GoResult CueController::go (bool audition, double observedSeconds
     firstTriggerSeen = false;
     firstTriggerResult = GoResult::started;
     gotoApplied = false;
-    const int after = fireSequence (index, audition);
+    const int after = fireSequence (document.cues, index, audition, true);
 
     if (gotoApplied)
     {
@@ -1860,15 +1987,15 @@ CueController::GoResult CueController::go (bool audition, double observedSeconds
         // the first cue could not be started (missing file, fade / devamp target not playing ...): trigger() already
         // reported it, and that message must stay visible instead of a "GO:" line
         if (! settings.goKeepsStandby)
-            document.cues.setPlayheadIndex (juce::jmin (after, document.cues.size() - 1));
+            document.cues.setPlayheadIndex (standbyAfter (document.cues, index, after));
         return GoResult::failed;
     }
 
     if (anyStarted || ! copy.armed)
-        status ((isAuditionRequested (audition) ? ko ("오디션 GO: ") : ko ("GO: ")) + cueLabel (index, copy));
+        status ((audition ? ko ("오디션 GO: ") : ko ("GO: ")) + cueLabel (index, copy));
 
     if (! settings.goKeepsStandby)
-        document.cues.setPlayheadIndex (juce::jmin (after, document.cues.size() - 1));
+        document.cues.setPlayheadIndex (standbyAfter (document.cues, index, after));
     return GoResult::started;
 }
 

@@ -111,6 +111,7 @@ public:
 
         beginTest ("audit1212 E2b-23: cart recording keeps a playable timeline");
         cartRecording();
+        cartOnlyReplay();
 
         beginTest ("audit1212 E2b-26: Ctrl+N after a finished pre-wait cue needs no warning");
         finishedWait();
@@ -463,6 +464,33 @@ private:
         });
         expect (paired, "Recorded 2 clicks, timelines=" + juce::String (timelines) + ", loose starts=" + juce::String (looseStarts)
                 + ", start offsets (s)=" + offsets.joinIntoString (", "));
+    }
+
+    void cartOnlyReplay()
+    {
+        Session f;
+        f.document().setContainerCart (0, true, 4, 4);
+        auto* cart = child<CueCartView> (*f.main);
+        expect (cart != nullptr && f.document().isActiveCart() && f.document().getNumContainers() == 1);
+        if (cart == nullptr) return;
+        const auto a = f.effect ("A", 3.0);
+        const auto b = f.effect ("B");
+        f.cues().update (0, [] (Cue& cue) { cue.continueMode = ContinueMode::autoContinue; });
+        press (f, 'E', ctrlShift, cart);
+        clickCart (*cart, 0);
+        expect (f.engine.isPlaying (a) && ! f.engine.isPlaying (b));
+        const auto file = f.scratch.folder.getChildFile ("cart-only.enqueue");
+        expect (Access::saveAs (*f.main, file));
+        f.main->openProjectFile (file);
+        f.settle();
+        expect (! f.document().isActiveCart() && f.document().getNumContainers() == 2
+                && f.document().cueIdsOf (0) == std::vector<juce::Uuid> { a, b });
+        expect (f.cues().size() == 2 && f.cues().get (0).isGroup() && f.cues().get (1).parentId == f.cues().get (0).id);
+        f.cues().setPlayheadIndex (0);
+        press (f, Key::spaceKey);
+        f.renderUntil (secondsNow() + 1.5);
+        expect (f.controller().hasPlayed (a) && ! f.controller().hasPlayed (b) && ! f.controller().hasPendingStarts(),
+                "Reopened timeline reproduces the cart click without A's 3s pre-wait or automatic B");
     }
 
     void finishedWait()

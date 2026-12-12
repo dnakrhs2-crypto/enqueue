@@ -441,6 +441,8 @@ namespace
             cobj->setProperty ("target", c.control.targetId.isNull() ? juce::String() : c.control.targetId.toString());
             cobj->setProperty ("secondTarget", c.control.secondTargetId.isNull() ? juce::String() : c.control.secondTargetId.toString());
             cobj->setProperty ("seconds", c.control.seconds);
+            if (c.control.startTargetOnly)
+                cobj->setProperty ("startTargetOnly", true);
             obj->setProperty ("control", juce::var (cobj));
         }
 
@@ -594,6 +596,7 @@ namespace
             c.control.targetId = targetText.isNotEmpty() ? juce::Uuid (targetText) : juce::Uuid::null();
             c.control.secondTargetId = secondText.isNotEmpty() ? juce::Uuid (secondText) : juce::Uuid::null();
             c.control.seconds = (double) ctl.getProperty ("seconds", 0.0);
+            c.control.startTargetOnly = (bool) ctl.getProperty ("startTargetOnly", false);
         }
 
         if (const auto parentText = v.getProperty ("parent", "").toString(); parentText.isNotEmpty())

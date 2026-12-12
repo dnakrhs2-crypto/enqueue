@@ -113,6 +113,7 @@
     $("connection-notice").hidden = !locked;
     setText($("connection-notice"), terminal ? "QR을 다시 찍어 주세요" : "다시 연결 중");
     root.querySelectorAll("button").forEach(node => { node.disabled = locked; });
+    activeViews.forEach(view => { view.pause.disabled = locked || view.entry.item.canPause === false; });
     $("go").disabled = locked || Boolean(state.goLocked);
     rowViews.forEach(view => {
       view.node.setAttribute("aria-disabled", String(locked));

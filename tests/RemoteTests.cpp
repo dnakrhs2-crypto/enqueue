@@ -429,6 +429,28 @@ void RemoteInputTests::testAudio()
         if (! p.empty() && ! w.empty()) { expect (p.front().paused == w.front().paused); expect (p.front().fadingOut == w.front().fadingOut); }
         if (juce::String (op) == "stop") { expect (web.engine.getPlayingCues().front().fadingOut); expect (! web.controller().hasPendingFor (b)); }
     }
+    beginTest ("fade cue cards allow only stop while the audio card retains pause");
+    {
+        Fixture f;
+        const auto id = f.sound();
+        Cue fade;
+        fade.type = CueType::fade;
+        fade.fade.mode = FadeMode::fadeOut;
+        fade.fade.targetId = id;
+        fade.fade.durationSeconds = 2.0;
+        f.document().cues.add (fade);
+        f.controller().fire (id);
+        f.render();
+        f.controller().fire (fade.id);
+        remote::SnapshotModel model (f.document());
+        const auto state = model.state (remote::PlaybackSnapshot::capture (f.engine, f.controller()), false);
+        const auto items = state["playing"];
+        expect (items.size() == 2 && items[0]["id"].toString() == id.toString() && (bool) items[0]["canPause"]
+                && items[1]["id"].toString() == fade.id.toString() && ! (bool) items[1]["canPause"]);
+        expect (! ok (f.send (cueRequest (fade.id, "pause"))) && f.controller().getFadeRunner().isRunning (fade.id));
+        expect (ok (f.send (cueRequest (fade.id, "stop"))) && ! f.controller().getFadeRunner().isRunning (fade.id));
+        expect (f.engine.isPlaying (id));
+    }
     beginTest ("card stop preserves the running auto-continue follow; cart stop cancels the whole run");
     for (bool card : { true, false })
     {

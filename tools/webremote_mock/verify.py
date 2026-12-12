@@ -282,8 +282,18 @@ def protocol_gates(browser, base):
     assert received[0]["device"] == "iPad · 사파리"
     frame(fixture["lists"])
     assert page.locator("button:not(:disabled)").count() == 0, "Hello/lists do not unlock before state"
-    frame(fixture["state"])
+    # Both cards have the same fade state. Only the audio player can be paused.
+    fading = copy.deepcopy(fixture["state"])
+    for item in fading["playing"]:
+        if item["id"] in ("c11", "c12"):
+            item.update(st="fade", canPause=item["id"] == "c11")
+    frame(fading)
     connected(page)
+    audio = page.locator('.active-card[data-cue="c11"]')
+    fade = page.locator('.active-card[data-cue="c12"]')
+    expect(audio.get_by_role("button", name="일시정지", exact=True)).to_be_enabled()
+    expect(fade.get_by_role("button", name="일시정지", exact=True)).to_be_disabled()
+    expect(fade.get_by_role("button", name="×", exact=True)).to_be_enabled()
     # Returning from a hidden page waits for both ack and a later state.
     page.evaluate("window.dispatchEvent(new PageTransitionEvent('pageshow', {persisted:true}))")
     until(page, lambda: any(item["t"] == "ping" for item in received))
@@ -293,8 +303,10 @@ def protocol_gates(browser, base):
     expect(page.locator("#go")).to_be_disabled()
     frame(dict(t="ack", id=ping["id"], ok=True))
     expect(page.locator("#go")).to_be_disabled()
-    frame(fixture["state"])
+    frame(fading)
     connected(page)
+    expect(fade.get_by_role("button", name="일시정지", exact=True)).to_be_disabled()
+    frame(fixture["state"])
 
     # Mode and moved order stay authoritative; an ack alone never reorders the list.
     page.locator('[data-show="false"]').click()

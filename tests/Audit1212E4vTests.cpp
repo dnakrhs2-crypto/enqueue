@@ -141,6 +141,9 @@ public:
         quitRecording (false);
         quitRecording (true);
 
+        beginTest ("audit1212 E3-01: update installation waits for sequence recording to stop");
+        updateRecording();
+
         beginTest ("audit1212 E4v-11: table and standby identify a start target in another list");
         otherListTarget();
 
@@ -368,6 +371,7 @@ private:
             }) != nullptr, "Ctrl+S reported a successful save");
         }
         const bool dirty = f.main->hasUnsavedChanges();
+        expect (dirty == ! save, "Recorded starts count as unsaved until Ctrl+S");
 
         // Main.cpp systemRequestedQuit. Observe the final quit instead of
         // exiting the unit-test process. A cancelled prompt leaves the UI up.
@@ -376,6 +380,9 @@ private:
         dispatch();
         const bool prompted = alert() != nullptr;
         if (prompted) closeAlert();
+        if (! save)
+            expect (prompted && ! quit && f.controller().isRecording() && f.controller().getNumRecorded() == 2,
+                    "Cancelling quit preserves both starts and keeps recording");
         if (quit) f.main.reset();
         Project stored;
         expect (ProjectSerializer::load (file, stored).wasOk(), "Read the saved project after the quit request");
@@ -393,6 +400,44 @@ private:
                 + ", dirty=" + juce::String ((int) dirty) + ", prompted=" + juce::String ((int) prompted)
                 + ", quit=" + juce::String ((int) quit) + ", saved timelines=" + juce::String (timelines)
                 + ", saved starts=" + juce::String (starts));
+    }
+
+    void updateRecording()
+    {
+        Session f;
+        const auto file = f.scratch.folder.getChildFile ("update.enqueue");
+        const auto a = drop (f, wave (f.scratch, "A.wav", 0.1f));
+        expect (Access::saveAs (*f.main, file) && ! f.main->hasUnsavedChanges());
+        const auto checkInstall = [&] (bool allowed)
+        {
+            int replies = 0;
+            bool proceed = false;
+            f.main->askSaveBeforeUpdate ([&] (bool ok) { ++replies; proceed = ok; });
+            dispatch();
+            expect (alert() == nullptr && replies == 1 && proceed == allowed, "Update install decision");
+            if (alert() != nullptr) closeAlert();
+        };
+
+        press (f, 'E', ctrl | shift);
+        checkInstall (false);   // even before the first start
+        press (f, Key::spaceKey);
+        expect (f.engine.isPlaying (a));
+        f.render (1.5);
+        expect (f.main->isIdleForInterruptions() && f.controller().getNumRecorded() == 1);
+        checkInstall (false);
+        expect (f.controller().isRecording() && f.controller().getNumRecorded() == 1 && f.main->hasUnsavedChanges());
+
+        bool replaced = false;
+        f.main->confirmReplaceProjectThen ([&] { replaced = true; });
+        dispatch();
+        expect (alert() != nullptr);
+        closeAlert (1);   // Save before replacing
+        expect (replaced && ! f.controller().isRecording() && ! f.main->hasUnsavedChanges());
+        Project saved;
+        expect (ProjectSerializer::load (file, saved).wasOk() && saved.cues().size() == 3
+                && saved.cues()[1].isGroup() && saved.cues()[2].parentId == saved.cues()[1].id
+                && saved.cues()[2].control.targetId == a && saved.cues()[2].control.startTargetOnly);
+        checkInstall (true);
     }
 
     // The target column draws directly into the table. Compare its actual
@@ -569,6 +614,7 @@ private:
         {
             return b.getButtonText() == ko ("일시정지");
         });
+        expect (pause != nullptr && pause->isVisible() && ! pause->isEnabled(), "Fade card keeps its pause button disabled");
         if (pause == nullptr || ! pause->isVisible() || ! pause->isEnabled())
         {
             logMessage ("Fade card offers no pause action");

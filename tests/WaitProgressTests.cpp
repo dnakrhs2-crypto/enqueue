@@ -222,6 +222,7 @@ public:
             expectEquals ((int) waits.size(), 1);
             const auto* run = find (waits, w.id, WaitProgress::Kind::waitCue);
             expect (run != nullptr, "the wait cue's wait is not reported");
+            expect (controller.hasPendingStarts());
 
             if (run != nullptr)
             {
@@ -231,6 +232,7 @@ public:
 
             render (engine, scheduler, now, out, 50);   // 0.58 s: over
             expect (controller.getRunningWaits().empty());
+            expect (! controller.hasPendingStarts());
             stopEverything();
             document.cues.removeIndices ({ document.cues.indexOf (w.id) });
         }

@@ -126,13 +126,15 @@ juce::Result MainComponent::performRemote (uint64_t connection, const remote::Re
         return juce::Result::ok();
     }
     const juce::Uuid id (request["cue"].toString());
-    if (document.findCueAnywhere (id) == nullptr) return unavailable;
+    const auto* cue = document.findCueAnywhere (id);
+    if (cue == nullptr) return unavailable;
     if (type == "fire") fireCartCue (id);
     else if (type == "stopcue") stopCartCue (id);
     else if (type == "cue")
     {
         const auto op = request["op"].toString();
         if (op == "stop") stopActiveCue (id);
+        else if (cue->isFade()) return unavailable;
         else pauseActiveCue (id, op == "resume");
     }
     else if (type == "wait")

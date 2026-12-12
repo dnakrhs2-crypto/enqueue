@@ -104,6 +104,7 @@ struct ControlCueData
     juce::Uuid targetId = juce::Uuid::null();
     juce::Uuid secondTargetId = juce::Uuid::null();   // target kind: the new target
     double seconds = 0.0;                              // wait: length; load: file time
+    bool startTargetOnly = false;                      // recorded start: the timeline supplies the timing and subsequent starts
 
     /** Kinds that act on a target cue. */
     bool needsTarget() const noexcept { return kind != ControlKind::wait && kind != ControlKind::memo; }
