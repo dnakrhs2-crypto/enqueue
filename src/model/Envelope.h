@@ -14,6 +14,8 @@ struct EnvelopePoint
 {
     double x = 0.0;       // seconds from the region start, or a 0..1 fraction of the region when locked to the trim
     double level = 1.0;   // linear gain 0..1
+
+    bool operator== (const EnvelopePoint& other) const noexcept { return x == other.x && level == other.level; }
 };
 
 /** The integrated fade envelope drawn over the waveform (QLab's "integrated fade").
@@ -30,6 +32,11 @@ struct Envelope
     static constexpr int maxPoints = 256;
 
     bool isActive() const noexcept { return enabled && ! points.empty(); }
+
+    bool operator== (const Envelope& other) const noexcept
+    {
+        return enabled == other.enabled && linear == other.linear && lockToTrim == other.lockToTrim && points == other.points;
+    }
 
     /** Sorts by x, clamps levels to 0..1 and x to >= 0 (and <= 1 when locked), drops excess points. */
     void sanitise() noexcept

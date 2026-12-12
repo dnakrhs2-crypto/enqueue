@@ -213,6 +213,7 @@ private:
     void captureLivePluginStates (Project& project);
     /** After undo / redo: restores plugin chains and the live values changed by the restored project. */
     void reconcileChainsAfterRestore (const ProjectSnapshot& snapshot, const Project& previous);
+    void applyLiveCueChanges (const Cue* before, const Cue& cue);
     /** Plugins may report state changes right after their state was restored; ignore those for a moment. */
     void ignorePluginChangesBriefly();
     void showPluginManager();

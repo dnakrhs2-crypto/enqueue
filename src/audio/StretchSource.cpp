@@ -29,18 +29,19 @@ StretchSource::StretchSource (juce::PositionableAudioSource& source, int numChan
 
 StretchSource::~StretchSource() = default;
 
-int StretchSource::getPreRollSamples() const noexcept
+int StretchSource::getSeekSamples() const noexcept
 {
-    return impl->stretch.outputSeekLength ((float) maxRate) + 1;
+    return impl->stretch.outputSeekLength ((float) getRate());
 }
 
 void StretchSource::prepareToPlay (int samplesPerBlockExpected, double sampleRate)
 {
     maxBlock = juce::jmax (64, samplesPerBlockExpected);
-    const int capacity = (int) std::ceil (maxBlock * maxRate) + 64 + getPreRollSamples();
+    const int capacity = juce::jmax ((int) std::ceil (maxBlock * maxRate) + 1, impl->stretch.outputSeekLength ((float) maxRate));
     inputBuffer.setSize (channels, capacity, false, false, true);
     spareOutput.setSize (channels, maxBlock, false, false, true);
-    upstream.prepareToPlay (maxBlock, sampleRate);
+    upstream.setNextReadPosition (position.load (std::memory_order_relaxed));
+    upstream.prepareToPlay (getSeekSamples() + (int) std::ceil (maxBlock * getRate()), sampleRate);
     prepared = true;
     seekTo (position.load (std::memory_order_relaxed));
     pendingSeek.store (-1, std::memory_order_release);   // the seek just happened: the first block must not redo it
@@ -69,11 +70,10 @@ void StretchSource::seekTo (juce::int64 newPosition)
     if (! prepared)
         return;
 
-    const double r = rate.load (std::memory_order_relaxed);
-    const int preRoll = juce::jmin (inputBuffer.getNumSamples(), impl->stretch.outputSeekLength ((float) r) + 1);
-
-    // the upstream delivers silence before 0, so a pre-roll from a negative position is fine
-    upstream.setNextReadPosition (newPosition - preRoll);
+    // outputSeek aligns the first output to the FIRST supplied sample. The upstream stays
+    // ahead by this input latency, while position tracks only the audio actually delivered.
+    const int preRoll = getSeekSamples();
+    upstream.setNextReadPosition (newPosition);
     pull (preRoll);
 
     for (int c = 0; c < channels; ++c)

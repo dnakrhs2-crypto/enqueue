@@ -157,7 +157,12 @@ public:
                 logMessage ("Document committed " + juce::String (f.document().patches.front().numCueOutputs) + " cue outputs");
             };
             f.document().addListener (&witness);
-            checkOutputCount (f, 32);
+            if (auto* grid = checkOutputCount (f, 32))
+            {
+                grid->findParentComponentOfClass<juce::DialogWindow>()->closeButtonPressed();
+                dispatch();
+                checkSavedPatch (f);
+            }
             f.document().removeListener (&witness);
             return;
         }
@@ -216,6 +221,35 @@ private:
         expectEquals (f.document().patches.front().numCueOutputs, count, "document cue outputs");
         expectEquals (grid->getMatrix().numInputs(), count, "visible routing rows");
         return grid;
+    }
+
+    void checkSavedPatch (EditorFixture& f)
+    {
+        auto& doc = f.document();
+        auto wide = AudioPatch::makeDefault ("Wide");
+        wide.numCueOutputs = 128;
+        wide.setRouting (127, 1, -9.0);
+        doc.setPatches ({ AudioPatch::fromVar (wide.toVar()), doc.patches.front() });
+        f.engine.setPatches (doc.patches);
+        auto* window = f.dialog (CommandIDs::audioPatches);
+        if (! require (window != nullptr, "open a saved 128-output patch")) return;
+        auto* grid = gridOn (*window, ko ("패치 라우팅"));
+        auto* list = child<juce::ListBox> (*window);
+        auto* viewport = grid != nullptr ? grid->findParentComponentOfClass<juce::Viewport>() : nullptr;
+        if (! require (viewport != nullptr && list != nullptr && grid->getMatrix().numInputs() == 128
+                       && grid->getMatrix().crosspointDb[127][1] == -9, "last saved routing row")) return;
+        viewport->setViewPosition (0, grid->getHeight());
+        click (*grid, cell (1, 128));
+        if (! require (press (*grid, Key ('4', 0, '4')), "edit last row without Return")) return;
+        click (*list, list->getRowPosition (1, true).getCentre());
+        dispatch();
+        expect (doc.patches[0].routing (127, 0) == -4 && doc.patches[0].routing (127, 1) == -9
+                && grid->getMatrix().numInputs() == 32 && doc.patches[1].routing (31, 31) == 0,
+                "commit to row 128 and display the 32-output patch with its default diagonal");
+        click (*list, list->getRowPosition (0, true).getCentre());
+        dispatch();
+        expect (grid->getMatrix().numInputs() == 128 && grid->getMatrix().crosspointDb[127][0] == -4,
+                "reselect the wide patch");
     }
 
     void switchPatches()
@@ -290,6 +324,28 @@ private:
                     + ", rows stored " + juce::String (storedRows)
                     + ", inputs 0.25/0.125, output peaks " + out.text());
         expect (out.left == 0 && out.right == 0, "neither input should reach the device");
+
+        auto* reset = child<juce::TextButton> (*page, [] (auto& b) { return b.getButtonText() == ko ("기본 레벨로"); });
+        if (! require (reset != nullptr && f.row (0) && tab (f.inspector(), ko ("레벨")) == page, "return to the running mic")) return;
+        click (*reset, reset->getLocalBounds().getCentre());
+        dispatch();
+        const auto restored = f.peaks (inputs.getArrayOfReadPointers());
+        expect (restored.left > 0 && restored.right > 0, "restore both default routes during playback");
+        for (const auto point : { cell (0, 1), cell (2, 0) })
+        {
+            click (*grid, point);
+            if (! require (press (*grid, Key ('3', 0, '3')), "adjust an input or output")) return;
+            auto* editor = child<juce::TextEditor> (*grid);
+            if (! require (editor != nullptr && press (*editor, Key (Key::returnKey)), "commit -3 dB")) return;
+        }
+        click (*mute, mute->getLocalBounds().getCentre());
+        dispatch();
+        const auto muted = f.peaks (inputs.getArrayOfReadPointers());
+        expect (muted.left == 0 && muted.right == 0 && f.engine.isPlaying (id), "silence both routes without stopping the mic");
+        AudioEngine::LiveState live;
+        const auto& levels = f.document().cues.get (0).levels;
+        expect (f.engine.getLiveState (id, live) && levels.inputDb[0] == -3 && levels.outputDb[1] == -3
+                && live.levels.inputDb[0] == -3 && live.levels.outputDb[1] == -3, "silence keeps input and output gains");
     }
 
     void editAfterVolume()
@@ -330,6 +386,35 @@ private:
         expect (live.gainDb == -12 && std::abs (after.left - before.left * LevelMatrix::linear (-1)) < 0.00001f
                 && juce::approximatelyEqual (after.right, before.right),
                 "only output 1 should get quieter");
+
+        Cue fade;
+        fade.type = CueType::fade;
+        fade.fade.targetId = music.id;
+        fade.fade.mainActive = false;
+        fade.fade.curve.domain = AudioDomain::decibel;
+        fade.fade.levels.resize (2, 2);
+        fade.fade.resizeActive (2, 2);
+        fade.fade.levels.outputDb[1] = -9;
+        fade.fade.setOutputActive (1, true);
+        if (! require (fades.start (fade), "fade output 2 independently")) return;
+        f.now += fade.fade.durationSeconds;
+        fades.tick();
+        if (! require (f.engine.getLiveState (music.id, live) && live.levels.outputDb[1] == -9, "output 2 faded")) return;
+        if (! require (menuItem (*grid, 1, ko ("갱 1")), "assign a gang while playing")) return;
+        expect (f.engine.getLiveState (music.id, live) && live.gainDb == -12 && live.levels.outputDb[1] == -9,
+                "gang assignment must leave the playing levels alone");
+        click (*grid, cell (1, 0));
+        if (! require (press (*grid, Key (Key::deleteKey)), "mute output 1")) return;
+        auto* trimPage = tab (f.inspector(), ko ("트림"));
+        auto* trim = trimPage != nullptr ? child<juce::Slider> (*trimPage, [] (auto& s)
+        {
+            return s.getSliderStyle() == juce::Slider::LinearHorizontal;
+        }) : nullptr;
+        if (! require (trim != nullptr, "main trim slider")) return;
+        trim->setValue (-3, juce::sendNotificationSync);
+        expect (f.engine.getLiveState (music.id, live) && live.trim.mainDb == -3 && live.gainDb == -12
+                && LevelMatrix::isSilent (live.levels.outputDb[0]) && live.levels.outputDb[1] == -9,
+                "editing another output and trim must preserve both completed fades");
     }
 
     void deleteSecondCue()
@@ -384,6 +469,23 @@ private:
         expect (displayed == 0 ? stored.isNull() && preview.left == 0 && preview.right == 0
                                : stored == doc.patches.front().id && preview.left > 0 && preview.right > 0,
                 "a displayed default patch must be saved and audible, or the selector must show no patch");
+
+        doc.settings.auditionPatchId = juce::Uuid();   // the previously selected patch has been deleted
+        window = f.dialog (CommandIDs::workspaceSettings);
+        page = window != nullptr ? tab (*window, ko ("오디오")) : nullptr;
+        patches = page != nullptr ? child<juce::ComboBox> (*page, [&] (auto& box)
+        {
+            return box.getItemText (0) == doc.patches.front().name;
+        }) : nullptr;
+        if (! require (patches != nullptr && patches->getSelectedId() == 0, "no selection after patch deletion")) return;
+        patches->setSelectedId (patches->getItemId (0), juce::sendNotificationSync);
+        window->closeButtonPressed();
+        dispatch();
+        if (! require (doc.settings.auditionPatchId == doc.patches.front().id && f.row (0)
+                       && f.shortcut (Key ('V', juce::ModifierKeys::altModifier, 'v')) && f.engine.isAuditioning (sound.id),
+                       "select the first patch explicitly and audition")) return;
+        const auto selected = f.peaks();
+        expect (selected.left > 0 && selected.right > 0, "explicitly selected patch is audible");
     }
 
     void unchangedGain()
@@ -406,11 +508,37 @@ private:
         const auto after = f.document().cues.get (0).gainDb;
         logMessage ("Main +6 dB, F2 text '" + text + "', after Return " + juce::String (after) + " dB");
         expectEquals (after, 6.0, "opening and closing the editor should keep the gain");
+
+        f.document().cues.update (0, [] (Cue& c)
+        {
+            c.gainDb = 6.04;
+            c.levels.mainGang = c.levels.outputGang[0] = 1;
+            c.levels.outputDb[0] = -3.0;
+        });
+        if (! require (press (*grid, Key (Key::F2Key)), "Return kept focus on the cell")) return;
+        editor = child<juce::TextEditor> (*grid);
+        if (! require (editor != nullptr && press (*editor, Key (Key::returnKey)), "close the rounded value")) return;
+        const auto cue = f.document().cues.get (0);
+        expect (cue.gainDb == 6.04 && cue.levels.outputDb[0] == -3, "preserve precision and the other gang member");
+
+        f.command (CommandIDs::go);
+        auto replaceMain = [&] (const juce::String& value, double expected)
+        {
+            click (*grid, cell (0, 0));
+            if (! press (*grid, Key (Key::F2Key))) return false;
+            auto* field = child<juce::TextEditor> (*grid);
+            AudioEngine::LiveState live;
+            return field != nullptr && enterText (*field, value) && f.engine.getLiveState (cue.id, live)
+                && live.gainDb == expected && live.levels.outputDb[0] == expected;
+        };
+        expect (replaceMain ("6", -6), "unsigned entry lowers the live main and its gang");
+        expect (replaceMain ("+6", 6), "explicit positive entry raises them");
+        expect (replaceMain ("", LevelMatrix::silentDb), "clearing the value silences them");
     }
 
-    bool menuItem (Grid& grid, int output, const juce::String& label)
+    bool menuItem (Grid& grid, int output, const juce::String& label, int row = 0)
     {
-        click (grid, cell (output, 0), juce::ModifierKeys::rightButtonModifier);
+        click (grid, cell (output, row), juce::ModifierKeys::rightButtonModifier);
         auto* menu = Component::getCurrentlyModalComponent();
         if (menu == nullptr) return false;
         for (auto* item : menu->getChildren())
@@ -468,6 +596,21 @@ private:
         if (! require (out.left > 0, "cue output 1 reaches device 1")) return;
         logMessage ("Patch 1->2 dB " + juce::String (before) + " -> " + juce::String (after) + ", device peaks " + out.text());
         expect (after == AudioPatch::defaultRoutingDb (0, 1) && out.right == 0, "device 2 must remain silent");
+
+        grid = checkOutputCount (f, 1);
+        if (grid == nullptr) return;
+        {
+            // JUCE takes keyboard modifiers from the current state, mouse buttons from the peer.
+            const juce::ScopedValueSetter<juce::ModifierKeys> alt (juce::ModifierKeys::currentModifiers, juce::ModifierKeys::altModifier);
+            click (*grid, cell (2, 1), juce::ModifierKeys::leftButtonModifier, 2);
+        }
+        dispatch();
+        if (! require (f.document().patches.front().routing (0, 1) == 0, "Alt-double-click connects device 2")) return;
+        if (! require (menuItem (*grid, 1, ko ("갱 1"), 1) && menuItem (*grid, 2, ko ("갱 1"), 1)
+                       && menuItem (*grid, 1, ko ("기본값으로"), 1), "reset the patch gang from the diagonal")) return;
+        const auto& patch = f.document().patches.front();
+        expect (patch.routing (0, 0) == 0 && LevelMatrix::isSilent (patch.routing (0, 1)),
+                "each ganged crosspoint gets its own patch default");
     }
 };
 

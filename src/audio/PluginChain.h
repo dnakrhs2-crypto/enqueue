@@ -60,7 +60,7 @@ public:
         bool isMissing() const noexcept { return plugin == nullptr; }
     };
 
-    /** Clears every plugin's delay lines / tails (AudioProcessor::reset), from the audio thread after a panic. */
+    /** Message thread, while not processing: clear the host and plugin delay lines / tails. */
     void resetProcessing() noexcept;
 
     struct Listener

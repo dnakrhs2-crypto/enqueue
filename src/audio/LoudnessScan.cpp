@@ -1,5 +1,6 @@
 #include "audio/LoudnessScan.h"
 
+#include "audio/CueFileInfo.h"
 #include "audio/LoudnessMeter.h"
 #include "audio/MediaFoundationAudioFormat.h"
 #include "model/SafeFileWrite.h"
@@ -143,7 +144,7 @@ LoudnessScanResult LoudnessScan::measure (juce::AudioFormatManager& formatsToUse
                                           const std::function<void()>& pace)
 {
     LoudnessScanResult result;
-    std::unique_ptr<juce::AudioFormatReader> reader (formatsToUse.createReaderFor (file));
+    auto reader = openCueReader (formatsToUse, file);
 
     if (keepGoing && ! keepGoing())
         return {};   // the open itself may have waited on a share: an exit meanwhile wants nothing more
@@ -458,7 +459,7 @@ void LoudnessScan::loadCache()
         key.startMs = (juce::int64) item.getProperty ("start", 0);
         key.endMs = (juce::int64) item.getProperty ("end", -1);
 
-        if (key.path.isEmpty())
+        if (key.path.isEmpty() || (key.path.endsWithIgnoreCase (".mp3") && ! (bool) item.getProperty ("mp3Frames", false)))
             continue;
 
         Entry entry;
@@ -503,6 +504,8 @@ void LoudnessScan::saveCache()
             object->setProperty ("lufs", entry.result.integratedLufs);
             object->setProperty ("peak", entry.result.peakDb);
             object->setProperty ("seconds", entry.result.seconds);
+            if (key.path.endsWithIgnoreCase (".mp3"))
+                object->setProperty ("mp3Frames", true);   // older measurements may have used a first-frame estimate
             list.add (juce::var (object));
         }
     }

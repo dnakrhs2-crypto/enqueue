@@ -31,10 +31,11 @@ juce::int64 RegionLoopSource::Layout::totalLength() const noexcept
     if (numRuns == 0 || regionLength <= 0)
         return 0;
 
-    if (hasEndlessRun() || sequenceCount < 0)
+    if (hasEndlessRun())
         return infiniteLength;
 
-    return sequenceLength() * (juce::int64) sequenceCount;
+    const auto length = sequenceLength();
+    return sequenceCount < 0 && length > 0 ? infiniteLength : length * (juce::int64) sequenceCount;
 }
 
 RegionLoopSource::Location RegionLoopSource::Layout::locate (juce::int64 pos) const noexcept
@@ -447,7 +448,10 @@ juce::int64 RegionLoopSource::virtualPositionFor (juce::int64 fileSample, const 
         if (r.count == 0 || r.length <= 0)
             continue;
 
-        if (fileSample >= r.fileStart && fileSample < r.fileStart + r.length)
+        if (fileSample < r.fileStart)
+            return base;   // the edit skipped the current place: start the next playable slice, on its first pass
+
+        if (fileSample < r.fileStart + r.length)
         {
             const int pass = r.count < 0 ? std::max (0, where.pass) : std::clamp (where.pass, 0, r.count - 1);
             return base + (juce::int64) pass * r.length + (fileSample - r.fileStart);
@@ -459,7 +463,7 @@ juce::int64 RegionLoopSource::virtualPositionFor (juce::int64 fileSample, const 
         base += r.length * (juce::int64) r.count;
     }
 
-    return std::max<juce::int64> (0, std::min (base, std::max<juce::int64> (0, l.totalLength() - 1)));
+    return base;   // the next sequence pass, or the end if no material remains
 }
 
 bool RegionLoopSource::playsStraightThrough() const noexcept

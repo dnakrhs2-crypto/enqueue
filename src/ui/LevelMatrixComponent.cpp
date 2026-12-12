@@ -255,15 +255,7 @@ void LevelMatrixComponent::setGang (const CellRef& c, int gang) noexcept
 
 double LevelMatrixComponent::defaultValue (const CellRef& c) const noexcept
 {
-    if (c.kind == Kind::cross)
-    {
-        if (matrix.numInputs() == 1)
-            return c.out < 2 ? 0.0 : LevelMatrix::silentDb;
-
-        return c.in == c.out ? 0.0 : LevelMatrix::silentDb;
-    }
-
-    return 0.0;
+    return c.kind == Kind::cross ? matrix.defaultCrosspoint (c.in, c.out) : 0.0;
 }
 
 double LevelMatrixComponent::clampLevel (double db) const noexcept
@@ -293,12 +285,13 @@ void LevelMatrixComponent::forEachCell (const std::function<void (const CellRef&
     }
 }
 
-juce::String LevelMatrixComponent::textFor (double db) const
+juce::String LevelMatrixComponent::textFor (double db, bool forEditing) const
 {
     if (LevelMatrix::isSilent (db) || db < minDb)
-        return juce::String::fromUTF8 ("-\xE2\x88\x9E");   // -∞
+        return forEditing ? juce::String() : juce::String::fromUTF8 ("-\xE2\x88\x9E");   // -∞
 
-    return juce::String (db, 1);
+    const auto text = juce::String (db, 1);
+    return forEditing && db > 0.0 ? "+" + text : text;
 }
 
 //==============================================================================
@@ -591,7 +584,7 @@ bool LevelMatrixComponent::keyPressed (const juce::KeyPress& key)
 
     if (key == juce::KeyPress::returnKey || key == juce::KeyPress::F2Key)
     {
-        beginTyping (textFor (getValue (selected)));
+        beginTyping();
         return true;
     }
 
@@ -619,9 +612,13 @@ void LevelMatrixComponent::beginTyping (const juce::String& initial)
     typingEditor->setInputRestrictions (8, "0123456789.-+");
     typingEditor->setJustification (juce::Justification::centredRight);
     typingEditor->setFont (Palette::monoFont (Palette::fieldValueSize));
-    typingEditor->setText (initial.startsWithChar ('-') && initial.length() > 1 && ! juce::CharacterFunctions::isDigit (initial[1]) ? juce::String() : initial, false);
+    originalText.reset();
+    if (initial.isEmpty())   // F2 / Return edits the displayed value. A typed digit starts a replacement.
+        originalText = textFor (getValue (selected), true);
+
+    typingEditor->setText (originalText.value_or (initial), false);
     typingEditor->setCaretPosition (typingEditor->getText().length());
-    typingEditor->onReturnKey = [this] { commitTyping(); };
+    typingEditor->onReturnKey = [this] { grabKeyboardFocus(); commitTyping(); };
     typingEditor->onEscapeKey = [this]
     {
         typingEditor.reset();
@@ -642,6 +639,13 @@ void LevelMatrixComponent::commitTyping()
     const auto text = typingEditor->getText().trim();
     typingEditor.reset();
 
+    if (originalText && text == *originalText)
+    {
+        // The display rounds to tenths and the other members of a gang may have different values.
+        if (onTypingCancelled) onTypingCancelled();
+        return;
+    }
+
     if (! selected.isValid())
         return;
 
@@ -660,7 +664,6 @@ void LevelMatrixComponent::commitTyping()
     const double clamped = clampLevel (value);
     forEachInGang (selected, [this, clamped] (const CellRef& c) { setValue (c, clamped); });   // a typed value goes to the whole gang
     repaint();
-    grabKeyboardFocus();
     notify (true);
 }
 
@@ -693,10 +696,11 @@ void LevelMatrixComponent::showGangMenu (const CellRef& cell)
 
         if (result >= 100 && result <= 100 + LevelMatrix::maxGang)
             safeThis->setGang (cell, result - 100);
-        else if (result == 200)
-            safeThis->setValue (cell, safeThis->defaultValue (cell));
-        else if (result == 201)
-            safeThis->setValue (cell, LevelMatrix::silentDb);
+        else if (result == 200 || result == 201)
+            safeThis->forEachInGang (cell, [grid = safeThis.getComponent(), result] (const CellRef& c)
+            {
+                grid->setValue (c, result == 200 ? grid->defaultValue (c) : LevelMatrix::silentDb);
+            });
         else if (result == 300)
         {
             safeThis->toggleActive (cell);

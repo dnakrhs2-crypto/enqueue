@@ -450,6 +450,102 @@ public:
             expectWithinAbsoluteError (blocksToSeconds (loud), 0.2, blocksToSeconds (2));
         }
 
+        beginTest ("a timed LOAD keeps the file position across gain and trim edits, an explicit earlier click wins");
+        {
+            Cue cue;
+            cue.file = tone;
+            cue.audio.startSeconds = 0.1;
+            expect (engine.load (cue, 0.4));
+            cue.gainDb = -6.0;
+            engine.refreshLoadedCue (cue);
+            cue.audio.startSeconds = 0.2;
+            engine.refreshLoadedCue (cue);
+            engine.renderBlock (out, blockSize);
+            engine.reapFinishedPlayers();
+            const auto waiting = engine.getPlayingCues();
+            expectEquals ((int) waiting.size(), 1);
+            if (! waiting.empty())
+            {
+                expect (waiting.front().loaded);
+                expectWithinAbsoluteError (waiting.front().filePositionSeconds, 0.5, 1.0e-6);
+            }
+            AudioEngine::PlayOptions click;
+            click.explicitStart = true;
+            click.startSeconds = 0.05;
+            expect (engine.play (cue, click));
+            engine.renderBlock (out, blockSize);
+            const auto playing = engine.getPlayingCues().front();
+            expectWithinAbsoluteError (playing.filePositionSeconds, 0.25 + blocksToSeconds (1), 1.0e-6);
+            expectWithinAbsoluteError (playing.positionSeconds, 0.05 + blocksToSeconds (1), 1.0e-6);
+            expectWithinAbsoluteError (rms (out), 0.177f, 0.005f);
+            engine.stop (cue.id);
+            engine.renderBlock (out, blockSize);
+            engine.reapFinishedPlayers();
+
+            expect (engine.load (cue));
+            cue.audio.startSeconds = 0.05;
+            engine.refreshLoadedCue (cue);
+            expect (engine.play (cue));
+            engine.renderBlock (out, blockSize);
+            engine.reapFinishedPlayers();
+            expectWithinAbsoluteError (engine.getPlayingCues().front().filePositionSeconds, 0.05 + blocksToSeconds (1), 1.0e-6);
+            engine.stop (cue.id);
+            engine.renderBlock (out, blockSize);
+            engine.reapFinishedPlayers();
+        }
+
+        beginTest ("paused seek follows the live trim and the current pass without opening the pause gate");
+        {
+            Cue cue;
+            cue.file = tone;
+            cue.audio.startSeconds = 0.2;
+            cue.audio.endSeconds = 0.5;
+            cue.audio.playCount = 3;
+            expect (engine.play (cue));
+            engine.pause (cue.id);
+            engine.renderBlock (out, blockSize);
+            engine.seekToFraction (cue.id, 0.5);
+            engine.renderBlock (out, blockSize);
+            expectEquals (engine.getPlayingCues().front().passIndex, 1);
+            engine.setLiveRegion (cue.id, 0.1, 0.9);
+            engine.seekToFileSeconds (cue.id, 0.8);
+            engine.renderBlock (out, blockSize);
+            const auto paused = engine.getPlayingCues().front();
+            expect (paused.paused);
+            expectEquals (paused.passIndex, 1);
+            expectWithinAbsoluteError (paused.filePositionSeconds, 0.8, 1.0e-6);
+            expectWithinAbsoluteError (paused.positionSeconds, 1.5, 1.0e-6);
+            expectWithinAbsoluteError (rms (out), 0.0f, 1.0e-6f);
+            engine.setLiveRegion (cue.id, 0.85, 0.9);
+            engine.renderBlock (out, blockSize);
+            expectWithinAbsoluteError (engine.getPlayingCues().front().filePositionSeconds, 0.85, 1.0e-6);
+            engine.stop (cue.id);
+            engine.renderBlock (out, blockSize);
+            engine.reapFinishedPlayers();
+        }
+
+        beginTest ("moving a skipped slice across the playhead advances to the next slice, a click in the gap is ignored");
+        {
+            Cue cue;
+            cue.file = tone;
+            cue.audio.slices = { { 0.4, 0 }, { 0.6, 1 } };
+            expect (engine.play (cue));
+            engine.seekToFileSeconds (cue.id, 0.3);
+            engine.renderBlock (out, blockSize);
+            engine.setLiveSlices (cue.id, { { 0.2, 0 }, { 0.6, 1 } }, 1);
+            engine.renderBlock (out, blockSize);
+            engine.seekToFileSeconds (cue.id, 0.4);
+            engine.renderBlock (out, blockSize);
+            const auto afterMove = engine.getPlayingCues();
+            expectEquals ((int) afterMove.size(), 1);
+            if (! afterMove.empty())
+                expectWithinAbsoluteError (afterMove.front().filePositionSeconds, 0.6 + blocksToSeconds (2), 1.0e-6);
+            engine.setLiveSlices (cue.id, { { 0.2, 0 } }, 1);
+            engine.renderBlock (out, blockSize);
+            engine.reapFinishedPlayers();
+            expect (! engine.isPlaying (cue.id));
+        }
+
         beginTest ("the disk read-ahead path plays the same region and loops");
         {
             AudioEngine buffered (65536);          // real background read-ahead thread, as in the app
@@ -486,6 +582,36 @@ public:
             expect (! buffered.isPlaying (cue.id));
             expectWithinAbsoluteError (blocksToSeconds (loud), 0.6, blocksToSeconds (3));
             buffered.shutdown();
+        }
+
+        beginTest ("pitch-preserving starts and seeks into silence do not replay the preceding sound");
+        {
+            Cue cue;
+            cue.file = tone;
+            cue.audio.preservePitch = true;
+            cue.audio.rate = 0.5;
+            cue.audio.envelope.enabled = true;
+            cue.audio.envelope.points = { { 0, 1 }, { 0.49, 1 }, { 0.5, 0 }, { 1, 0 } };
+            AudioEngine buffered (65536);
+            buffered.prepare (sampleRate, blockSize);
+            expect (buffered.load (cue, 0.5));
+            expect (buffered.play (cue));
+            buffered.renderBlock (out, blockSize);
+            expectWithinAbsoluteError (out.getMagnitude (0, blockSize), 0.0f, 1.0e-6f);
+            buffered.shutdown();
+
+            expect (engine.play (cue));
+            engine.renderBlock (out, blockSize);
+            expectGreaterThan (rms (out), 0.1f);
+            engine.seekToFileSeconds (cue.id, 0.5);
+            for (int i = 0; i < 10; ++i)
+            {
+                engine.renderBlock (out, blockSize);
+                expectWithinAbsoluteError (out.getMagnitude (0, blockSize), 0.0f, 1.0e-6f);
+            }
+            engine.stop (cue.id);
+            engine.renderBlock (out, blockSize);
+            engine.reapFinishedPlayers();
         }
 
         beginTest ("pitch preserved at 2x: the length halves and 440 Hz stays; varispeed moves it to 880 Hz");
@@ -653,6 +779,8 @@ public:
             juce::String error;
             expect (! engine.play (none, &error));
             expect (error.isNotEmpty());
+            none.audio.infiniteLoop = true;
+            expect (! engine.play (none, &error));
 
             beginTest ("slice markers sanitise: sorted, min gap, clamped counts, serialised");
             Cue messy;

@@ -1,3 +1,6 @@
+#include "audio/CueFileInfo.h"
+#include "audio/LoudnessScan.h"
+
 #include <juce_audio_formats/juce_audio_formats.h>
 
 #include <cmath>
@@ -314,6 +317,34 @@ public:
 
                 expectEquals (wrong, 0);
             }
+        }
+
+        beginTest ("the cue and loudness scan agree with the original Xing count on a tagged copy without its Xing frame");
+        {
+            juce::AudioFormatManager formats;
+            formats.registerBasicFormats();
+            const auto originalFile = asset.getSiblingFile ("lsf24k_vbr.mp3");
+            auto tagged = openCueReader (formats, originalFile);
+            juce::MemoryBlock vbr;
+            if (tagged != nullptr && originalFile.loadFileAsData (vbr) && vbr.getSize() > 192)
+            {
+                // The 64 kbps Xing header is 192 bytes. Keep the 211 audio frames and add an ID3v2 title.
+                const juce::uint8 title[] = { 'I', 'D', '3', 3, 0, 0, 0, 0, 0, 14, 'T', 'I', 'T', '2', 0, 0, 0, 4, 0, 0, 0, 'C', 'u', 't' };
+                juce::MemoryBlock clip (title, sizeof (title));
+                clip.append (static_cast<const char*> (vbr.getData()) + 192, vbr.getSize() - 192);
+                juce::TemporaryFile copy (".mp3");
+                expect (copy.getFile().replaceWithData (clip.getData(), clip.getSize()));
+                Cue cue;
+                cue.file = copy.getFile();
+                refreshCueFileInfo (formats, cue);
+                const auto measured = LoudnessScan::measure (formats, cue.file, 0, -1);
+                expectEquals (tagged->lengthInSamples, (juce::int64) 211 * 576);
+                expectWithinAbsoluteError (cue.durationSeconds, 211 * 576 / 24000.0, 1.0e-6);
+                expectWithinAbsoluteError (measured.seconds, cue.durationSeconds, 1.0e-6);
+                expect (measured.valid);
+            }
+            else
+                expect (false, "missing VBR recording");
         }
 
         // tests/assets/lsf24k_vbr.mp3: 5 s stereo 24 kHz, LAME VBR (-q:a 4) via ffmpeg: silence, a tremolo chord from 2 s to

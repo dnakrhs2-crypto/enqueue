@@ -10,6 +10,9 @@
 namespace gocue
 {
 
+/** All cue readers use the same decoded sample count, including MP3s without a duration tag. */
+std::unique_ptr<juce::AudioFormatReader> openCueReader (juce::AudioFormatManager& formats, const juce::File& file);
+
 /** Refreshes the runtime file facts of a cue: fileMissing and (for readable files) durationSeconds. */
 inline void refreshCueFileInfo (juce::AudioFormatManager& formats, Cue& cue)
 {
@@ -18,7 +21,7 @@ inline void refreshCueFileInfo (juce::AudioFormatManager& formats, Cue& cue)
     if (cue.fileMissing || cue.file == juce::File())
         return;
 
-    std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (cue.file));
+    auto reader = openCueReader (formats, cue.file);
 
     if (reader != nullptr && reader->sampleRate > 0.0)
     {

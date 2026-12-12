@@ -248,6 +248,8 @@ namespace
             if (refreshing)
                 return;
 
+            // JUCE delivers the text editor's focus loss after the list selection changes.
+            routingGrid.commitTyping();
             selected = lastRowSelected;
             refreshDetails();
         }
@@ -292,24 +294,25 @@ namespace
             rebuildCueOutputRows (p);
             rebuildDeviceOutputRows (p);
 
-            LevelMatrix routing;
-            routing.resize (p->numCueOutputs, juce::jmax (2, deviceOutputs));
+            LevelMatrix matrix;
+            matrix.routing = LevelMatrix::Routing::patch;
+            matrix.resize (p->numCueOutputs, juce::jmax (2, deviceOutputs));
 
-            for (int k = 0; k < p->numCueOutputs; ++k)
-                for (int m = 0; m < routing.numOutputs(); ++m)
-                    routing.crosspointDb[(size_t) k][(size_t) m] = p->routing (k, m);
+            for (int k = 0; k < matrix.numInputs(); ++k)
+                for (int m = 0; m < matrix.numOutputs(); ++m)
+                    matrix.crosspointDb[(size_t) k][(size_t) m] = p->routing (k, m);
 
             juce::StringArray inputNames, outputNames;
 
-            for (int k = 0; k < p->numCueOutputs; ++k)
+            for (int k = 0; k < matrix.numInputs(); ++k)
                 inputNames.add (p->cueOutputName (k));
 
-            for (int m = 0; m < routing.numOutputs(); ++m)
+            for (int m = 0; m < matrix.numOutputs(); ++m)
                 outputNames.add (ko ("장치 ") + juce::String (m + 1));
 
             routingGrid.setLabels (inputNames, outputNames);
             routingGrid.setLimits (document.settings.minLevelDb, document.settings.maxLevelDb);
-            routingGrid.setLevels (p->mainDb, routing);
+            routingGrid.setLevels (p->mainDb, matrix);
             layoutPages();
         }
 
@@ -517,6 +520,7 @@ namespace
 
         void addPatch()
         {
+            routingGrid.commitTyping();
             auto p = AudioPatch::makeDefault (ko ("패치 ") + juce::String (document.patches.size() + 1));
             document.patches.push_back (p);
             selected = (int) document.patches.size() - 1;
@@ -526,6 +530,7 @@ namespace
 
         void duplicatePatch()
         {
+            routingGrid.commitTyping();
             const auto* p = current();
 
             if (p == nullptr)
@@ -543,6 +548,7 @@ namespace
 
         void removePatch()
         {
+            routingGrid.commitTyping();
             if (current() == nullptr || document.patches.size() <= 1)
                 return;
 
@@ -554,6 +560,7 @@ namespace
 
         void resetRouting()
         {
+            routingGrid.commitTyping();
             auto* p = current();
 
             if (p == nullptr)

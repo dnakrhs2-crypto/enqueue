@@ -1392,12 +1392,12 @@ public:
 
         defaultsButton.setButtonText (ko ("기본 레벨로"));
         defaultsButton.setWantsKeyboardFocus (false);
-        defaultsButton.onClick = [this] { applyToLevels (ko ("기본 레벨로"), [] (Cue& c) { c.gainDb = 0.0; c.levels.setDefaults(); }); };
+        defaultsButton.onClick = [this] { applyToLevels (ko ("기본 레벨로"), &LevelMatrix::setDefaults, true); };
         addAndMakeVisible (defaultsButton);
 
         silenceButton.setButtonText (ko ("전부 무음"));
         silenceButton.setWantsKeyboardFocus (false);
-        silenceButton.onClick = [this] { applyToLevels (ko ("전부 무음"), [] (Cue& c) { c.levels.silenceCrosspoints(); }); };
+        silenceButton.onClick = [this] { applyToLevels (ko ("전부 무음"), &LevelMatrix::silenceCrosspoints, false); };
         addAndMakeVisible (silenceButton);
 
         styleLabel (hint, ko ("드래그 = 레벨 (Shift = 0.1 dB) · 더블클릭 = 기본값 · 숫자 입력 (부호 없으면 음수, 빈칸 = 무음) · 우클릭 = 갱 · 재생 중에도 즉시 반영. 행 = 파일 채널, 열 = 패치의 큐 출력 (귀퉁이 표시 = 장치에 연결 안 됨)"), 13.0f);
@@ -1458,7 +1458,7 @@ public:
         shownId = cue->id;
         const auto& patch = document.patchForCue (*cue);
         LevelMatrix m = cue->levels;
-        const int inputs = cue->numChannels > 0 ? cue->numChannels : (m.numInputs() > 0 ? m.numInputs() : 2);
+        const int inputs = inputCount (*cue);
         m.resize (inputs, patch.numCueOutputs);
 
         juce::StringArray inputNames, outputNames;
@@ -1518,33 +1518,44 @@ private:
         document.perform (name, [this, index, mutator] { cues.update (index, mutator); }, { coalesceKey, false });
     }
 
-    void pushLive (const Cue& cue)
+    static int inputCount (const Cue& cue)
     {
-        engine.setLiveGainDb (cue.id, cue.gainDb);
-        engine.setLiveLevels (cue.id, cue.levels, cue.trim);
+        if (cue.isMic())
+            return cue.mic.numInputs;
+
+        return cue.numChannels > 0 ? cue.numChannels : (cue.levels.numInputs() > 0 ? cue.levels.numInputs() : 2);
     }
 
-    void applyToLevels (const juce::String& name, const std::function<void (Cue&)>& mutator)
+    void applyToLevels (const juce::String& name, const std::function<void (LevelMatrix&)>& change, bool resetMain)
     {
         const auto* cue = cues.getSelected();
 
-        if (cue == nullptr || ! editable)
+        if (cue == nullptr || refreshing || ! editable)
             return;
 
+        const auto id = cue->id;
         const int outputs = document.cueOutputsFor (*cue);
-        edit (name, [mutator, outputs] (Cue& c)
+        edit (name, [change, outputs, resetMain] (Cue& c)
         {
-            if (c.levels.numInputs() > 0)
-                c.levels.resize (c.levels.numInputs(), outputs);
-
-            mutator (c);
+            c.levels.resize (inputCount (c), outputs);
+            change (c.levels);
+            if (resetMain)
+                c.gainDb = 0.0;
         });
 
-        if (const auto* updated = cues.getSelected())
-            pushLive (*updated);
+        if (resetMain)
+            engine.setLiveGainDb (id, 0.0);
+        engine.editLiveLevelMatrix (id, change);
     }
 
-    void commitLevels (double mainDb, const LevelMatrix& m, bool finished)
+    static void applyChanges (std::vector<double>& live, const std::vector<double>& before, const std::vector<double>& after)
+    {
+        for (size_t i = 0; i < juce::jmin (live.size(), after.size()); ++i)
+            if (before[i] != after[i])
+                live[i] = after[i];
+    }
+
+    void commitLevels (double mainDb, LevelMatrix m, bool finished)
     {
         // the grid keeps showing (and committing to) the cue the edit started on, even if the selection moved
         // meanwhile (auto-follow, playhead lock); a finished edit releases it
@@ -1555,12 +1566,36 @@ private:
 
         const Cue& cue = cues.get (index);
         const auto id = cue.id;
-        const auto trimCopy = cue.trim;
+        const bool mainChanged = cue.gainDb != mainDb;
+        auto before = cue.levels;
+        before.resize (m.numInputs(), m.numOutputs());   // compare with the same defaults the grid displayed
+        const bool matrixChanged = before != m;
         editing = ! finished;
-        document.perform (ko ("레벨 변경"), [this, index, mainDb, m] { cues.update (index, [mainDb, m] (Cue& c) { c.gainDb = mainDb; c.levels = m; }); },
-                          { "levels:" + id.toString(), false });
-        engine.setLiveGainDb (id, mainDb);
-        engine.setLiveLevels (id, m, trimCopy);
+        if (mainChanged || matrixChanged)
+        {
+            document.perform (ko ("레벨 변경"), [&]
+            {
+                cues.update (index, [&] (Cue& c)
+                {
+                    c.gainDb = mainDb;
+                    if (matrixChanged)
+                        c.levels = m;
+                });
+            }, { "levels:" + id.toString(), false });
+
+            // A completed fade belongs to the playing instance. Gang assignments have no audio effect.
+            if (mainChanged)
+                engine.setLiveGainDb (id, mainDb);
+
+            if (before.inputDb != m.inputDb || before.outputDb != m.outputDb || before.crosspointDb != m.crosspointDb)
+                engine.editLiveLevelMatrix (id, [&] (LevelMatrix& live)
+                {
+                    applyChanges (live.inputDb, before.inputDb, m.inputDb);
+                    applyChanges (live.outputDb, before.outputDb, m.outputDb);
+                    for (int i = 0; i < juce::jmin (live.numInputs(), m.numInputs()); ++i)
+                        applyChanges (live.crosspointDb[(size_t) i], before.crosspointDb[(size_t) i], m.crosspointDb[(size_t) i]);
+                });
+        }
         if (finished) refresh();
     }
 
@@ -1744,7 +1779,7 @@ private:
 
         document.perform (ko ("트림 변경"), [this, index, t] { cues.update (index, [t] (Cue& c) { c.trim = t; }); },
                           { "trim:" + id.toString(), false });
-        engine.setLiveLevels (id, cue->levels, t);
+        engine.setLiveTrim (id, t);
     }
 
     ProjectDocument& document;

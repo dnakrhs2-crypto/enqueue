@@ -6,6 +6,7 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #include <functional>
+#include <optional>
 #include <vector>
 
 namespace gocue
@@ -41,8 +42,10 @@ public:
     double getMainDb() const noexcept { return mainDb; }
     const LevelMatrix& getMatrix() const noexcept { return matrix; }
     bool isTyping() const noexcept { return typingEditor != nullptr; }
+    /** Finish a pending edit before switching the owner of the grid, without moving focus. */
+    void commitTyping();
 
-    /** A cancelled text edit releases the owner's selection guard without changing levels. */
+    /** A cancelled or unchanged edit releases the owner's selection guard without changing levels. */
     std::function<void()> onTypingCancelled;
 
     /** Every change (drag steps included). 'finished' is false while dragging: coalesce those. */
@@ -89,12 +92,11 @@ private:
     double clampLevel (double db) const noexcept;
     void forEachCell (const std::function<void (const CellRef&)>& fn) const;
     void applyDelta (double deltaDb, bool finished);
-    void beginTyping (const juce::String& initial);
-    void commitTyping();
+    void beginTyping (const juce::String& initial = {});
     /** Applies 'fn' to the cell and, when it is ganged, to every cell of the same gang. */
     void forEachInGang (const CellRef& cell, const std::function<void (const CellRef&)>& fn) const;
     void showGangMenu (const CellRef& c);
-    juce::String textFor (double db) const;
+    juce::String textFor (double db, bool forEditing = false) const;
     void notify (bool finished);
 
     double mainDb = 0.0;
@@ -117,6 +119,7 @@ private:
     double lastDragDelta = 0.0;
     bool dragging = false;
     std::unique_ptr<juce::TextEditor> typingEditor;
+    std::optional<juce::String> originalText;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (LevelMatrixComponent)
 };

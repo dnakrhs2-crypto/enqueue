@@ -197,6 +197,8 @@ struct Slice
 
     static constexpr double minGapSeconds = 0.05;
     static constexpr int maxCount = 9999;
+
+    bool operator== (const Slice& other) const noexcept { return seconds == other.seconds && playCount == other.playCount; }
 };
 
 /** Playback settings of an audio cue (QLab "Time & Loops"). */

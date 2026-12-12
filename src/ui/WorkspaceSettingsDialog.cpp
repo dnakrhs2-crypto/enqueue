@@ -391,9 +391,6 @@ namespace
                     selected = i + 1;
             }
 
-            if (selected == 0 && ! document.patches.empty())
-                selected = 1;
-
             patchBox.setSelectedId (selected, juce::dontSendNotification);
             patchBox.setEnabled (document.settings.audition == WorkspaceSettings::Audition::alternatePatch);
         }

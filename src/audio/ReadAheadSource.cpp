@@ -35,7 +35,7 @@ void ReadAheadSource::prepareToPlay (int samplesPerBlockExpected, double sampleR
     prepared.store (true, std::memory_order_release);
 
     // fill enough to start cleanly, then hand the rest to the thread
-    const juce::int64 wanted = juce::jmin ((juce::int64) ringSize / 2, (juce::int64) (sampleRate > 0.0 ? sampleRate / 4.0 : 11025.0));
+    const auto wanted = juce::jmin (ringSize / 2, juce::jmax (samplesPerBlockExpected, (int) (sampleRate / 4.0)));
 
     for (int guard = 0; guard < 64 && getNumSamplesReady() < wanted; ++guard)
         if (! fillChunk())

@@ -99,6 +99,7 @@ target_sources(GoCueCore INTERFACE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/audio/RegionLoopSource.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/audio/ReadAheadSource.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/audio/CuePlayer.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/audio/CueFileInfo.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/audio/HighQualityResampler.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/audio/AudioEngine.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/audio/LoudnessMeter.cpp
