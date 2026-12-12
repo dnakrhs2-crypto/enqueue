@@ -306,7 +306,7 @@ void PluginChainComponent::runEdit (const juce::String& name, const std::functio
 
 void PluginChainComponent::openEditor (int index)
 {
-    if (chain == nullptr || index < 0 || index >= chain->getNumSlots())
+    if (! isEnabled() || chain == nullptr || index < 0 || index >= chain->getNumSlots())
         return;
 
     auto& slot = chain->getSlot (index);

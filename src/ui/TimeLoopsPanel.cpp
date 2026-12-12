@@ -200,6 +200,10 @@ void TimeLoopsPanel::commitSlices (const std::vector<Slice>& slices, int firstCo
     if (cue == nullptr)
         return;
 
+    // Every drag update already reached both the document and the running cue.
+    if (finished && cue->audio.firstSliceCount == firstCount && cue->audio.slices == slices)
+        return;
+
     const auto key = finished ? juce::String() : "slices:" + cue->id.toString();   // a drag is one undo step; add / delete / count are their own
     const auto id = cue->id;
     updateSelected (ko ("슬라이스"), [slices, firstCount] (Cue& c)

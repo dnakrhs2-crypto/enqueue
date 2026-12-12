@@ -3487,7 +3487,7 @@ void MainComponent::showAlert (const juce::String& title, const juce::String& me
 
 void MainComponent::updateTransportStandby()
 {
-    transport.setStandbyCue (document.cues.getPlayheadIndex(), document.cues.getPlayhead());
+    transport.setStandbyCue (document.cues.getPlayheadIndex(), document.getStandbyCue());
     auto context = document.getContainerInfo (document.getActiveContainer()).name;
     if (document.settings.lockPlayheadToSelection)
         context << ko (" · 플레이헤드 잠금");

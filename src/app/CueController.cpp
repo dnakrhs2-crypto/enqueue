@@ -1906,8 +1906,11 @@ CueController::GoResult CueController::go (bool audition, double observedSeconds
         return GoResult::rejectedDoubleGo;
     }
 
-    goKeyDown = true;
-    lastGoTime = now;
+    const auto acceptGo = [this, now]
+    {
+        goKeyDown = true;
+        lastGoTime = now;
+    };
 
     audition = isAuditionRequested (audition);
     const auto playing = engine.getPlayingCues();
@@ -1921,6 +1924,7 @@ CueController::GoResult CueController::go (bool audition, double observedSeconds
 
     if (resumed)
     {
+        acceptGo();   // the resume above is per output kind (E2-01): no resumeAll here
         status (ko ("재개"));
         return GoResult::resumed;
     }
@@ -1939,19 +1943,18 @@ CueController::GoResult CueController::go (bool audition, double observedSeconds
 
         if (pausedAny)
         {
+            acceptGo();
             status (ko ("일시정지"));
             return GoResult::paused;
         }
     }
 
-    if (document.isActiveCart())
-        return GoResult::nothingSelected;   // a cart has no playhead: its buttons fire cues
-
-    const auto* cue = document.cues.getPlayhead();
+    const auto* cue = document.getStandbyCue();
 
     if (cue == nullptr)
         return GoResult::nothingSelected;
 
+    acceptGo();
     const int index = document.cues.getPlayheadIndex();
     const Cue copy = *cue;
 

@@ -197,8 +197,7 @@
           observeClock(message.now, lastMessage);
           gotHello = true;
           setText($("pc-name"), message.pc);
-          setText($("project-name"), message.project ? ` · ${message.project}` : "");
-          $("project-identity").title = `${message.pc}${message.project ? ` · ${message.project}` : ""}`;
+          showProject(message.project);
           send("hi", { device: deviceName() }, true);
           break;
         case "lists":
@@ -349,11 +348,18 @@
     return after === cues.length || cues[after].depth < cues[index].depth;
   }
 
+  function showProject(project) {
+    const suffix = project ? ` · ${project}` : "";
+    setText($("project-name"), suffix);
+    $("project-identity").title = $("pc-name").textContent + suffix;
+  }
+
   function receiveLists(message) {
     const skipFollow = Boolean(drag) || listTouching || performance.now() < fingerScrollUntil;
     cancelDrag();
     if (renderedTab) scrollPositions.set(renderedTab, { list: listScroll.scrollTop, cart: $("cart-scroll").scrollTop });
     lists = message;
+    showProject(message.project);
     applyMode(message.mode);
     if (pendingMove && lists.gen > pendingMove.gen && moveReflected(pendingMove)) clearPendingMove();
     renderTabs();

@@ -87,8 +87,8 @@ void WaveformView::setCue (const Cue* newCue)
 
     if (cueChanged)
     {
-        selectedPoint = -1;
-        hoverPoint = -1;
+        selectPoint (-1);
+        clearHover();
         cursor = juce::jlimit (0.0, fileLength(), regionStart());
 
         if (! fileChanged)
@@ -97,6 +97,9 @@ void WaveformView::setCue (const Cue* newCue)
 
     if (selectedPoint >= (int) cue.audio.envelope.points.size())
         selectedPoint = -1;
+
+    if (selectedSlice >= (int) cue.audio.slices.size())
+        selectedSlice = -1;
 
     repaint();
 }
@@ -593,7 +596,7 @@ void WaveformView::addSliceAtCursor()
 
     for (int i = 0; i < (int) cue.audio.slices.size(); ++i)
         if (juce::approximatelyEqual (cue.audio.slices[(size_t) i].seconds, t))
-            selectedSlice = i;
+            selectSlice (i);
 
     commitSlices (true);
     repaint();
@@ -793,8 +796,7 @@ void WaveformView::mouseDown (const juce::MouseEvent& e)
 
     if (const int slice = findSliceNear (e.position); slice == -2 || slice >= 0)
     {
-        selectedSlice = slice;
-        selectedPoint = -1;
+        selectSlice (slice);
         drag = slice >= 0 ? Drag::sliceMarker : Drag::none;
         repaint();
         return;
@@ -816,7 +818,7 @@ void WaveformView::mouseDown (const juce::MouseEvent& e)
     {
         if (hoverPoint >= 0)
         {
-            selectedPoint = hoverPoint;
+            selectPoint (hoverPoint);
             drag = Drag::envelopePoint;
             repaint();
             return;
@@ -832,11 +834,11 @@ void WaveformView::mouseDown (const juce::MouseEvent& e)
             cue.audio.envelope.points.push_back (p);
             cue.audio.envelope.sanitise();
 
-            selectedPoint = -1;
+            selectPoint (-1);
 
             for (int i = 0; i < (int) cue.audio.envelope.points.size(); ++i)
                 if (juce::approximatelyEqual (cue.audio.envelope.points[(size_t) i].x, p.x))
-                    selectedPoint = i;
+                    selectPoint (i);
 
             drag = Drag::envelopePoint;
             envelopeDirty = true;
@@ -846,11 +848,10 @@ void WaveformView::mouseDown (const juce::MouseEvent& e)
     }
 
     cursor = juce::jlimit (0.0, fileLength(), timeForX (e.position.x));
-    selectedPoint = -1;
+    selectPoint (-1);
 
     if (onSeekPlay)
         onSeekPlay (cursor);   // a plain click plays from here (a running cue jumps)
-    selectedSlice = -1;
     repaint();
 }
 
@@ -1072,14 +1073,14 @@ bool WaveformView::keyPressed (const juce::KeyPress& key)
     {
         if (key.isKeyCode (juce::KeyPress::leftKey))
         {
-            selectedPoint = selectedPoint < 0 ? numPoints - 1 : juce::jmax (0, selectedPoint - 1);
+            selectPoint (selectedPoint < 0 ? numPoints - 1 : juce::jmax (0, selectedPoint - 1));
             repaint();
             return true;
         }
 
         if (key.isKeyCode (juce::KeyPress::rightKey))
         {
-            selectedPoint = selectedPoint < 0 ? 0 : juce::jmin (numPoints - 1, selectedPoint + 1);
+            selectPoint (selectedPoint < 0 ? 0 : juce::jmin (numPoints - 1, selectedPoint + 1));
             repaint();
             return true;
         }

@@ -203,6 +203,11 @@ public:
         retargetFade();
         undoMarkerDrag();
         lockedPlugin();
+        replaceInFileField();
+        keyboardPointSelection();
+        switchWhileTyping();
+        switchPatchFields();
+        undoCurveDrag();
     }
 
 private:
@@ -509,6 +514,136 @@ private:
             trace += ", undo 2 = " + juce::String (marker(), 4);
         logMessage (trace);
         expectWithinAbsoluteError (once, start, 0.001, "restore after one Ctrl+Z");
+    }
+
+    void replaceInFileField()
+    {
+        beginTest ("E5b-11 file field replaces only the selected audio cue, show mode locks it");
+        InspectorFixture f;
+        const auto original = f.addSound();
+        const auto replacement = f.scratch.folder.getChildFile ("Replacement.wav");
+        auto* page = f.tab (ko ("기본"));
+        auto* field = page != nullptr ? child<juce::Label> (*page, [&] (auto& l)
+            { return l.getText() == original.file.getFullPathName(); }) : nullptr;
+        if (! require (field != nullptr && original.file.copyFileTo (replacement), "audio file field")) return;
+        const auto p = f.main->getLocalPoint (field, field->getLocalBounds().getCentre());
+        auto& cues = f.document().cues;
+        expect (f.drop (p, { replacement.getFullPathName() }) && cues.size() == 1
+                && cues.get (0).id == original.id && cues.get (0).file == replacement);
+        expect (f.command (CommandIDs::toggleShowMode));
+        f.drop (p, { original.file.getFullPathName() });
+        expect (cues.size() == 1 && cues.get (0).file == replacement);
+    }
+
+    void keyboardPointSelection()
+    {
+        beginTest ("E5b-14 after M, arrows and Backspace edit only the chosen envelope point");
+        InspectorFixture f;
+        f.addSound();
+        auto& cues = f.document().cues;
+        cues.update (0, [] (Cue& c)
+        {
+            c.audio.envelope.enabled = c.audio.envelope.lockToTrim = true;
+            c.audio.envelope.points = { { 0, 1 }, { 0.75, 0.5 }, { 1, 1 } };
+        });
+        auto* wave = f.waveform();
+        if (! require (wave != nullptr, "waveform")) return;
+        pointer (*wave, { wave->getWidth() * 0.25f, wave->getHeight() * 0.75f });
+        if (! require (f.shortcut ('M', 0) && cues.get (0).audio.slices.size() == 1, "M adds a marker")) return;
+        expect (f.shortcut (Key::rightKey, 0) && f.shortcut (Key::rightKey, 0) && f.shortcut (Key::backspaceKey, 0));
+        const auto& audio = cues.get (0).audio;
+        expect (audio.slices.size() == 1 && audio.envelope.points.size() == 2
+                && audio.envelope.points.front().x == 0 && audio.envelope.points.back().x == 1);
+    }
+
+    void switchWhileTyping()
+    {
+        beginTest ("E5b-15 switching rows commits mic, wait, group and fade edits to their original cue once");
+        InspectorFixture f;
+        auto& doc = f.document();
+        auto& cues = doc.cues;
+        const auto sound = f.addSound();
+        Cue mic, wait, group, fade;
+        mic.type = CueType::mic;
+        wait.type = CueType::control;
+        wait.control.kind = ControlKind::wait;
+        group.type = CueType::group;
+        group.group.mode = GroupMode::playlist;
+        group.group.crossfade = true;
+        fade.type = CueType::fade;
+        fade.fade.targetId = sound.id;
+        for (const auto& cue : { mic, wait, group, fade }) cues.add (cue);
+        auto edit = [&] (int row, const char* pageName, const char* label, const char* value)
+        {
+            const int depth = doc.getHistory().getUndoDepth();
+            if (! f.row (row)) return false;
+            auto* page = f.tab (ko (pageName));
+            if (page == nullptr) return false;
+            auto* field = label != nullptr ? labelled<Editor> (*page, ko (label)) : child<Editor> (*page);
+            return type (field, value, false) && f.row (0) && doc.getHistory().getUndoDepth() == depth + 1;
+        };
+        expect (edit (1, "입력", "첫 입력 채널", "4") && cues.get (1).mic.firstInput == 3, "mic input");
+        expect (edit (2, "동작", "대기 시간", "7.5") && cues.get (2).control.seconds == 7.5, "wait");
+        expect (edit (3, "그룹", nullptr, "8") && cues.get (3).group.crossfadeSeconds == 8, "playlist crossfade");
+        expect (edit (4, "페이드", "시간", "3.5") && cues.get (4).fade.durationSeconds == 3.5, "fade duration");
+
+        beginTest ("E5b-15 undo discards pending typing even while the field has focus");
+        if (! require (f.row (2), "select wait")) return;
+        auto* page = f.tab (ko ("동작"));
+        auto* field = page != nullptr ? labelled<Editor> (*page, ko ("대기 시간")) : nullptr;
+        if (! require (type (field, "12") && type (field, "19", false), "commit 12 and type 19")) return;
+        expect (doc.undo() && f.row (0) && cues.get (2).control.seconds == 7.5 && doc.canRedo());
+
+        beginTest ("E5b-15 a linked playhead change commits the duck level to the cue that was being edited");
+        cues.update (0, [] (Cue& c) { c.duck.enabled = true; });
+        cues.setLockPlayheadToSelection (true);
+        page = f.tab (ko ("트리거"));
+        field = page != nullptr ? labelled<Editor> (*page, ko ("레벨 (dB, 음수 = 덕)")) : nullptr;
+        if (! require (type (field, "-9", false), "edit duck level")) return;
+        const double micLevel = cues.get (1).duck.levelDb;
+        cues.setPlayheadIndex (1);
+        dispatch();
+        expect (cues.getSelectedIndex() == 1 && cues.get (0).duck.levelDb == -9 && cues.get (1).duck.levelDb == micLevel);
+    }
+
+    void switchPatchFields()
+    {
+        beginTest ("E5b-15 patch name and output count survive a row click without Enter");
+        InspectorFixture f;
+        auto& doc = f.document();
+        doc.setPatches ({ AudioPatch::makeDefault ("A"), AudioPatch::makeDefault ("B") });
+        f.engine.setPatches (doc.patches);
+        f.command (CommandIDs::audioPatches);
+        dispatch();
+        auto* dialog = Component::getCurrentlyModalComponent();
+        auto* list = dialog != nullptr ? child<juce::ListBox> (*dialog) : nullptr;
+        if (! require (list != nullptr && type (labelled<Editor> (*dialog, ko ("이름")), "Renamed", false),
+                       "edit A")) return;
+        pointer (*list, list->getRowPosition (1, true).getCentre().toFloat());
+        expect (doc.patches[0].name == "Renamed" && doc.patches[1].name == "B");
+        const int count = doc.patches[0].numCueOutputs;
+        if (! require (type (labelled<Editor> (*dialog, ko ("큐 출력 개수 (1~128)")), "8", false), "edit B")) return;
+        pointer (*list, list->getRowPosition (0, true).getCentre().toFloat());
+        expect (doc.patches[0].numCueOutputs == count && doc.patches[1].numCueOutputs == 8);
+    }
+
+    void undoCurveDrag()
+    {
+        beginTest ("E5b-25 one undo restores a custom fade curve after a point drag");
+        InspectorFixture f;
+        auto& doc = f.document();
+        Cue fade;
+        fade.type = CueType::fade;
+        fade.fade.curve.shape = CurveShape::custom;
+        fade.fade.curve.points = { { 0, 0 }, { 0.5, 0.5 }, { 1, 1 } };
+        doc.cues.add (fade);
+        auto* page = f.tab (ko ("커브"));
+        auto* editor = page != nullptr ? child<CurveEditor> (*page) : nullptr;
+        auto* canvas = editor != nullptr ? editor->getComponentAt (editor->getLocalBounds().getCentre()) : nullptr;
+        if (! require (canvas != nullptr && canvas != editor, "curve canvas")) return;
+        const auto middle = canvas->getLocalBounds().toFloat().getCentre();
+        pointer (*canvas, middle, 1, middle.translated (40, -20));
+        expect (doc.cues.get (0).fade.curve.points[1].x > 0.5 && doc.undo() && doc.cues.get (0).fade.curve == fade.fade.curve);
     }
 
     static bool menuItem (const juce::String& title)

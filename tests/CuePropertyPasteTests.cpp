@@ -160,6 +160,24 @@ public:
             expectWithinAbsoluteError (audio.fade.durationSeconds, 5.0, 1e-12);
         }
 
+        beginTest ("default properties keep both retarget IDs and the destination mic inputs");
+        {
+            Cue from, to;
+            from.type = to.type = CueType::control;
+            from.control.kind = to.control.kind = ControlKind::target;
+            const juce::Uuid fade, music;
+            to.control.targetId = fade;
+            to.control.secondTargetId = music;
+            CuePropertyPaste::apply (from, to, {});
+            expect (to.control.targetId == fade && to.control.secondTargetId == music);
+
+            from.type = to.type = CueType::mic;
+            to.mic.firstInput = 4;
+            to.mic.numInputs = 2;
+            CuePropertyPaste::apply (from, to, {});
+            expect (to.mic.firstInput == 4 && to.mic.numInputs == 2);
+        }
+
         beginTest ("the new-cue template copies settings but not identity, name, number, file, hotkey or wall clock");
         {
             WorkspaceSettings settings;
