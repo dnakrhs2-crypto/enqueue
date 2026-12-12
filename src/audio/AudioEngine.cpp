@@ -1432,20 +1432,30 @@ void AudioEngine::setLiveSlices (const juce::Uuid& cueId, const std::vector<Slic
 
 void AudioEngine::setLiveLevels (const juce::Uuid& cueId, const LevelMatrix& levels, const TrimLevels& trim)
 {
-    updateLiveLevelFields (cueId, &levels, &trim);
+    forEachUnfinishedPlayer (cueId, [&] (CuePlayer& p) { p.setLiveLevels (levels, trim); });
 }
 
 void AudioEngine::setLiveLevelMatrix (const juce::Uuid& cueId, const LevelMatrix& levels)
 {
-    updateLiveLevelFields (cueId, &levels, nullptr);
+    forEachUnfinishedPlayer (cueId, [&] (CuePlayer& p) { p.setLiveLevels (levels, p.getLiveTrim()); });
+}
+
+void AudioEngine::editLiveLevelMatrix (const juce::Uuid& cueId, const std::function<void (LevelMatrix&)>& edit)
+{
+    forEachUnfinishedPlayer (cueId, [&] (CuePlayer& p)
+    {
+        auto levels = p.getLiveLevels();
+        edit (levels);
+        p.setLiveLevels (levels, p.getLiveTrim());
+    });
 }
 
 void AudioEngine::setLiveTrim (const juce::Uuid& cueId, const TrimLevels& trim)
 {
-    updateLiveLevelFields (cueId, nullptr, &trim);
+    forEachUnfinishedPlayer (cueId, [&] (CuePlayer& p) { p.setLiveLevels (p.getLiveLevels(), trim); });
 }
 
-void AudioEngine::updateLiveLevelFields (const juce::Uuid& cueId, const LevelMatrix* levels, const TrimLevels* trim)
+void AudioEngine::forEachUnfinishedPlayer (const juce::Uuid& cueId, const std::function<void (CuePlayer&)>& apply)
 {
     // the matrix copies and gain tables allocate: done outside the lock the audio callback shares
     // (players are only destroyed on this thread, so the pointers stay valid)
@@ -1461,8 +1471,7 @@ void AudioEngine::updateLiveLevelFields (const juce::Uuid& cueId, const LevelMat
     }
 
     for (int i = 0; i < count; ++i)
-        found[i]->setLiveLevels (levels != nullptr ? *levels : found[i]->getLiveLevels(),
-                                trim != nullptr ? *trim : found[i]->getLiveTrim());
+        apply (*found[i]);
 }
 
 juce::int64 AudioEngine::getStartOrder (const juce::Uuid& cueId) const

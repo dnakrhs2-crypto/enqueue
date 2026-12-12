@@ -193,6 +193,8 @@ public:
     void setLiveLevels (const juce::Uuid& cueId, const LevelMatrix& levels, const TrimLevels& trim);
     /** Change only the matrix, preserving each instance's own trim. Message thread. */
     void setLiveLevelMatrix (const juce::Uuid& cueId, const LevelMatrix& levels);
+    /** Apply a partial edit to each instance's own matrix (a running fade and a LOAD can differ). */
+    void editLiveLevelMatrix (const juce::Uuid& cueId, const std::function<void (LevelMatrix&)>& edit);
     /** Change only the trim, preserving each instance's own matrix. Message thread. */
     void setLiveTrim (const juce::Uuid& cueId, const TrimLevels& trim);
 
@@ -317,8 +319,8 @@ public:
 private:
     /** Under lock, immediately before committing a fresh or loaded player. */
     void handOverCueChain (CuePlayer& next);
-    /** A null field keeps each player's own live value; allocations stay outside the audio lock. */
-    void updateLiveLevelFields (const juce::Uuid& cueId, const LevelMatrix* levels, const TrimLevels* trim);
+    /** Visit playing and loaded instances on the message thread, outside the audio lock. */
+    void forEachUnfinishedPlayer (const juce::Uuid& cueId, const std::function<void (CuePlayer&)>& apply);
 
     void audioDeviceIOCallbackWithContext (const float* const* inputChannelData, int numInputChannels,
                                            float* const* outputChannelData, int numOutputChannels,

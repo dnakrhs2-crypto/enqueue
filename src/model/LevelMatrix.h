@@ -20,6 +20,10 @@ struct LevelMatrix
     static constexpr int maxOutputs = 128;
     static constexpr int maxGang = 8;
 
+    // Only the patch editor uses cue outputs as rows. Stored cue matrices always use file / mic inputs.
+    enum class Routing { cue, patch };
+    Routing routing = Routing::cue;
+
     std::vector<double> inputDb, outputDb;
     std::vector<std::vector<double>> crosspointDb;   // [input][output]
     int mainGang = 0;
@@ -34,8 +38,9 @@ struct LevelMatrix
     /** Rounds to the editor's 0.1 dB step and clamps into [silentDb, maxDb]; below silentDb becomes silentDb. */
     static double clampDb (double db) noexcept;
 
-    /** Sets the size, keeping existing levels. New crosspoints follow the default routing:
-        a mono input feeds outputs 1-2 at 0 dB, otherwise input n -> output n at 0 dB, the rest silent. */
+    /** Diagonal at 0 dB, plus output 2 for mono cues only. */
+    double defaultCrosspoint (int input, int output) const noexcept;
+    /** Sets the size, keeping existing levels. New crosspoints follow the default routing. */
     void resize (int newInputs, int newOutputs);
     /** Back to the default routing (all inputs / outputs 0 dB, diagonal crosspoints). */
     void setDefaults();

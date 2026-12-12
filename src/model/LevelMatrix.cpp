@@ -56,17 +56,17 @@ double LevelMatrix::clampDb (double db) noexcept
     return juce::jlimit (silentDb, maxDb, std::round (db * 10.0) / 10.0);
 }
 
-static double defaultCrosspoint (int numInputs, int input, int output) noexcept
+double LevelMatrix::defaultCrosspoint (int input, int output) const noexcept
 {
-    if (numInputs == 1)
-        return output < 2 ? 0.0 : LevelMatrix::silentDb;
+    if (routing == Routing::cue && numInputs() == 1)
+        return output < 2 ? 0.0 : silentDb;
 
-    return input == output ? 0.0 : LevelMatrix::silentDb;
+    return input == output ? 0.0 : silentDb;
 }
 
 void LevelMatrix::resize (int newInputs, int newOutputs)
 {
-    newInputs = juce::jlimit (0, maxInputs, newInputs);
+    newInputs = juce::jlimit (0, routing == Routing::patch ? maxOutputs : maxInputs, newInputs);
     newOutputs = juce::jlimit (0, maxOutputs, newOutputs);
     const int oldInputs = numInputs();
     const int oldOutputs = numOutputs();
@@ -79,7 +79,7 @@ void LevelMatrix::resize (int newInputs, int newOutputs)
     crosspointGang.resize ((size_t) newInputs);
 
     // a mono file that becomes stereo (or the reverse) re-derives its default routing
-    const bool routingChanged = (oldInputs == 1) != (newInputs == 1);
+    const bool routingChanged = routing == Routing::cue && ((oldInputs == 1) != (newInputs == 1));
 
     for (int in = 0; in < newInputs; ++in)
     {
@@ -90,7 +90,7 @@ void LevelMatrix::resize (int newInputs, int newOutputs)
         gangRow.resize ((size_t) newOutputs, 0);
 
         for (int out = keep; out < newOutputs; ++out)
-            row[(size_t) out] = defaultCrosspoint (newInputs, in, out);
+            row[(size_t) out] = defaultCrosspoint (in, out);
     }
 }
 
@@ -102,7 +102,7 @@ void LevelMatrix::setDefaults()
 
     for (int in = 0; in < ins; ++in)
         for (int out = 0; out < outs; ++out)
-            crosspointDb[(size_t) in][(size_t) out] = defaultCrosspoint (ins, in, out);
+            crosspointDb[(size_t) in][(size_t) out] = defaultCrosspoint (in, out);
 }
 
 void LevelMatrix::silenceCrosspoints()
@@ -148,7 +148,7 @@ void LevelMatrix::sanitise() noexcept
 
 bool LevelMatrix::operator== (const LevelMatrix& o) const noexcept
 {
-    return inputDb == o.inputDb && outputDb == o.outputDb && crosspointDb == o.crosspointDb
+    return routing == o.routing && inputDb == o.inputDb && outputDb == o.outputDb && crosspointDb == o.crosspointDb
         && mainGang == o.mainGang && inputGang == o.inputGang && outputGang == o.outputGang && crosspointGang == o.crosspointGang;
 }
 
@@ -270,7 +270,7 @@ LevelMatrix LevelMatrix::fromVar (const juce::var& v)
         row.resize ((size_t) outs);
 
         for (int out = had; out < outs; ++out)
-            row[(size_t) out] = defaultCrosspoint (ins, in, out);
+            row[(size_t) out] = m.defaultCrosspoint (in, out);
 
         m.crosspointGang[(size_t) in].resize ((size_t) outs, 0);
     }
