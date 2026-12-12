@@ -92,6 +92,15 @@ public:
 
         beginTest ("audit1212 E2a-09: undo in another list keeps B on standby for GO");
         undoInOtherList();
+
+        beginTest ("Close targets an armed cart cue and its sequence without switching tabs");
+        closeInCart();
+
+        beginTest ("Renumber reuses selected numbers but rejects a conflict with a cart or another generated number");
+        renumberRange();
+
+        beginTest ("Undo and redo a tab reorder with an independent standby and multiple selected cues");
+        undoTabMove();
     }
 
 private:
@@ -340,6 +349,56 @@ private:
                 "Open on disabled A: " + observed (f, a, b, peak));
     }
 
+    void closeInCart()
+    {
+        Fixture f;
+        auto& doc = f.document();
+        expect (f.command (CommandIDs::addCart));
+        const auto a = drop (f, "A");
+        const auto b = drop (f, "B");
+        doc.cues.update (0, [] (Cue& c) { c.armed = false; c.continueMode = ContinueMode::autoContinue; });
+        doc.settings.startOnClose = true;
+        doc.settings.startOnCloseCue = doc.cues.get (0).number;
+        doc.setActiveContainer (0);
+        bool closed = false;
+        f.main->fireCloseCueThen ([&] { closed = true; });
+        expect (closed && ! f.engine.isPlaying (a) && ! f.engine.isPlaying (b), "Disabled A cannot start B");
+
+        doc.listContaining (a)->update (0, [] (Cue& c) { c.armed = true; });
+        closed = false;
+        f.main->fireCloseCueThen ([&] { closed = true; });
+        expect (! closed && doc.getActiveContainer() == 0 && live (f.engine, a) && live (f.engine, b),
+                "Closing waits for the specified cue and allows auto-continue");
+    }
+
+    void undoTabMove()
+    {
+        Fixture f;
+        auto& doc = f.document();
+        auto settings = doc.settings;
+        settings.lockPlayheadToSelection = false;
+        doc.setSettings (settings);
+        for (auto* title : { "A", "B", "C" }) f.addSound (title);
+        doc.cues.setSelection ({ 0, 2 }, 0);
+        doc.cues.setPlayheadIndex (1);
+        expect (f.command (CommandIDs::addCart));
+        f.addSound ("X");
+        f.addSound ("Y");
+        doc.cues.setPlayheadIndex (0);
+        doc.cues.setSelectedIndex (1);
+        expect (doc.cues.getSelectedIndex() == 1 && doc.cues.getPlayheadIndex() == 0, "Cart cursors set independently");
+        doc.perform ("Move tab", [&] { doc.moveContainer (0, 1); });
+
+        for (bool redo : { false, true })
+        {
+            expect (redo ? doc.redo() : doc.undo());
+            expect (doc.isActiveCart() && doc.cues.getSelectedIndex() == 1 && doc.cues.getPlayheadIndex() == 0);
+            const auto& list = doc.listAt (redo ? 1 : 0);
+            expect (list.getSelectedIndices() == std::vector<int> { 0, 2 } && list.getSelectedIndex() == 0
+                    && list.getPlayheadIndex() == 1 && list.get (1).name == "B");
+        }
+    }
+
     void automaticNumber()
     {
         Fixture f;
@@ -373,6 +432,37 @@ private:
         dispatch();
         const auto number = doc.cues.get (doc.cues.indexOf (b)).number;
         expect (! doc.isNumberTaken (number, b), "Ctrl+R: A=" + doc.cues.get (0).number + ", B=" + number);
+    }
+
+    void renumberRange()
+    {
+        Fixture f;
+        auto& doc = f.document();
+        drop (f, "A");
+        drop (f, "B");
+        expect (f.command (CommandIDs::addCart));
+        const auto c = drop (f, "C");
+        doc.setCueNumber (c, "4");
+        doc.setActiveContainer (0);
+        doc.cues.setSelection ({ 0, 1 });
+        auto apply = [&] (const char* start, const char* increment)
+        {
+            press (f, 'R', juce::ModifierKeys::commandModifier);
+            auto* dialog = dynamic_cast<juce::AlertWindow*> (juce::Component::getCurrentlyModalComponent());
+            expect (dialog != nullptr);
+            if (dialog == nullptr) return;
+            dialog->getTextEditor ("start")->setText (start);
+            dialog->getTextEditor ("increment")->setText (increment);
+            dialog->getButton (ko ("적용"))->triggerClick();
+            dispatch();
+        };
+        apply ("2", "1");
+        const auto depth = doc.getHistory().getUndoDepth();
+        for (auto increment : { "1", "0.0001" })
+        {
+            apply ("3", increment);
+            expect (doc.cues.get (0).number == "2" && doc.cues.get (1).number == "3" && doc.getHistory().getUndoDepth() == depth);
+        }
     }
 
     void inactiveStart()

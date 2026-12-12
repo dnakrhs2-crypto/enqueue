@@ -3,6 +3,7 @@
 
 #include "ui/SplitLayout.h"
 
+#include <algorithm>
 #include <array>
 
 #include "app/BackupManager.h"
@@ -23,6 +24,7 @@
 #include "ui/AutoLevelDialog.h"
 #include "ui/WorkspaceSettingsDialog.h"
 
+#include <map>
 #include <set>
 #include <utility>
 
@@ -147,12 +149,13 @@ MainComponent::MainComponent (AudioEngine& e, AppSettings& s, juce::ApplicationC
 
     transport.describeFadeTarget = [this] (const Cue& fadeCue) -> juce::String
     {
-        const int index = fadeCue.targetId().isNull() ? -1 : document.cues.indexOf (fadeCue.targetId());
+        int index = -1;
+        const auto* list = document.listContaining (fadeCue.targetId(), &index);
 
-        if (index < 0)
+        if (list == nullptr)
             return {};
 
-        const auto& t = document.cues.get (index);
+        const auto& t = list->get (index);
         return juce::String::fromUTF8 ("\xE2\x86\x92 ") + (t.number.isNotEmpty() ? t.number + " " : "#" + juce::String (index + 1) + " ") + t.name;
     };
     transport.describePatch = [this] (const Cue& cue)
@@ -177,7 +180,6 @@ MainComponent::MainComponent (AudioEngine& e, AppSettings& s, juce::ApplicationC
     activeCues.findCue = [this] (const juce::Uuid& id) { return document.findCueAnywhere (id); };   // a cue of another list runs too
     activeCues.onBigViewRequested = [this] { showActiveCuesWindow(); };
     table.findCue = activeCues.findCue;
-    table.cueExists = [this] (const juce::Uuid& id) { return document.findCueAnywhere (id) != nullptr; };   // a target in another list is not "missing"
     transport.onPanicSettings = [this] (juce::Point<int> screenPosition) { showPanicSecondsMenu (screenPosition); };
     inspector.onStatus = [this] (const juce::String& message, bool isError) { transport.showStatus (message, isError); };
     inspector.onPreview = [this] { controller.preview(); };
@@ -221,6 +223,19 @@ MainComponent::MainComponent (AudioEngine& e, AppSettings& s, juce::ApplicationC
     engine.setChainListener (&pluginWindows);
     pluginWindows.onChainChanged = [this] (PluginChain& chain)
     {
+        // Only chain edits notify synchronously here. Later editor knob changes don't belong to this step.
+        if (document.isEditingChains())
+        {
+            if (&chain == &engine.getMasterChain())
+                document.getHistory().recordChainEdit (juce::Uuid::null());
+            else
+                for (const auto& id : engine.getCueChainIds())
+                    if (engine.findCueChain (id) == &chain)
+                    {
+                        document.getHistory().recordChainEdit (id);
+                        break;
+                    }
+        }
         document.markDirty();
         inspector.pluginChainChanged (&chain);
         PluginDialogs::chainChanged (&chain);
@@ -774,9 +789,14 @@ void MainComponent::getCommandInfo (juce::CommandID commandID, juce::Application
             break;
 
         case CommandIDs::pasteCues:
-            result.shortName = clipboard.cues.size() > 1 ? ko ("큐 붙여넣기 (") + juce::String (clipboard.cues.size()) + ")" : ko ("큐 붙여넣기");
-            result.setActive (canEdit && ! clipboard.cues.empty());
+        {
+            const auto count = document.isActiveCart()
+                ? (size_t) std::count_if (clipboard.cues.begin(), clipboard.cues.end(), [] (const Cue& c) { return ! c.isGroup(); })
+                : clipboard.cues.size();
+            result.shortName = count > 1 ? ko ("큐 붙여넣기 (") + juce::String (count) + ")" : ko ("큐 붙여넣기");
+            result.setActive (canEdit && count > 0);
             break;
+        }
 
         case CommandIDs::pasteCueProperties:
             result.setActive (canEdit && hasSelection && ! clipboard.cues.empty());
@@ -791,7 +811,7 @@ void MainComponent::getCommandInfo (juce::CommandID commandID, juce::Application
             break;
 
         case CommandIDs::saveCueTemplate:
-            result.setActive (canEdit && hasSelection);
+            result.setActive (canEdit && hasSelection && document.cues.getSelected()->isAudio());
             break;
 
         case CommandIDs::clearCueTemplate:
@@ -1532,14 +1552,12 @@ void MainComponent::addCuesFromFiles (const juce::StringArray& files, int insert
 
     const bool copyIn = document.settings.copyFilesIntoProject && document.hasFile();
     const auto projectDir = document.getFile().getParentDirectory();
-    const bool autoNumber = document.settings.autoNumber;
-    const double increment = document.settings.numberIncrement;
     const bool autoLoad = document.settings.autoLoadNewCues;
     const WorkspaceSettings templateSettings = document.settings;   // hasCueTemplate / cueTemplate
     const bool templateHasPlugins = templateSettings.hasCueTemplate && ! templateSettings.cueTemplate.plugins.empty();
 
     document.perform (files.size() == 1 ? ko ("큐 추가") : ko ("큐 추가 (") + juce::String (files.size()) + ")",
-                      [this, files, insertAt, intoGroup, copyIn, projectDir, autoNumber, increment, autoLoad, templateSettings]
+                      [this, files, insertAt, intoGroup, copyIn, projectDir, autoLoad, templateSettings]
     {
         const bool inCart = document.isActiveCart();   // a cart is flat: no parent, no drop into a group
         const bool intoAGroup = ! inCart && document.cues.isValidIndex (intoGroup) && document.cues.get (intoGroup).isGroup();
@@ -1562,8 +1580,7 @@ void MainComponent::addCuesFromFiles (const juce::StringArray& files, int insert
             const int at = index < 0 ? document.cues.size() : index;
             cue.parentId = intoAGroup ? groupId : inCart ? juce::Uuid::null() : document.cues.parentForInsertion (at);   // dropped between a group's children (or onto a group): joins it
 
-            if (autoNumber)
-                cue.number = CueNumbering::next (document.cues.getAll(), at, increment);
+            cue.number = document.nextCueNumber (at);
 
             added.push_back (cue.id);
             last = document.cues.add (std::move (cue), index);
@@ -1609,13 +1626,11 @@ void MainComponent::addFadeCueOfMode (FadeMode mode)
 
     const int selected = document.cues.getSelectedIndex();
     const auto* selectedCue = document.cues.getSelected();
-    const bool autoNumber = document.settings.autoNumber;
-    const double increment = document.settings.numberIncrement;
     const juce::Uuid target = selectedCue != nullptr && selectedCue->makesSound() ? selectedCue->id
                             : selectedCue != nullptr && selectedCue->isFade() ? selectedCue->fade.targetId : juce::Uuid::null();
     const auto kind = mode == FadeMode::fadeIn ? ko ("페이드 인") : mode == FadeMode::volume ? ko ("볼륨") : ko ("페이드 아웃");
 
-    document.perform (kind + ko (" 큐 추가"), [this, selected, target, autoNumber, increment, mode, kind]
+    document.perform (kind + ko (" 큐 추가"), [this, selected, target, mode, kind]
     {
         Cue fade;
         fade.type = CueType::fade;
@@ -1631,8 +1646,7 @@ void MainComponent::addFadeCueOfMode (FadeMode mode)
 
         const int at = selected >= 0 ? document.cues.subtreeEnd (selected) : document.cues.size();
 
-        if (autoNumber)
-            fade.number = CueNumbering::next (document.cues.getAll(), at, increment);
+        fade.number = document.nextCueNumber (at);
 
         const int index = document.cues.addAfter (std::move (fade), selected);
         document.cues.setSelectedIndex (index);
@@ -1646,11 +1660,9 @@ void MainComponent::addDevampCue()
 
     const int selected = document.cues.getSelectedIndex();
     const auto* selectedCue = document.cues.getSelected();
-    const bool autoNumber = document.settings.autoNumber;
-    const double increment = document.settings.numberIncrement;
     const juce::Uuid target = selectedCue != nullptr ? (selectedCue->makesSound() ? selectedCue->id : selectedCue->targetId()) : juce::Uuid::null();
 
-    document.perform (ko ("디밴프 큐 추가"), [this, selected, target, autoNumber, increment]
+    document.perform (ko ("디밴프 큐 추가"), [this, selected, target]
     {
         Cue devamp;
         devamp.type = CueType::devamp;
@@ -1662,8 +1674,7 @@ void MainComponent::addDevampCue()
 
         const int at = selected >= 0 ? document.cues.subtreeEnd (selected) : document.cues.size();
 
-        if (autoNumber)
-            devamp.number = CueNumbering::next (document.cues.getAll(), at, increment);
+        devamp.number = document.nextCueNumber (at);
 
         const int index = document.cues.addAfter (std::move (devamp), selected);
         document.cues.setSelectedIndex (index);
@@ -1677,11 +1688,9 @@ void MainComponent::addControlCue (ControlKind kind)
 
     const int selected = document.cues.getSelectedIndex();
     const auto* selectedCue = document.cues.getSelected();
-    const bool autoNumber = document.settings.autoNumber;
-    const double increment = document.settings.numberIncrement;
     const juce::Uuid target = selectedCue != nullptr && kind != ControlKind::wait && kind != ControlKind::memo ? selectedCue->id : juce::Uuid::null();
 
-    document.perform (ko ("제어 큐 추가"), [this, selected, target, kind, autoNumber, increment]
+    document.perform (ko ("제어 큐 추가"), [this, selected, target, kind]
     {
         Cue control;
         control.type = CueType::control;
@@ -1695,8 +1704,7 @@ void MainComponent::addControlCue (ControlKind kind)
 
         const int at = selected >= 0 ? document.cues.subtreeEnd (selected) : document.cues.size();
 
-        if (autoNumber)
-            control.number = CueNumbering::next (document.cues.getAll(), at, increment);
+        control.number = document.nextCueNumber (at);
 
         const int index = document.cues.addAfter (std::move (control), selected);
         document.cues.setSelectedIndex (index);
@@ -1752,8 +1760,7 @@ void MainComponent::finishSequenceRecording()
         group.name = ko ("녹음한 시퀀스 ") + juce::Time::getCurrentTime().formatted ("%H:%M");
         const int at = selected >= 0 ? document.cues.subtreeEnd (selected) : document.cues.size();
 
-        if (document.settings.autoNumber)
-            group.number = CueNumbering::next (document.cues.getAll(), at, document.settings.numberIncrement);
+        group.number = document.nextCueNumber (at);
 
         const auto groupId = group.id;
         const int groupIndex = document.cues.addAfter (std::move (group), selected);
@@ -1787,10 +1794,8 @@ void MainComponent::addMicCue()
         return;
 
     const int selected = document.cues.getSelectedIndex();
-    const bool autoNumber = document.settings.autoNumber;
-    const double increment = document.settings.numberIncrement;
 
-    document.perform (ko ("마이크 큐 추가"), [this, selected, autoNumber, increment]
+    document.perform (ko ("마이크 큐 추가"), [this, selected]
     {
         Cue mic;
         mic.type = CueType::mic;
@@ -1800,8 +1805,7 @@ void MainComponent::addMicCue()
         mic.fadeOutMs = 100;
         const int at = selected >= 0 ? document.cues.subtreeEnd (selected) : document.cues.size();
 
-        if (autoNumber)
-            mic.number = CueNumbering::next (document.cues.getAll(), at, increment);
+        mic.number = document.nextCueNumber (at);
 
         const int index = document.cues.addAfter (std::move (mic), selected);
         document.cues.setSelectedIndex (index);
@@ -1831,18 +1835,15 @@ void MainComponent::addGroupCue()
         return;
 
     const int selected = document.cues.getSelectedIndex();
-    const bool autoNumber = document.settings.autoNumber;
-    const double increment = document.settings.numberIncrement;
 
-    document.perform (ko ("그룹 큐 추가"), [this, selected, autoNumber, increment]
+    document.perform (ko ("그룹 큐 추가"), [this, selected]
     {
         Cue group;
         group.type = CueType::group;
         group.name = ko ("그룹");
         const int at = selected >= 0 ? document.cues.subtreeEnd (selected) : document.cues.size();
 
-        if (autoNumber)
-            group.number = CueNumbering::next (document.cues.getAll(), at, increment);
+        group.number = document.nextCueNumber (at);
 
         const int index = document.cues.addAfter (std::move (group), selected);
         document.cues.setSelectedIndex (index);
@@ -1856,17 +1857,13 @@ void MainComponent::groupSelectedCues()
     if (rows.empty() || showMode)
         return;
 
-    const bool autoNumber = document.settings.autoNumber;
-    const double increment = document.settings.numberIncrement;
-
-    document.perform (ko ("그룹으로 묶기"), [this, rows, autoNumber, increment]
+    document.perform (ko ("그룹으로 묶기"), [this, rows]
     {
         Cue group;
         group.type = CueType::group;
         group.name = ko ("그룹");
 
-        if (autoNumber)
-            group.number = CueNumbering::next (document.cues.getAll(), rows.front(), increment);
+        group.number = document.nextCueNumber (rows.front());
 
         document.cues.wrapInGroup (rows, std::move (group));
     });
@@ -1964,10 +1961,7 @@ void MainComponent::duplicateSelectedCue()
     if (! document.cues.isValidIndex (index) || showMode)
         return;
 
-    const bool autoNumber = document.settings.autoNumber;
-    const double increment = document.settings.numberIncrement;
-
-    document.perform (ko ("큐 복제"), [this, index, autoNumber, increment]
+    document.perform (ko ("큐 복제"), [this, index]
     {
         // the originals of the whole subtree, in order: the copies come out in the same order
         std::vector<juce::Uuid> originals;
@@ -1989,15 +1983,8 @@ void MainComponent::duplicateSelectedCue()
             if (! document.cues.isValidIndex (row))
                 break;
 
-            if (autoNumber)
-            {
-                const auto number = CueNumbering::next (document.cues.getAll(), row, increment);
-                document.cues.update (row, [number] (Cue& c) { c.number = number; });
-            }
-            else
-            {
-                document.cues.update (row, [] (Cue& c) { c.number.clear(); });   // numbers must stay unique
-            }
+            const auto number = document.nextCueNumber (row);
+            document.cues.update (row, [number] (Cue& c) { c.number = number; });
 
             // the live plugin chain of every copied row (a group's children included)
             if (auto* source = engine.findCueChain (originals[k]); source != nullptr && source->getNumSlots() > 0)
@@ -2252,6 +2239,24 @@ void MainComponent::showRenumberDialog()
 
         const auto numbers = CueNumbering::generate ((int) rows.size(), *options);
 
+        // Reserve the proposed numbers together. A selected row may give up its old number to another.
+        const auto& doc = safeThis->document;
+        std::set<juce::String> used;
+        for (int i = 0; i < doc.getNumContainers(); ++i)
+        {
+            const auto& list = doc.listAt (i);
+            for (int row = 0; row < list.size(); ++row)
+                if (&list != &doc.cues || ! std::binary_search (rows.begin(), rows.end(), row))
+                    used.insert (list.get (row).number);
+        }
+
+        for (const auto& number : numbers)
+            if (number.isNotEmpty() && ! used.insert (number).second)
+            {
+                safeThis->transport.showStatus (ko ("번호 ") + number + topicParticle (number) + ko (" 이미 쓰고 있습니다"), true);
+                return;
+            }
+
         safeThis->document.perform (ko ("재번호"), [safeThis, rows, numbers]
         {
             for (size_t i = 0; i < rows.size(); ++i)
@@ -2279,7 +2284,7 @@ void MainComponent::copySelectedCues()
         return;
 
     clipboard.cues.clear();
-    clipboard.plugins.clear();
+    clipboard.cut = false;
 
     for (int row : document.cues.withSubtrees (rows))   // a group is copied with its children
     {
@@ -2287,9 +2292,7 @@ void MainComponent::copySelectedCues()
         clipboard.cues.push_back (cue);
 
         if (auto* chain = engine.findCueChain (cue.id))
-            clipboard.plugins.push_back (chain->getStates());
-        else
-            clipboard.plugins.push_back (cue.plugins);
+            clipboard.cues.back().plugins = chain->getStates();
     }
 
     commands.commandStatusChanged();
@@ -2304,6 +2307,7 @@ void MainComponent::cutSelectedCues()
 
     copySelectedCues();
     removeSelectedCues();
+    clipboard.cut = true;
 }
 
 void MainComponent::pasteCues()
@@ -2313,17 +2317,24 @@ void MainComponent::pasteCues()
 
     const int selected = document.cues.getSelectedIndex();
     const int insertAt = selected >= 0 ? document.cues.subtreeEnd (selected) : document.cues.size();
-    const bool autoNumber = document.settings.autoNumber;
-    const double increment = document.settings.numberIncrement;
-    const auto copies = clipboard.cues;
-    const auto plugins = clipboard.plugins;
-    bool anyPlugins = false;
+    auto copies = clipboard.cues;
+    if (document.isActiveCart())
+    {
+        // Remove group headers before computing ids or insertion positions. Carts contain only leaves.
+        copies.erase (std::remove_if (copies.begin(), copies.end(), [] (const Cue& c) { return c.isGroup(); }), copies.end());
+        if (copies.empty())
+            return;
+    }
 
-    for (const auto& p : plugins)
-        anyPlugins = anyPlugins || ! p.empty();
+    const bool moving = clipboard.cut && std::none_of (copies.begin(), copies.end(), [this] (const Cue& c)
+    {
+        return document.findCueAnywhere (c.id) != nullptr;   // undo may already have brought the originals back
+    });
+    clipboard.cut = false;
+    const bool anyPlugins = std::any_of (copies.begin(), copies.end(), [] (const Cue& c) { return ! c.plugins.empty(); });
 
     document.perform (copies.size() == 1 ? ko ("큐 붙여넣기") : ko ("큐 붙여넣기 (") + juce::String (copies.size()) + ")",
-                      [this, copies, plugins, insertAt, autoNumber, increment]
+                      [this, &copies, insertAt, moving]
     {
         int index = insertAt;
         int last = -1;
@@ -2332,12 +2343,11 @@ void MainComponent::pasteCues()
         std::map<juce::Uuid, juce::Uuid> newIds;   // copied groups keep their copied children
 
         for (const auto& c : copies)
-            newIds[c.id] = juce::Uuid();
+            newIds[c.id] = moving ? c.id : juce::Uuid();
 
-        for (size_t i = 0; i < copies.size(); ++i)
+        for (auto& cue : copies)
         {
-            Cue cue = copies[i];
-            cue.id = newIds[cue.id];               // a new identity: the original may still exist
+            cue.id = newIds.at (cue.id);
             cue.parentId = newIds.count (cue.parentId) != 0 ? newIds[cue.parentId] : parentAtPoint;
 
             // references inside the pasted set follow the copies (a fade pasted with its target fades the copy)
@@ -2348,23 +2358,21 @@ void MainComponent::pasteCues()
                 cue.control.secondTargetId = newIds[cue.control.secondTargetId];
             cue.hotkey.clear();                    // hotkeys stay unique
             cue.midiTriggers.clear();
-            cue.plugins = plugins[i];
 
-            if (autoNumber)
-                cue.number = CueNumbering::next (document.cues.getAll(), index, increment);
-            else if (cue.number.isNotEmpty() && findCueIndexByNumber (cue.number) >= 0)
-                cue.number.clear();                // numbers stay unique
+            if ((! moving && document.settings.autoNumber) || document.isNumberTaken (cue.number, juce::Uuid::null()))
+                cue.number = document.nextCueNumber (index);
 
             const auto id = cue.id;
             last = document.cues.add (std::move (cue), index);
             index = last + 1;
 
-            if (! plugins[i].empty())
-                errors.addArray (engine.getCueChain (id).restore (plugins[i], engine.makePluginFactory()));
+            const auto& plugins = document.cues.get (last).plugins;
+            if (! plugins.empty())
+                errors.addArray (engine.getCueChain (id).restore (plugins, engine.makePluginFactory()));
         }
 
         if (last >= 0)
-            document.cues.setSelectedIndex (last);
+            document.cues.setSelectedIndex (document.cues.visibleAncestorOrSelf (last));
 
         inspector.refreshPlugins();
 
@@ -2381,11 +2389,10 @@ void MainComponent::pasteCueProperties()
         return;
 
     const Cue source = clipboard.cues.front();
-    const auto sourcePlugins = clipboard.plugins.front();
     juce::Component::SafePointer<MainComponent> safeThis (this);
 
     PastePropertiesDialog::show (this, source.name, (int) rows.size(),
-                                 [safeThis, source, sourcePlugins] (const PastePropertiesDialog::Selection& sel)
+                                 [safeThis, source] (const PastePropertiesDialog::Selection& sel)
     {
         if (safeThis == nullptr || safeThis->showMode)
             return;
@@ -2397,7 +2404,7 @@ void MainComponent::pasteCueProperties()
             return;
 
         self.document.perform (targets.size() == 1 ? ko ("큐 속성 붙여넣기") : ko ("큐 속성 붙여넣기 (") + juce::String (targets.size()) + ")",
-                               [&self, targets, source, sourcePlugins, sel]
+                               [&self, targets, source, sel]
         {
             juce::StringArray errors;
 
@@ -2408,12 +2415,12 @@ void MainComponent::pasteCueProperties()
                     PastePropertiesDialog::applyProperties (source, c, sel);
 
                     if (sel.effects)
-                        c.plugins = sourcePlugins;
+                        c.plugins = source.plugins;
                 });
 
                 if (sel.effects)
                     errors.addArray (self.engine.getCueChain (self.document.cues.get (row).id)
-                                         .restore (sourcePlugins, self.engine.makePluginFactory()));
+                                         .restore (source.plugins, self.engine.makePluginFactory()));
             }
 
             if (sel.effects)
@@ -2491,7 +2498,7 @@ void MainComponent::saveCueTemplate()
 {
     const auto* cue = document.cues.getSelected();
 
-    if (cue == nullptr || showMode)
+    if (cue == nullptr || ! cue->isAudio() || showMode)
         return;
 
     Cue t = *cue;
@@ -2518,18 +2525,6 @@ void MainComponent::clearCueTemplate()
     document.setSettings (s);
     commands.commandStatusChanged();
     transport.showStatus (ko ("새 큐 기본값 초기화"), false);
-}
-
-int MainComponent::findCueIndexByNumber (const juce::String& number) const
-{
-    if (number.isEmpty())
-        return -1;
-
-    for (int i = 0; i < document.cues.size(); ++i)
-        if (document.cues.get (i).number == number)
-            return i;
-
-    return -1;
 }
 
 void MainComponent::restoreChainsForCues (const std::vector<juce::Uuid>& ids)
@@ -2561,9 +2556,9 @@ void MainComponent::fireCloseCueThen (std::function<void()> then)
     if (closeContinuation != nullptr)   // already closing
         return;
 
-    const int index = document.settings.startOnClose ? findCueIndexByNumber (document.settings.startOnCloseCue) : -1;
+    const auto* target = document.settings.startOnClose ? document.findCueByNumber (document.settings.startOnCloseCue) : nullptr;
 
-    if (index < 0)
+    if (target == nullptr || ! target->armed)
     {
         then();
         return;
@@ -2571,90 +2566,92 @@ void MainComponent::fireCloseCueThen (std::function<void()> then)
 
     closeContinuation = std::move (then);
     closeDeadlineMs = juce::Time::getMillisecondCounterHiRes() + 120000.0;
-    closeCueId = document.cues.get (index).id;
-    controller.fireSequence (index);
+    closeCueId = target->id;
+    controller.fireSequenceById (closeCueId);
     transport.showStatus (ko ("닫을 때 큐 재생 중: ") + document.settings.startOnCloseCue + ko (" (끝나면 종료)"), false);
 }
 
-int MainComponent::countBrokenCues() const
+int MainComponent::countBrokenCues (juce::StringArray* details) const
 {
     int count = 0;
-
-    std::vector<Cue> everyCue;   // every list / cart (a read-only walk: forEachList is non-const only because it hands out the lists)
-    const_cast<ProjectDocument&> (document).forEachList ([&everyCue] (CueList& list) { for (const auto& c : list.getAll()) everyCue.push_back (c); });
-
-    for (const auto& cue : everyCue)
+    const int inputs = engine.getNumDeviceInputs();
+    for (int i = 0; i < document.getNumContainers(); ++i)
     {
-        if (cue.isGroup() || (cue.isControl() && ! cue.control.needsTarget()))
-            continue;   // no file, no target
-
-        if (cue.isMic())
+        const auto& list = document.listAt (i);
+        for (int row = 0; row < list.size(); ++row)
         {
-            if (cue.mic.firstInput + cue.mic.numInputs > engine.getNumDeviceInputs())
-                ++count;
+            const auto& cue = list.get (row);
+            const bool broken = cue.isMic() ? cue.mic.firstInput + cue.mic.numInputs > inputs
+                              : cue.hasTarget() ? cue.targetId().isNull() || document.findCueAnywhere (cue.targetId()) == nullptr
+                              : cue.isAudio() && (cue.file == juce::File() || cue.fileMissing);
+            if (! broken)
+                continue;
 
-            continue;
-        }
-
-        if (cue.isFade() || cue.isDevamp() || cue.isControl())
-        {
-            if (cue.targetId().isNull() || document.findCueAnywhere (cue.targetId()) == nullptr)
-                ++count;
-        }
-        else if (cue.file == juce::File() || cue.fileMissing)
-        {
             ++count;
+            if (details == nullptr)
+                continue;
+
+            const auto label = "#" + juce::String (row + 1) + (cue.number.isNotEmpty() ? " [" + cue.number + "]" : juce::String()) + " " + cue.name;
+            if (cue.isMic())
+                details->add (label + ko (" - 장치 입력이 ") + juce::String (cue.mic.firstInput + cue.mic.numInputs) + ko ("개 필요한데 ")
+                              + juce::String (inputs) + ko ("개만 열려 있음 (오디오 설정)"));
+            else if (cue.hasTarget())
+                details->add (label + (cue.targetId().isNull() ? ko (" - 대상 큐가 지정되지 않음") : ko (" - 대상 큐가 없음 (삭제됨)")));
+            else if (cue.file == juce::File())
+                details->add (label + ko (" - 파일이 지정되지 않음"));
+            else
+                details->add (ProjectSerializer::missingFileText (label, cue.file));
         }
     }
-
     return count;
 }
 
 void MainComponent::showWarnings()
 {
     juce::StringArray lines;
-    const auto& cues = document.cues;
-
-    for (int i = 0; i < cues.size(); ++i)
-    {
-        const auto& cue = cues.get (i);
-        const juce::String label = "#" + juce::String (i + 1) + (cue.number.isNotEmpty() ? " [" + cue.number + "]" : juce::String()) + " " + cue.name;
-
-        if (cue.isGroup() || (cue.isControl() && ! cue.control.needsTarget()))
-            continue;
-
-        if (cue.isMic())
-        {
-            if (cue.mic.firstInput + cue.mic.numInputs > engine.getNumDeviceInputs())
-                lines.add (label + ko (" - 장치 입력이 ") + juce::String (cue.mic.firstInput + cue.mic.numInputs) + ko ("개 필요한데 ")
-                           + juce::String (engine.getNumDeviceInputs()) + ko ("개만 열려 있음 (오디오 설정)"));
-
-            continue;
-        }
-
-        if (cue.isFade() || cue.isDevamp() || cue.isControl())
-        {
-            if (cue.targetId().isNull())
-                lines.add (label + ko (" - 대상 큐가 지정되지 않음"));
-            else if (document.findCueAnywhere (cue.targetId()) == nullptr)
-                lines.add (label + ko (" - 대상 큐가 없음 (삭제됨)"));
-
-            continue;
-        }
-
-        if (cue.file == juce::File())
-            lines.add (label + ko (" - 파일이 지정되지 않음"));
-        else if (cue.fileMissing)
-            lines.add (ProjectSerializer::missingFileText (label, cue.file));
-    }
-
+    const int count = countBrokenCues (&lines);
     const bool hasWarnings = ! lines.isEmpty();
     if (! hasWarnings)
         lines.add (ko ("문제 있는 큐가 없습니다."));
     else
         lines.add (juce::String() + "\n" + ko ("큐 > 없어진 파일 찾기... 로 다른 폴더에서 같은 이름의 파일을 다시 연결할 수 있습니다."));
 
-    showAlert (ko ("경고 (") + juce::String (countBrokenCues()) + ")", lines.joinIntoString ("\n"), hasWarnings);
+    showAlert (ko ("경고 (") + juce::String (count) + ")", lines.joinIntoString ("\n"), hasWarnings);
+}
+
+namespace
+{
+    juce::String pathPart (const juce::File& file)
+    {
+        const auto name = file.getFileName();
+        return juce::File::areFileNamesCaseSensitive() ? name : name.toLowerCase();
+    }
+
+    // Same filename. Compare enclosing folders from the leaf up, stopping at the first difference.
+    juce::File uniqueClosestPath (const juce::File& file, const std::set<juce::File>& candidates)
+    {
+        juce::File best;
+        int longest = -1;
+        for (const auto& candidate : candidates)
+        {
+            int length = 0;
+            auto a = file.getParentDirectory(), b = candidate.getParentDirectory();
+            while (a != a.getParentDirectory() && b != b.getParentDirectory() && pathPart (a) == pathPart (b))
+            {
+                ++length;
+                a = a.getParentDirectory();
+                b = b.getParentDirectory();
+            }
+            if (length > longest)
+            {
+                best = candidate;
+                longest = length;
+            }
+            else if (length == longest)
+                best = juce::File();
+        }
+        return best;
+    }
 }
 
 void MainComponent::findMissingFiles()
@@ -2678,32 +2675,59 @@ void MainComponent::findMissingFiles()
         if (dir == juce::File() || ! dir.isDirectory())
             return;
 
-        std::vector<std::pair<int, juce::File>> found;
+        struct Paths { std::set<juce::File> originals, candidates; };
+        std::map<juce::String, Paths> byName;
+        std::map<juce::File, std::vector<juce::Uuid>> missing;
+        for (int i = 0; i < document.getNumContainers(); ++i)
+            for (const auto& cue : document.listAt (i).getAll())
+                if (cue.isAudio() && cue.fileMissing && cue.file != juce::File())
+                {
+                    byName[pathPart (cue.file)].originals.insert (cue.file);
+                    missing[cue.file].push_back (cue.id);
+                }
 
-        for (int i = 0; i < document.cues.size(); ++i)
+        if (! missing.empty())
+            for (const auto& item : juce::RangedDirectoryIterator (dir, true, "*", juce::File::findFiles))
+                if (auto it = byName.find (pathPart (item.getFile())); it != byName.end())
+                    it->second.candidates.insert (item.getFile());
+
+        std::vector<std::pair<juce::Uuid, juce::File>> found;
+        bool ambiguous = false;
+        for (const auto& [original, ids] : missing)
         {
-            const auto& cue = document.cues.get (i);
-
-            if (! cue.fileMissing || cue.file == juce::File())
+            const auto& paths = byName.at (pathPart (original));
+            if (paths.candidates.empty())
                 continue;
 
-            const auto matches = dir.findChildFiles (juce::File::findFiles, true, cue.file.getFileName());
-
-            if (! matches.isEmpty())
-                found.emplace_back (i, matches[0]);
+            // Require a unique match in both directions. Multiple cues may share one original.
+            const auto match = uniqueClosestPath (original, paths.candidates);
+            if (match == juce::File() || uniqueClosestPath (match, paths.originals) != original)
+            {
+                ambiguous = true;
+                continue;
+            }
+            for (const auto& id : ids)
+                found.emplace_back (id, match);
         }
 
         if (found.empty())
         {
-            showAlert (ko ("없어진 파일 찾기"), ko ("이 폴더에서 같은 이름의 파일을 찾지 못했습니다."), false);
+            if (ambiguous)
+                showWarnings();
+            else
+                showAlert (ko ("없어진 파일 찾기"), ko ("이 폴더에서 같은 이름의 파일을 찾지 못했습니다."), false);
             return;
         }
 
         auto& formats = engine.getFormatManager();
-        document.perform (ko ("파일 다시 연결"), [this, found, &formats]
+        document.perform (ko ("파일 다시 연결"), [this, &found, &formats]
         {
-            for (const auto& [index, file] : found)
-                document.cues.update (index, [file, &formats] (Cue& c) { c.file = file; refreshCueFileInfo (formats, c); });
+            for (const auto& [id, file] : found)
+            {
+                int index = -1;
+                if (auto* list = document.listContaining (id, &index))
+                    list->update (index, [&] (Cue& c) { c.file = file; refreshCueFileInfo (formats, c); });
+            }
         });
 
         showAlert (ko ("없어진 파일 찾기"), juce::String (found.size()) + ko ("개 파일을 다시 연결했습니다."), false);
@@ -2740,7 +2764,7 @@ void MainComponent::newProject()
     WorkspaceSettingsDialog::closeIfOpen();   // it edits the document that is about to be replaced
     PatchEditorDialog::closeIfOpen();
     AutoLevelDialog::closeIfOpen();
-    pendingStartOnOpenCue.clear();
+    pendingStartOnOpenCue = juce::Uuid::null();
     controller.resetForNewProject();   // fades, revert history, playlists, waits: nothing of this project survives
     pluginWindows.closeAll();
     engine.stopAll();
@@ -2795,7 +2819,7 @@ void MainComponent::openProjectFile (const juce::File& file, bool allowAutoStart
     WorkspaceSettingsDialog::closeIfOpen();
     PatchEditorDialog::closeIfOpen();
     AutoLevelDialog::closeIfOpen();
-    pendingStartOnOpenCue.clear();
+    pendingStartOnOpenCue = juce::Uuid::null();
     controller.resetForNewProject();   // fades, revert history, playlists, waits: nothing of this project survives
     pluginWindows.closeAll();
     engine.stopAll();
@@ -2822,14 +2846,15 @@ void MainComponent::openProjectFile (const juce::File& file, bool allowAutoStart
 
     // never after a warning (a missing file, a cleared hotkey: the operator reads that first), never on a launch that
     // must stay quiet (safe mode, an update restart, a fallback device)
-    pendingStartOnOpenCue.clear();
-
-    if (document.settings.startOnOpen && allowAutoStart && autoStartOnOpenAllowed && warnings.isEmpty()
-        && findCueIndexByNumber (document.settings.startOnOpenCue) >= 0)
+    if (document.settings.startOnOpen && allowAutoStart && autoStartOnOpenAllowed && warnings.isEmpty())
     {
+        const auto* target = document.findCueByNumber (document.settings.startOnOpenCue);
+        if (target == nullptr || ! target->armed)
+            return;
+
         // the stop of the previous project owes a chain reset until the audio callback has closed the gate (a large
         // buffer makes that later than this line): the start waits for it in the timer instead of being refused
-        pendingStartOnOpenCue = document.settings.startOnOpenCue;
+        pendingStartOnOpenCue = target->id;
         pendingStartOnOpenDeadlineMs = juce::Time::getMillisecondCounterHiRes() + 3000.0;
         tryPendingStartOnOpen();
     }
@@ -2893,7 +2918,7 @@ void MainComponent::reopenLastProjectOnStartup (bool openedFromCommandLine, bool
 
 void MainComponent::tryPendingStartOnOpen()
 {
-    if (pendingStartOnOpenCue.isEmpty())
+    if (pendingStartOnOpenCue.isNull())
         return;
 
     engine.reapIfNeeded();   // runs the owed reset as soon as the gate is closed
@@ -2903,30 +2928,29 @@ void MainComponent::tryPendingStartOnOpen()
         if (juce::Time::getMillisecondCounterHiRes() < pendingStartOnOpenDeadlineMs)
             return;   // the timer tries again (the device may still be opening)
 
-        pendingStartOnOpenCue.clear();
+        pendingStartOnOpenCue = juce::Uuid::null();
         transport.showStatus (ko ("열 때 시작 취소: 오디오 장치가 준비되지 않았거나 이전 정지 처리가 끝나지 않았습니다"), true);
         return;
     }
 
-    const auto number = pendingStartOnOpenCue;
-    const int index = findCueIndexByNumber (number);
-
-    if (index < 0)
+    const auto* target = document.findCueAnywhere (pendingStartOnOpenCue);
+    if (target == nullptr || ! target->armed)
     {
-        pendingStartOnOpenCue.clear();
+        pendingStartOnOpenCue = juce::Uuid::null();
         return;
     }
 
-    controller.fireSequence (index);
+    const auto number = target->number;
+    controller.fireSequenceById (pendingStartOnOpenCue);
 
     if (engine.mayBePlaying() || controller.hasPendingStarts())
     {
-        pendingStartOnOpenCue.clear();
+        pendingStartOnOpenCue = juce::Uuid::null();
         transport.showStatus (ko ("열 때 시작: ") + number, false);
     }
     else if (engine.isDeviceRunning() && ! engine.isResetOutstanding() && ! controller.isPanicLatched())
     {
-        pendingStartOnOpenCue.clear();   // nothing started for a reason of its own: the controller's message says why
+        pendingStartOnOpenCue = juce::Uuid::null();   // nothing started for a reason of its own: the controller's message says why
     }
     // else: the device dropped (or a panic landed) between the check and the start - the timer tries again until the deadline
 }
@@ -2986,7 +3010,8 @@ void MainComponent::reconcileChainsAfterRestore (const ProjectSnapshot& snapshot
             if (! cue.plugins.empty())
                 errors.addArray (engine.getCueChain (cue.id).restore (cue.plugins, factory));
         }
-        else if (snapshot.pluginStatesCaptured)
+        else if (snapshot.editedChains.count (cue.id) != 0
+                 || (! cue.plugins.empty() && previous.findCue (cue.id) == nullptr))   // inspector may already have created an empty chain
         {
             if (chain->matchesStructure (cue.plugins))
                 chain->applyStates (cue.plugins);   // same plugins, restored preset / parameters
@@ -2999,7 +3024,7 @@ void MainComponent::reconcileChainsAfterRestore (const ProjectSnapshot& snapshot
         if (liveIds.count (id.toString()) == 0)
             engine.removeCueChain (id);
 
-    if (snapshot.pluginStatesCaptured)
+    if (snapshot.editedChains.count (juce::Uuid::null()) != 0)
     {
         if (engine.getMasterChain().matchesStructure (document.masterPlugins))
             engine.getMasterChain().applyStates (document.masterPlugins);

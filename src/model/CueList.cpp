@@ -128,13 +128,33 @@ int CueList::nextSibling (int index) const noexcept
 
 bool CueList::isRowVisible (int index) const noexcept
 {
+    return visibleAncestorOrSelf (index) == index;
+}
+
+int CueList::visibleAncestorOrSelf (int index) const noexcept
+{
     int guard = 0;
 
     for (int p = parentIndexOf (index); p >= 0 && guard < 64; p = parentIndexOf (p), ++guard)
         if (cues[(size_t) p].group.collapsed)
-            return false;
+            index = p;
 
-    return true;
+    return index;
+}
+
+void CueList::revealRow (int index)
+{
+    // An explicit destination (Find, Goto, start-first-enter) must remain the destination.
+    bool changed = false;
+    for (int p = parentIndexOf (index); p >= 0; p = parentIndexOf (p))
+        if (cues[(size_t) p].group.collapsed)
+        {
+            cues[(size_t) p].group.collapsed = false;
+            changed = true;
+        }
+
+    if (changed)
+        notifyStructureChanged();
 }
 
 int CueList::nextVisible (int index) const noexcept
@@ -210,11 +230,27 @@ void CueList::setCollapsed (int index, bool collapsed)
         return;
 
     cues[(size_t) index].group.collapsed = collapsed;
-    listeners.call ([] (Listener& l) { l.cueListStructureChanged(); });
-
-    // a playhead hidden inside a collapsed group would fire what nobody sees: it moves to the group row
-    if (collapsed && isValidIndex (playhead) && playhead > index && playhead < subtreeEnd (index))
-        setPlayheadInternal (index, true);
+    const int oldPrimary = primary, oldPlayhead = playhead;
+    const auto oldCount = selection.size();
+    if (collapsed)
+    {
+        const int end = subtreeEnd (index);
+        auto hidden = [index, end] (int i) { return i > index && i < end; };
+        selection.erase (std::remove_if (selection.begin(), selection.end(), hidden), selection.end());
+        if (hidden (primary))
+        {
+            primary = visibleAncestorOrSelf (index);
+            if (! isSelected (primary))
+                selection.insert (std::lower_bound (selection.begin(), selection.end(), primary), primary);
+        }
+        if (hidden (playhead))
+            playhead = visibleAncestorOrSelf (index);
+    }
+    notifyStructureChanged();
+    if (primary != oldPrimary || selection.size() != oldCount)
+        notifySelectionChanged();
+    if (playhead != oldPlayhead)
+        notifyPlayheadChanged();
 }
 
 void CueList::replaceAllWithCursors (std::vector<Cue> newCues, std::vector<int> selectedIndices, int primaryIndex, int playheadIndex)
@@ -235,16 +271,7 @@ void CueList::replaceAllWithCursors (std::vector<Cue> newCues, std::vector<int> 
     selection = std::move (selectedIndices);
     primary = isValidIndex (primaryIndex) && std::binary_search (selection.begin(), selection.end(), primaryIndex) ? primaryIndex
             : (selection.empty() ? -1 : selection.back());
-    playhead = isValidIndex (playheadIndex) ? playheadIndex : primary;
-
-    if (primary < 0 && ! cues.empty())
-    {
-        primary = 0;
-        selection.push_back (0);
-
-        if (playhead < 0)
-            playhead = 0;
-    }
+    playhead = isValidIndex (playheadIndex) ? playheadIndex : -1;
 
     notifyStructureChanged();
     notifySelectionChanged();
@@ -376,12 +403,13 @@ bool CueList::ungroup (int index)
     primary = -1;
     playhead = -1;
     notifyStructureChanged();
-    setSelectedIndex (juce::jmin (index, size() - 1));
+    const int replacement = visibleAncestorOrSelf (juce::jmin (index, size() - 1));
+    setSelectedIndex (replacement);
 
     if (! lockPlayhead && ! playheadId.isNull())
     {
         const int kept = indexOf (playheadId);
-        setPlayheadInternal (kept >= 0 ? kept : juce::jmin (index, size() - 1), false);
+        setPlayheadInternal (kept >= 0 ? kept : replacement, false);
     }
 
     return true;
@@ -420,7 +448,7 @@ int CueList::add (Cue cue, int insertAt)
     notifyStructureChanged();
 
     if (primary < 0)
-        setSelectedIndex (insertAt);
+        setSelectedIndex (visibleAncestorOrSelf (insertAt));
 
     return insertAt;
 }
@@ -497,12 +525,9 @@ void CueList::removeIndices (std::vector<int> indices)
             --playhead;
     }
 
-    // a removed primary / playhead lands on the row that took its place (or the last row)
-    if (primary >= size())
-        primary = size() - 1;
-
-    if (playhead >= size())
-        playhead = size() - 1;
+    // The last physical row can be a hidden child. Keep unlocked cursors independent.
+    primary = visibleAncestorOrSelf (juce::jmin (primary, size() - 1));
+    playhead = visibleAncestorOrSelf (juce::jmin (playhead, size() - 1));
 
     if (primary >= 0 && ! isSelected (primary))
         selection.push_back (primary);
@@ -549,6 +574,7 @@ int CueList::duplicate (int index)
             copy.control.secondTargetId = it->second;
 
         copy.hotkey.clear();   // a hotkey stays unique
+        copy.number.clear();   // the document assigns project-wide numbers after insertion
     }
 
     const int at = end;
@@ -907,7 +933,10 @@ void CueList::setSelectedIndex (int index)
     if (newIndex < 0)
         setSelectionInternal ({}, -1, true);
     else
+    {
+        revealRow (newIndex);
         setSelectionInternal ({ newIndex }, newIndex, true);
+    }
 }
 
 void CueList::setSelection (std::vector<int> indices, int primaryIndex)
@@ -944,6 +973,7 @@ void CueList::setPlayheadInternal (int index, bool syncSelection)
 
 void CueList::setPlayheadIndex (int index)
 {
+    revealRow (juce::jmin (index, size() - 1));
     setPlayheadInternal (index, true);
 }
 

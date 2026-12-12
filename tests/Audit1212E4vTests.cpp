@@ -167,6 +167,15 @@ public:
 
         beginTest ("audit1212 E4v-19: a fade cannot overwrite audio defaults");
         audioTemplate();
+
+        beginTest ("Relink across tabs, leave ambiguous paths missing, and undo the batch");
+        relinkOtherList();
+
+        beginTest ("A cut moves only once and an undone cut or a different project pastes copies");
+        cutIdentities();
+
+        beginTest ("A collapsed group keeps its children, numbers and selection consistent across pastes");
+        pasteCollapsed();
     }
 
 private:
@@ -286,6 +295,7 @@ private:
         closeAlert();
         const auto& a = f.cues().get (0);
         const auto& b = f.cues().get (1);
+        expect (! a.fileMissing && ! b.fileMissing, "The two original act folders uniquely identify both files");
         const auto play = [&] (int i)
         {
             if (f.cues().get (i).fileMissing) return 0.0f;  // ambiguous matches may be left unresolved
@@ -302,6 +312,37 @@ private:
                             + ", 2=" + b.file.getRelativePathFrom (moved) + " peak=" + juce::String (second, 4);
         expect ((a.fileMissing || (a.file == moved.getChildFile (one) && std::abs (first - 0.25f) < 0.001f))
              && (b.fileMissing || (b.file == moved.getChildFile (two) && std::abs (second - 0.50f) < 0.001f)), details);
+    }
+
+    void relinkOtherList()
+    {
+        Session f;
+        const auto moved = f.scratch.folder.getChildFile ("Moved");
+        const auto unique = wave (f.scratch, "Moved/Act/unique.wav", 0.2f);
+        wave (f.scratch, "Moved/One/effect.wav", 0.3f);
+        wave (f.scratch, "Moved/Two/effect.wav", 0.4f);
+        auto missing = [&] (const char* path)
+        {
+            Cue cue;
+            cue.file = f.scratch.folder.getChildFile (path);
+            cue.fileMissing = true;
+            f.cues().add (cue);
+            return cue.id;
+        };
+        const auto a = missing ("Old/unique.wav");
+        const auto b = missing ("Old/effect.wav");
+        expect (f.command (CommandIDs::addCart));
+        const auto c = missing ("Old/unique.wav");
+        f.settings.setLastAudioDirectory (moved);
+        expect (f.command (CommandIDs::findMissingFiles));
+        const bool chosen = acceptFolder (moved);
+        expect (chosen);
+        if (! chosen) return;
+        closeAlert();
+        auto& doc = f.document();
+        expect (doc.isActiveCart() && doc.findCueAnywhere (a)->file == unique && doc.findCueAnywhere (c)->file == unique);
+        expect (doc.findCueAnywhere (b)->fileMissing);
+        expect (doc.undo() && doc.findCueAnywhere (a)->fileMissing && doc.findCueAnywhere (c)->fileMissing);
     }
 
     bool groupFirstTwo (Session& f)
@@ -523,6 +564,46 @@ private:
                 + ", fade started=" + (fading ? "yes" : "no") + ", after 6s=" + f.playing() + ", peak=" + juce::String (level, 4));
     }
 
+    void cutIdentities()
+    {
+        Session f;
+        const auto original = f.addSound ("A").id;
+        expect (f.command (CommandIDs::cutCues));
+        expect (f.command (CommandIDs::addCueList));
+        expect (f.command (CommandIDs::pasteCues) && f.cues().get (0).id == original);
+        expect (f.command (CommandIDs::pasteCues) && f.cues().get (1).id != original);
+        expect (f.command (CommandIDs::undo) && f.cues().size() == 1);
+        expect (f.command (CommandIDs::cutCues) && f.cues().isEmpty());
+        expect (f.command (CommandIDs::undo) && f.cues().get (0).id == original);
+        expect (f.command (CommandIDs::pasteCues) && f.cues().get (1).id != original);
+        f.cues().setSelectedIndex (0);
+        expect (f.command (CommandIDs::cutCues));
+        f.document().newProject();
+        expect (f.command (CommandIDs::pasteCues) && f.cues().get (0).id != original);
+    }
+
+    void pasteCollapsed()
+    {
+        Session f;
+        drop (f, wave (f.scratch, "A.wav", 0.1f));
+        drop (f, wave (f.scratch, "B.wav", 0.2f));
+        if (! groupFirstTwo (f)) return;
+        f.cues().setCollapsed (0, true);
+        expect (f.command (CommandIDs::copyCues));
+        expect (f.command (CommandIDs::addCueList));
+        expect (f.command (CommandIDs::pasteCues));
+        expect (f.cues().size() == 3 && f.cues().getSelectedIndex() == 0 && f.cues().getPlayheadIndex() == 0
+                && ! f.cues().isRowVisible (2));
+        expect (f.command (CommandIDs::duplicateCue) && f.cues().size() == 6);
+        for (const auto& cue : f.cues().getAll())
+            expect (cue.number.isNotEmpty() && ! f.document().isNumberTaken (cue.number, cue.id));
+        f.cues().setSelectedIndex (2);
+        expect (f.cues().isRowVisible (2) && f.cues().getPlayheadIndex() == 2);
+        f.document().settings.autoNumber = false;
+        expect (f.command (CommandIDs::addCart) && f.command (CommandIDs::pasteCues));
+        expect (f.order() == "A,B" && f.cues().get (0).number.isEmpty() && f.cues().get (1).number.isEmpty());
+    }
+
     void pasteInCart()
     {
         Session f;
@@ -668,8 +749,10 @@ private:
         expect (cart.getHeight() < before && f.inspector().isVisible(), "Inspector enlarged by dragging its divider up");
 
         juce::Image view (juce::Image::RGB, cart.getWidth(), cart.getHeight(), true);
-        juce::Graphics g (view);
-        cart.paint (g);
+        {
+            juce::Graphics g (view);
+            cart.paint (g);
+        } // Direct2D ends the frame when the graphics context is released, before getPixelAt.
         int painted = 0;
         for (int y = 0; y < view.getHeight(); ++y)
             for (int x = 0; x < view.getWidth(); ++x)
@@ -686,6 +769,9 @@ private:
                 "Cart height " + juce::String (before) + " -> " + juce::String (cart.getHeight())
                 + "px, non-background pixels=" + juce::String (painted) + ", playing=" + f.playing()
                 + ", scrollbar=" + (cart.isScrollable() ? "visible" : "hidden") + ", wheel offset=" + juce::String (cart.getScrollPosition()));
+        f.cues().setSelectedIndex (15);
+        f.pointer (cart, { point.x, cart.getHeight() - 9 });
+        expect (f.engine.isPlaying (f.cues().get (15).id), "The last button is reachable in the short cart");
     }
 
     void audioTemplate()
