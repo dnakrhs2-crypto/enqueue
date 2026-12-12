@@ -103,6 +103,12 @@ public:
         beginTest ("audit1212 E2b-15: GO after devamp starts C without restarting B");
         devamp();
 
+        beginTest ("audit1212 E2b-15: GO after an auto-followed devamp starts C without restarting B");
+        deferredDevamp (true);
+
+        beginTest ("audit1212 E2b-15: a pre-wait devamp advances standby in its original tab");
+        deferredDevamp (false);
+
         beginTest ("audit1212 E2b-19: random group plays one child per GO");
         randomGroup();
 
@@ -328,6 +334,55 @@ private:
                 "Standby row " + juce::String (standby + 1) + ", GO=" + f.playing()
                 + ", B start order " + juce::String (before) + " -> " + juce::String (after)
                 + ", position " + juce::String (elapsed, 2) + "s -> " + juce::String (position(), 2) + "s");
+    }
+
+    void deferredDevamp (bool follow)
+    {
+        Session f;
+        const auto a = f.addSound ("A").id;
+        if (follow)
+        {
+            f.effect ("X");
+            f.cues().update (1, [] (Cue& cue) { cue.continueMode = ContinueMode::autoFollow; });
+        }
+        Cue dev;
+        dev.type = CueType::devamp;
+        dev.devamp.targetId = a;
+        dev.preWaitSeconds = follow ? 0.0 : 1.0;
+        f.cues().add (dev);
+        const auto b = song (f, "B");
+        const auto c = f.effect ("C");
+        f.cues().setSelectedIndex (0);
+        press (f, Key::spaceKey);
+        f.renderUntil (secondsNow() + 1.3);
+        expect (f.engine.isPlaying (a) && f.cues().getPlayheadIndex() == 1);
+        press (f, Key::spaceKey);
+        expect (f.cues().getPlayheadIndex() == f.cues().indexOf (b) && ! f.engine.isPlaying (b),
+                "B on standby while the devamp has not fired");
+        if (follow)
+            expect (f.engine.isPlaying (f.cues().get (1).id), "X playing before the devamp");
+        else
+        {
+            expect (f.command (CommandIDs::addCueList));
+            f.effect ("D");
+            f.effect ("E");
+            f.cues().setSelectedIndex (0);
+        }
+
+        f.renderUntil (secondsNow() + 3.3);
+        const auto before = f.engine.getStartOrder (b);
+        expect (! f.engine.isPlaying (a) && f.engine.isPlaying (b) && ! f.engine.isPlaying (c), "B started at the loop end");
+        if (! follow)
+        {
+            expect (f.document().getActiveContainer() == 1 && f.cues().getPlayheadIndex() == 0, "Other tab unchanged");
+            f.document().setActiveContainer (0);
+        }
+        const int standby = f.cues().getPlayheadIndex();
+        press (f, Key::spaceKey);
+        f.settle();
+        expect (standby == f.cues().indexOf (c) && f.engine.isPlaying (c) && f.engine.getStartOrder (b) == before,
+                "Standby row " + juce::String (standby + 1) + ", GO=" + f.playing()
+                + ", B start order " + juce::String (before) + " -> " + juce::String (f.engine.getStartOrder (b)));
     }
 
     void randomGroup()

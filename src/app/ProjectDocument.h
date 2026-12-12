@@ -54,6 +54,8 @@ public:
     int getActiveContainer() const noexcept { return active; }
     /** Read a list by container index without switching the operator's tab. */
     const CueList& listAt (int index) const noexcept { return index == active ? cues : containers[(size_t) index]->list; }
+    /** Resolve a saved tab id after a switch or reorder, without activating the tab. */
+    CueList* listById (const juce::Uuid& listId) noexcept;
     ContainerInfo getContainerInfo (int index) const;
     bool isActiveCart() const noexcept;
     /** A cart remembers its cursor, but only a list has a standby cue for GO. */
@@ -81,7 +83,8 @@ public:
     std::vector<juce::Uuid> cueIdsOf (int container) const;
     /** Project-wide uniqueness: numbers and hotkeys must not repeat across lists / carts. */
     bool isNumberTaken (const juce::String& number, const juce::Uuid& exceptId) const;
-    const Cue* findCueByNumber (const juce::String& number) const;
+    /** Legacy numbers can repeat across tabs. Resolve uniquely on the active tab first, then project-wide. */
+    const Cue* findCueByNumber (const juce::String& number, bool* ambiguous = nullptr) const;
     juce::String nextCueNumber (int insertIndex) const;
     bool isHotkeyTaken (const juce::String& hotkey, const juce::Uuid& exceptId) const;
     struct CueMidiTrigger { juce::Uuid id; MidiTrigger trigger; bool armed = true; };

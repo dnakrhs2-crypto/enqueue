@@ -1623,6 +1623,20 @@ CueController::GoResult CueController::fire (const juce::Uuid& cueId, bool audit
     return startById (cueId, audition);
 }
 
+void CueController::advanceDevampStandby (const juce::Uuid& devampId, const GoStandby& standby, int after)
+{
+    // Only a devamp that actually reserved its continuation can advance the row left ready by GO.
+    if (after < 0 || standby.cueId.isNull() || document.settings.goKeepsStandby)
+        return;
+
+    if (auto* list = document.listById (standby.listId))
+    {
+        const int index = list->indexOf (devampId);
+        if (index >= 0 && list->getPlayheadIndex() == index + 1 && list->getPlayhead()->id == standby.cueId)
+            list->setPlayheadIndex (standbyAfter (*list, index, after));
+    }
+}
+
 CueController::GoResult CueController::scheduleStart (const juce::Uuid& id, double atSeconds, bool audition, int* scheduledId,
                                                      StartTiming timing, int* sequenceAfter)
 {
@@ -1640,15 +1654,7 @@ CueController::GoResult CueController::scheduleStart (const juce::Uuid& id, doub
         const juce::ScopedValueSetter<juce::Uuid> firingCue (firingStartCue, id);
         int after = -1;
         startById (id, audition, &after);
-
-        // A devamp can only reserve its continuation when it actually fires. Respect a manual move meanwhile.
-        if (after < 0 || standby.isNull() || document.settings.goKeepsStandby)
-            return;
-
-        auto& list = document.cues;
-        const int index = list.indexOf (id);
-        if (index >= 0 && list.getPlayheadIndex() == index + 1 && list.getPlayhead()->id == standby)
-            list.setPlayheadIndex (standbyAfter (list, index, after));
+        advanceDevampStandby (id, standby, after);
     });
     track (*startId, id, audition, PendingKind::start, *startId);
 
@@ -1712,6 +1718,10 @@ int CueController::sequenceEnd (const CueList& cues, int index) const
 
     while (! cues.get (i).armed || cues.get (i).continueMode != ContinueMode::none)
     {
+        const auto& cue = cues.get (i);
+        if (cue.armed && cue.isDevamp() && cue.devamp.startNextCue)
+            break;   // its own continue mode is ignored, and only a successful devamp can reserve the next row
+
         const int next = cues.subtreeEnd (i);
 
         if (next >= bound)
@@ -1730,10 +1740,10 @@ int CueController::fireSequence (int index, bool audition)
 
 int CueController::fireSequence (CueList& cues, int index, bool audition)
 {
-    return fireSequence (cues, index, audition, false);
+    return fireSequence (cues, index, audition, {});
 }
 
-int CueController::fireSequence (CueList& cues, int index, bool audition, bool fromGo)
+int CueController::fireSequence (CueList& cues, int index, bool audition, GoStandby standby)
 {
     if (! cues.isValidIndex (index))
         return juce::jmin (juce::jmax (index, 0), cues.size());
@@ -1746,6 +1756,14 @@ int CueController::fireSequence (CueList& cues, int index, bool audition, bool f
 
     const DepthGuard depth (*this);   // a goto inside the sequence applies once this walk is over
     audition = isAuditionRequested (audition);
+
+    // A follow may lead through further follows or waits. Keep the original GO's prediction throughout.
+    const auto standbyFor = [&] (int row)
+    {
+        if (! standby.listId.isNull() && standby.cueId.isNull() && cues.isValidIndex (row))
+            return GoStandby { standby.listId, cues.get (row).id };
+        return standby;
+    };
 
     // the sequence walks the siblings of 'index' (a group counts as one cue; its children are its own business)
     const int parent = cues.parentIndexOf (index);
@@ -1830,8 +1848,8 @@ int CueController::fireSequence (CueList& cues, int index, bool audition, bool f
                            && cue.continueMode == ContinueMode::none;
         const bool devampNext = cue.isDevamp() && cue.devamp.startNextCue;
         StartTiming timing { t, postWaitOwner, postWaitFrom, postWaitStartId };
-        if (devampNext && fromGo && ! document.settings.goKeepsStandby && next < cues.size())
-            timing.devampStandby = cues.get (next).id;
+        if (devampNext)
+            timing.devampStandby = standbyFor (next);
 
         int after = -1;   // belongs to this start alone; a nested group/control cannot supply its destination
         const auto result = scheduleStart (cue.id, startAt, audition, &runId, timing, &after);
@@ -1841,7 +1859,10 @@ int CueController::fireSequence (CueList& cues, int index, bool audition, bool f
 
         // a devamp that starts the next cue itself is its own continuation: its continue mode is ignored
         if (devampNext)
+        {
+            advanceDevampStandby (cue.id, standby, after);   // immediate start inside a follow, after GO has returned
             return after >= 0 ? after : next;
+        }
         if (cue.continueMode == ContinueMode::none)
             return enter && (after >= 0 || runId != 0) ? groupEnterDestination (cues, i, after) : next;
 
@@ -1861,18 +1882,19 @@ int CueController::fireSequence (CueList& cues, int index, bool audition, bool f
         const auto nextId = next < bound ? cues.get (next).id : juce::Uuid::null();
         const auto id = cue.id;
         const bool armed = cue.armed;
+        const int end = sequenceEnd (cues, index);
 
         if (! nextId.isNull())
             track (scheduler.watch ([this, id, startAt, armed] { return clock() >= startAt && (! armed || ! isCueActive (id)); },
-                                    [this, nextId, audition]
+                                    [this, nextId, audition, standby = standbyFor (end)]
                                     {
                                         int nextIndex = -1;
 
                                         if (auto* nextList = document.listContaining (nextId, &nextIndex))
-                                            fireSequence (*nextList, nextIndex, audition);
+                                            fireSequence (*nextList, nextIndex, audition, standby);
                                     }), id, audition, PendingKind::observer, runId);
 
-        return sequenceEnd (cues, index);
+        return end;
     }
 
     return juce::jmin (juce::jmax (i, 0), cues.size());
@@ -1912,11 +1934,14 @@ CueController::GoResult CueController::go (bool audition, double observedSeconds
         lastGoTime = now;
     };
 
+    // Plain play/pause Space controls the existing players, including previews, on their own outputs.
+    // A GO (including Alt+Space) may only resume players on the requested output.
+    const bool togglePlayback = pauseWhenPlaying && ! audition;
     audition = isAuditionRequested (audition);
     const auto playing = engine.getPlayingCues();
     bool resumed = false;
     for (const auto& p : playing)
-        if (! p.loaded && p.paused && p.audition == audition)
+        if (! p.loaded && p.paused && (togglePlayback || p.audition == audition))
         {
             engine.resume (p.id);
             resumed = true;
@@ -1929,13 +1954,13 @@ CueController::GoResult CueController::go (bool audition, double observedSeconds
         return GoResult::resumed;
     }
 
-    if (pauseWhenPlaying)
+    if (togglePlayback)
     {
         // 스페이스바 재생/일시정지: what plays is paused (a loaded cue is not playing yet); a resume is the branch above
         bool pausedAny = false;
 
         for (const auto& p : playing)
-            if (! p.loaded && ! p.paused && p.audition == audition)
+            if (! p.loaded && ! p.paused)
             {
                 engine.pause (p.id);
                 pausedAny = true;
@@ -1972,7 +1997,10 @@ CueController::GoResult CueController::go (bool audition, double observedSeconds
     firstTriggerSeen = false;
     firstTriggerResult = GoResult::started;
     gotoApplied = false;
-    const int after = fireSequence (document.cues, index, audition, true);
+    GoStandby standby;
+    if (! settings.goKeepsStandby)
+        standby.listId = document.getContainerInfo (document.getActiveContainer()).id;
+    const int after = fireSequence (document.cues, index, audition, standby);
 
     if (gotoApplied)
     {

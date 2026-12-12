@@ -38,12 +38,12 @@ public:
         nothingSelected
     };
 
-    /** Space: resumes paused cues if there are any; otherwise fires the playhead cue (and the sequence it
+    /** GO: resumes paused cues on the requested output if any; otherwise fires the playhead cue (and the sequence it
         heads) and moves the playhead past the sequence unless goKeepsStandby is set. Goto cues still move
         the playhead explicitly. 'audition' (Alt+Space) plays the way the workspace
         audition setting says: unchanged / no output / an alternate patch.
-        'pauseWhenPlaying' (설정 > 스페이스바 재생/일시정지, a plain Space only): with nothing paused, the cues that
-        play are paused instead of firing anything - the same double-GO / key-up / panic gates come first. */
+        'pauseWhenPlaying' (설정 > 스페이스바 재생/일시정지, a plain Space only): resume or pause across both
+        outputs before firing anything. The same double-GO / key-up / panic gates come first. */
     GoResult go (bool audition = false, double observedSeconds = -1.0, bool pauseWhenPlaying = false);
     /** The GO key was released (for "require key up before the next GO"). */
     void goKeyReleased();
@@ -194,7 +194,13 @@ private:
     /** A start-first-enter group's destination, from its actual child walk or a prediction before its pre-wait. */
     int groupEnterDestination (const CueList& list, int index, int childAfter = -1) const;
     GoResult trigger (const Cue& cue, bool audition, int* sequenceAfter);
-    int fireSequence (CueList& list, int index, bool audition, bool fromGo);
+    struct GoStandby
+    {
+        juce::Uuid listId = juce::Uuid::null();   // set only for a GO that moves the playhead
+        juce::Uuid cueId = juce::Uuid::null();    // row left ready when that GO first waits for a continuation
+    };
+    int fireSequence (CueList& list, int index, bool audition, GoStandby standby);
+    void advanceDevampStandby (const juce::Uuid& devampId, const GoStandby& standby, int after);
     juce::Uuid resolveTarget (bool ignoreFadingOut) const;
     void status (const juce::String& message, bool isError = false);
     static juce::String cueLabel (int index, const Cue& cue);
@@ -209,7 +215,7 @@ private:
         juce::Uuid postWaitOwner = juce::Uuid::null();
         double postWaitFrom = -1.0;
         int afterStartId = 0;   // the scheduler id of that cue's own scheduled start (0 = it started at once): the chain behind a cancelled start goes with it
-        juce::Uuid devampStandby = juce::Uuid::null();   // GO left this row ready until a delayed devamp succeeds
+        GoStandby devampStandby;
     };
     /** The result of an immediate start (atSeconds is now or past); a scheduled one is 'started'. 'scheduledId' receives the
         scheduler id of the start (0 when it ran at once): what a walk puts on for that run is tagged with it. */
