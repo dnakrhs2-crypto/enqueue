@@ -4,6 +4,8 @@
 #include "ui/GoCueLookAndFeel.h"
 #include "app/Commands.h"
 
+#include <cstdio>
+
 #if JUCE_WINDOWS
  #include <windows.h>
 
@@ -33,6 +35,37 @@ inline void dispatch()
             SendMessageW (juce::juce_messageWindowHandle, WM_USER + 123, 0, 0);
     }
    #endif
+}
+
+// The audio patch editor and the mobile QR window are real windows. JUCE delivers a synthetic click to one only when
+// WindowFromPoint() finds that window at the point (HWNDComponentPeer::contains): on the user's desktop another
+// application covers it and the click is silently lost. Keep such a window above normal windows - without
+// activating it, so a field holding unsaved text keeps the keyboard focus. Hidden peers always contain the point.
+// A system prompt still wins (an unanswered firewall question dims the screen with Shell_SystemDim): name the window.
+inline bool exposeForPointer (juce::Component& target, juce::Point<float> point)
+{
+    auto* top = target.getTopLevelComponent();
+    auto* peer = top != nullptr ? top->getPeer() : nullptr;
+    if (peer == nullptr) return false;
+    const auto local = top->getLocalPoint (&target, point).roundToInt();
+    if (! peer->contains (local, true))
+    {
+        top->setAlwaysOnTop (true);
+        for (int i = 0; i < 400 && ! peer->contains (local, true); ++i)
+        {
+            dispatch();
+            juce::Thread::sleep (5);
+        }
+    }
+    if (peer->contains (local, true)) return true;
+   #if JUCE_WINDOWS
+    const auto screen = juce::Desktop::getInstance().getDisplays().logicalToPhysical (peer->localToGlobal (local.toFloat()));
+    wchar_t name[128] = {};
+    GetClassNameW (WindowFromPoint (POINT { juce::roundToInt (screen.x), juce::roundToInt (screen.y) }), name, 127);
+    std::fprintf (stderr, "CLICK LOST: window class '%ls' covers the click on a real test window\n", name);
+    std::fflush (stderr);
+   #endif
+    return false;
 }
 
 template <typename T, typename Predicate>

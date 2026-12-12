@@ -710,7 +710,7 @@ namespace
         juce::ListBox patchList;
         juce::TextButton addButton, duplicateButton, removeButton, defaultsButton;
         juce::Label nameLabel, outputsLabel, deviceLabel;
-        PropertyTextEditor nameEditor, outputsEditor { PropertyTextEditor::Format::integer };
+        PropertyTextEditor nameEditor, outputsEditor { PropertyTextEditor::Format::integer, 1 };
         juce::TabbedComponent tabs { juce::TabbedButtonBar::TabsAtTop };
         juce::Component cueOutputsPage, routingPage, deviceOutputsPage;
         juce::Label cueOutputsHint, routingHint, deviceOutputsHint;

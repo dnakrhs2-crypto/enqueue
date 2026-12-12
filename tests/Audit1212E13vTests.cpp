@@ -24,6 +24,7 @@ constexpr int rateHz = 44100, blockSize = 512;
 
 void pointer (Component& target, Point at, int clicks = 1, std::optional<Point> dragTo = {})
 {
+    exposeForPointer (target, at);
     auto* top = target.getTopLevelComponent();
     static juce::int64 time = 0;
     time = juce::jmax (time + 1000, juce::Time::currentTimeMillis());
