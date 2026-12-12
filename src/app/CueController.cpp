@@ -1949,7 +1949,7 @@ CueController::GoResult CueController::go (bool audition, double observedSeconds
 
     if (resumed)
     {
-        acceptGo();   // the resume above is per output kind (E2-01): no resumeAll here
+        acceptGo();   // the resume above follows the output rule (E2-01): no resumeAll here
         status (ko ("재개"));
         return GoResult::resumed;
     }
