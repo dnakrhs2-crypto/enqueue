@@ -73,6 +73,13 @@ public:
         beginTest ("audit1212 E2a-01: Alt+Space keeps A paused and auditions B");
         pausedShow();
 
+        beginTest ("audit1212 E2a-01: play/pause Space pauses and resumes Alt+Space and Alt+V auditions");
+        spaceDuringAudition (true, false);
+        spaceDuringAudition (true, true);
+
+        beginTest ("audit1212 E2a-01: with play/pause off Space skips paused auditions and resumes live audio");
+        spaceDuringAudition (false, false);
+
         beginTest ("audit1212 E2a-02: audition preserves live audio and pending starts");
         fadeStop (false);
         fadeStop (true);
@@ -89,6 +96,16 @@ public:
 
         beginTest ("audit1212 E2a-08: cue 9 starts with the second list active");
         inactiveStart();
+
+        beginTest ("audit1212 E2a-08: open uses the saved active list for legacy duplicate numbers");
+        legacyNumber (true, false);
+
+        beginTest ("audit1212 E2a-08: close uses the active list for legacy duplicate numbers");
+        legacyNumber (false, false);
+
+        beginTest ("audit1212 E2a-08: ambiguous matches outside the active list never start on open or close");
+        legacyNumber (true, true);
+        legacyNumber (false, true);
 
         beginTest ("audit1212 E2a-09: undo in another list keeps B on standby for GO");
         undoInOtherList();
@@ -228,6 +245,48 @@ private:
         const auto peak = output (f);
         expect (f.engine.isPaused (a) && f.engine.isAuditioning (b) && peak < 0.00001f,
                 "Alt+Space: " + observed (f, a, b, peak));
+    }
+
+    void spaceDuringAudition (bool playPause, bool preview)
+    {
+        Fixture f;
+        if (! noOutput (f)) return;
+        if (playPause) expect (f.command (CommandIDs::toggleSpaceBarPlayPause));
+        expect (f.settings.getSpaceBarPlayPause() == playPause);
+        const auto a = drop (f, "A");
+        const auto b = drop (f, "B");
+        f.document().cues.setSelectedIndex (0);
+        press (f, preview ? 'V' : Key::spaceKey, juce::ModifierKeys::altModifier);
+        const auto first = output (f, 2.0);
+        const auto order = f.engine.getStartOrder (a);
+        expect (f.engine.isAuditioning (a) && ! f.engine.isPaused (a) && first < 0.00001f);
+
+        press (f, playPause ? Key::spaceKey : 'P');
+        const auto paused = output (f);
+        expect (f.engine.isPaused (a) && f.engine.isAuditioning (a) && ! f.engine.isPlaying (b) && paused < 0.00001f,
+                juce::String (preview ? "After Alt+V: " : "After Alt+Space: ") + observed (f, a, b, paused));
+
+        press (f, Key::spaceKey);
+        const auto peak = output (f);
+        if (playPause)
+        {
+            expect (f.engine.isAuditioning (a) && ! f.engine.isPaused (a) && f.engine.getStartOrder (a) == order
+                    && ! f.engine.isPlaying (b) && peak < 0.00001f, "Resume audition: " + observed (f, a, b, peak));
+            return;
+        }
+
+        expect (f.engine.isPaused (a) && live (f.engine, b) && std::abs (peak - 0.5f) < 0.001f,
+                "GO past paused audition: " + observed (f, a, b, peak));
+        const auto liveOrder = f.engine.getStartOrder (b);
+        press (f, 'P');
+        const auto bothPaused = output (f);
+        expect (f.engine.isPaused (a) && f.engine.isPaused (b) && bothPaused < 0.00001f,
+                "Both paused: " + observed (f, a, b, bothPaused));
+        f.document().cues.setSelectedIndex (0);
+        press (f, Key::spaceKey);
+        const auto resumed = output (f);
+        expect (f.engine.isPaused (a) && live (f.engine, b) && f.engine.getStartOrder (b) == liveOrder
+                && std::abs (resumed - 0.5f) < 0.001f, "Resume only live B: " + observed (f, a, b, resumed));
     }
 
     void fadeStop (bool withWait)
@@ -488,6 +547,60 @@ private:
         const auto control = saveAndReopen (f, "first-list");
         logMessage ("Open on list 1: " + observed (f, a, b, control));
         expect (doc.getActiveContainer() == 0 && live (f.engine, a) && std::abs (control - 0.25f) < 0.001f);
+    }
+
+    void legacyNumber (bool onOpen, bool ambiguous)
+    {
+        bool closed = false;
+        Fixture f;
+        if (! startDevice (f)) return;
+        auto& doc = f.document();
+        const auto a = drop (f, "A");
+        expect (f.command (CommandIDs::addCueList));
+        const auto b = drop (f, "B");
+        // 0.17.11 numbered each list independently, so both first rows were 1.
+        doc.cues.update (0, [] (Cue& cue) { cue.number = "1"; });
+        if (ambiguous)
+        {
+            expect (f.command (CommandIDs::addCueList));
+            expect (doc.moveContainer (1, 0));
+        }
+        if (onOpen)
+            setOpenCue (f, "1");
+        else
+        {
+            doc.settings.startOnClose = true;
+            doc.settings.startOnCloseCue = "1";
+        }
+        auto peak = saveAndReopen (f, "legacy");
+        expect (doc.getActiveContainer() == (ambiguous ? 2 : 1) && doc.findCueAnywhere (a) != nullptr
+                && doc.findCueAnywhere (b) != nullptr && doc.findCueAnywhere (a)->number == "1"
+                && doc.findCueAnywhere (b)->number == "1", "Keep the saved tab and both original numbers");
+        if (! onOpen)
+        {
+            expect (! f.engine.isPlaying (a) && ! f.engine.isPlaying (b));
+            f.main->fireCloseCueThen ([&] { closed = true; });
+            if (ambiguous)
+            {
+                dispatch();
+                auto* alert = dynamic_cast<juce::AlertWindow*> (juce::Component::getCurrentlyModalComponent());
+                expect (! closed && alert != nullptr && alert->getName() == ko ("대상 없음"), "Report before closing");
+                if (alert != nullptr) alert->exitModalState (1);
+                dispatch();
+            }
+            expect (closed == ambiguous, "Only wait for a resolved close cue after acknowledging any warning");
+            peak = output (f);
+        }
+        const auto state = juce::String (onOpen ? "Open: " : "Close: ") + observed (f, a, b, peak);
+        if (ambiguous)
+        {
+            expect (! f.engine.isPlaying (a) && ! f.engine.isPlaying (b) && peak < 0.00001f, state);
+            if (onOpen)
+                expect (child<juce::Label> (*f.main, [] (auto& label) { return label.getText() == ko ("대상 없음"); }) != nullptr,
+                        "Report the unresolved target");
+        }
+        else
+            expect (! f.engine.isPlaying (a) && live (f.engine, b) && std::abs (peak - 0.5f) < 0.001f, state);
     }
 
     void undoInOtherList()

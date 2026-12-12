@@ -48,15 +48,32 @@ bool ProjectDocument::isNumberTaken (const juce::String& number, const juce::Uui
     return false;
 }
 
-const Cue* ProjectDocument::findCueByNumber (const juce::String& number) const
+const Cue* ProjectDocument::findCueByNumber (const juce::String& number, bool* ambiguous) const
 {
-    if (number.isNotEmpty())
-        for (int i = 0; i < getNumContainers(); ++i)
-            for (const auto& cue : listAt (i).getAll())
-                if (cue.number == number)
-                    return &cue;
+    const Cue* match = nullptr;
+    int count = 0;
+    const auto scan = [&] (const CueList& list)
+    {
+        for (const auto& cue : list.getAll())
+            if (cue.number == number)
+            {
+                match = &cue;
+                ++count;
+            }
+    };
 
-    return nullptr;
+    if (number.isNotEmpty())
+    {
+        // Older projects numbered each list separately. A disabled match still owns its number.
+        scan (cues);
+        if (count == 0)
+            for (const auto& c : containers)
+                scan (c->list);
+    }
+
+    if (ambiguous != nullptr)
+        *ambiguous = count > 1;
+    return count == 1 ? match : nullptr;
 }
 
 juce::String ProjectDocument::nextCueNumber (int insertIndex) const
@@ -211,6 +228,15 @@ void ProjectDocument::setContainerCart (int index, bool isCart, int rows, int co
     info.cartCols = juce::jlimit (1, CueContainer::maxGrid, cols);
     markDirty();
     notifyContainers();
+}
+
+CueList* ProjectDocument::listById (const juce::Uuid& listId) noexcept
+{
+    for (int i = 0; i < getNumContainers(); ++i)
+        if (containers[(size_t) i]->info.id == listId)
+            return i == active ? &cues : &containers[(size_t) i]->list;
+
+    return nullptr;
 }
 
 CueList* ProjectDocument::listContaining (const juce::Uuid& id, int* indexOut) noexcept

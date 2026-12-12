@@ -219,7 +219,7 @@ private:
     void showAbout();
     void showYouTubeWindow();
     void showActiveCuesWindow();
-    void showAlert (const juce::String& title, const juce::String& message, bool isError);
+    void showAlert (const juce::String& title, const juce::String& message, bool isError, std::function<void()> then = {});
     void updateTransportStandby();
     void updateAudioStatus();
 

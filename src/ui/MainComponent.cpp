@@ -2556,7 +2556,15 @@ void MainComponent::fireCloseCueThen (std::function<void()> then)
     if (closeContinuation != nullptr)   // already closing
         return;
 
-    const auto* target = document.settings.startOnClose ? document.findCueByNumber (document.settings.startOnCloseCue) : nullptr;
+    bool ambiguous = false;
+    const auto* target = document.settings.startOnClose ? document.findCueByNumber (document.settings.startOnCloseCue, &ambiguous) : nullptr;
+
+    if (ambiguous)
+    {
+        // Closing immediately would hide a transport status before the operator could read it.
+        showAlert (ko ("대상 없음"), ko ("프로젝트를 닫을 때 큐 시작:") + " " + document.settings.startOnCloseCue, true, std::move (then));
+        return;
+    }
 
     if (target == nullptr || ! target->armed)
     {
@@ -2848,7 +2856,10 @@ void MainComponent::openProjectFile (const juce::File& file, bool allowAutoStart
     // must stay quiet (safe mode, an update restart, a fallback device)
     if (document.settings.startOnOpen && allowAutoStart && autoStartOnOpenAllowed && warnings.isEmpty())
     {
-        const auto* target = document.findCueByNumber (document.settings.startOnOpenCue);
+        bool ambiguous = false;
+        const auto* target = document.findCueByNumber (document.settings.startOnOpenCue, &ambiguous);
+        if (ambiguous)
+            transport.showStatus (ko ("대상 없음"), true);
         if (target == nullptr || ! target->armed)
             return;
 
@@ -3486,7 +3497,7 @@ void MainComponent::showAbout()
     showAlert (ko ("앤큐 정보"), text, false);
 }
 
-void MainComponent::showAlert (const juce::String& title, const juce::String& message, bool isError)
+void MainComponent::showAlert (const juce::String& title, const juce::String& message, bool isError, std::function<void()> then)
 {
     juce::AlertWindow::showAsync (juce::MessageBoxOptions()
                                       .withIconType (isError ? juce::MessageBoxIconType::WarningIcon
@@ -3495,7 +3506,7 @@ void MainComponent::showAlert (const juce::String& title, const juce::String& me
                                       .withMessage (message)
                                       .withButton (ko ("확인"))
                                       .withAssociatedComponent (this),
-                                  [] (int) {});
+                                  [then = std::move (then)] (int) { if (then) then(); });
 }
 
 void MainComponent::updateTransportStandby()
