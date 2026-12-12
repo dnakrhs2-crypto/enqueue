@@ -1,0 +1,23 @@
+{
+  "name": "companion-module-gomtwigim-livemix",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "main": "dist/src/main.js",
+  "scripts": {
+    "build": "node scripts/prepare.mjs && tsc",
+    "test": "node --test tests/*.test.mjs",
+    "prepackage": "node scripts/prepare.mjs && tsc",
+    "package": "companion-module-build --ignore-license-rules",
+    "test:companion": "node tests/companion.mjs"
+  },
+  "dependencies": {
+    "@companion-module/base": "2.0.4"
+  },
+  "devDependencies": {
+    "@companion-module/tools": "3.2.2",
+    "@types/node": "22.19.11",
+    "pngjs": "7.0.0",
+    "typescript": "5.9.3"
+  }
+}

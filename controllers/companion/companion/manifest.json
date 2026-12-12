@@ -1,0 +1,23 @@
+{
+  "type": "connection",
+  "id": "gomtwigim-livemix",
+  "name": "LiveMix",
+  "shortname": "LiveMix",
+  "manufacturer": "Gomtwigim",
+  "products": ["LiveMix"],
+  "description": "Control LiveMix on Windows",
+  "keywords": ["audio", "mixer", "microphone"],
+  "version": "0.0.0",
+  "license": "",
+  "repository": "https://github.com/dnakrhs2-crypto/livemix",
+  "bugs": "https://github.com/dnakrhs2-crypto/livemix/issues",
+  "maintainers": [{ "name": "Gomtwigim" }],
+  "legacyIds": [],
+  "runtime": {
+    "type": "node22",
+    "api": "nodejs-ipc",
+    "apiVersion": "2.0.4",
+    "entrypoint": "../dist/src/main.js",
+    "permissions": { "filesystem": true }
+  }
+}

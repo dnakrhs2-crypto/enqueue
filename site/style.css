@@ -694,3 +694,6 @@ button.dl-button[aria-busy="true"] > .dl-progress { opacity: 0.85; }
   .dl-pass { padding: 12px 18px; border-width: 6px; border-radius: 22px; }
   .dl-pass input { font-size: 20px; }
 }
+
+/* ── 2026-12-12 Stream Dock·Companion 절: 제목 끝 괄호가 휴대폰에서 둘로 끊기지 않게 ── */
+.body-section > h2 .nb { white-space: nowrap; }
