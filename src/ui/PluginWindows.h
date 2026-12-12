@@ -44,6 +44,8 @@ public:
 
     void open (juce::AudioPluginInstance& plugin, const juce::String& title);
     void setTitleIfOpen (const juce::AudioPluginInstance& plugin, const juce::String& title);
+    /** The open editor's title, empty when it is not open. */
+    juce::String getTitleIfOpen (const juce::AudioPluginInstance& plugin) const;
     /** Called synchronously from a global hotkey: claim the foreground before creating a slow editor. */
     void openInForeground (juce::AudioPluginInstance& plugin, const juce::String& title);
     bool isOpen (const juce::AudioPluginInstance& plugin) const;

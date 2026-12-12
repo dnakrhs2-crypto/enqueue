@@ -138,6 +138,13 @@ void PluginWindowManager::setTitleIfOpen (const juce::AudioPluginInstance& plugi
         window->setName (title);
 }
 
+juce::String PluginWindowManager::getTitleIfOpen (const juce::AudioPluginInstance& plugin) const
+{
+    if (const auto* window = findWindow (plugin))
+        return window->getName();
+    return {};
+}
+
 void PluginWindowManager::openInForeground (juce::AudioPluginInstance& plugin, const juce::String& title)
 {
     openWindow (plugin, title, true);

@@ -502,6 +502,7 @@ void MainComponent::rebuildCards()
         }
     }
 
+    retitleOpenEditors();
     layoutCards();
 }
 
@@ -534,7 +535,14 @@ void MainComponent::refreshValues()
         chainDrawer.refresh();
     }
 
-    // A renamed mic or aux: its editors follow, also those opened from a card chip or from the drawer before it moved on.
+    retitleOpenEditors();
+    layoutCards();
+}
+
+void MainComponent::retitleOpenEditors()
+{
+    // A renamed mic, aux or FX (a value change for a mic or FX, a structure change for an aux): its editors follow, also
+    // those opened from a card chip or from the drawer before it moved on or closed.
     const auto retitle = [this] (PluginChain* chain, const juce::String& owner)
     {
         if (chain != nullptr)
@@ -546,8 +554,16 @@ void MainComponent::refreshValues()
         retitle (engine.getChannelChain (ch.id), ch.name);
     for (const auto& a : document.getSession().auxes)
         retitle (engine.getAuxChain (a.id), a.name);
-
-    layoutCards();
+    // An FX editor opened from its chain drawer carries the FX name; one opened from the FX drawer's chip keeps "FX - ".
+    for (const auto& f : document.getSession().fx)
+        if (auto* chain = engine.getFxChain (f.id))
+            for (int i = 0; i < chain->getNumSlots(); ++i)
+                if (auto* plugin = chain->getSlot (i).plugin.get())
+                {
+                    const auto open = windows.getTitleIfOpen (*plugin);
+                    if (open.isNotEmpty() && open != "FX - " + plugin->getName())
+                        windows.setTitleIfOpen (*plugin, "FX " + f.name + " - " + plugin->getName());
+                }
 }
 
 void MainComponent::refreshAll()

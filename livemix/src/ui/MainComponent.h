@@ -202,6 +202,7 @@ private:
     void deviceChosen();   // the operator picked a device / buffer: the session remembers it
     void loadSession (const juce::File& file);
     juce::String titleForChainOwner() const;
+    void retitleOpenEditors();
     void askRemoveAux (const juce::Uuid& id);   // the aux card's menu: confirm, then its mics take the device input
     void revealCard (const juce::Component& card);   // scrolls the cards so a new one shows whole
     const juce::Component* chainOwnerCard() const;   // the mic or aux card whose chain the drawer shows (none: master, FX)
