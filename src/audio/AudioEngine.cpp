@@ -695,13 +695,27 @@ void AudioEngine::renderPatch (PatchRuntime& r, int numSamples) noexcept
 //==============================================================================
 void AudioEngine::handOverCueChain (CuePlayer& next)
 {
+    auto* inserts = next.getChain();
+    bool continueTail = false;
     for (auto& other : players)
         if (other.get() != &next && other->getCueId() == next.getCueId())
-            other->stopAndReleaseChain();
+        {
+            if (inserts != nullptr && other->getChain() == inserts && other->isInTail()
+                && ! other->isAudition() && ! next.isAudition() && other->getBusTag() == next.getBusTag())
+            {
+                // The next player renders the same wet signal from the next sample.
+                // Do not mix a second, de-clicked copy of it on the old bus.
+                continueTail = true;
+                other->setChain (nullptr);
+                other->requestStop();
+            }
+            else
+                other->stopAndReleaseChain();
+        }
 
     // A hard-stopped player may have been reaped long ago. Its inserts still belong to the cue.
     // No player processes them now, so a plugin reset need not hold up any other cue's audio.
-    if (auto* inserts = next.getChain(); inserts != nullptr && inserts->getNumSlots() > 0)
+    if (! continueTail && inserts != nullptr && inserts->getNumSlots() > 0)
     {
         const juce::ScopedUnlock unlock (lock);
         inserts->resetProcessing();
@@ -1180,7 +1194,7 @@ bool AudioEngine::isStopping (const juce::Uuid& cueId) const
         if (p->getCueId() != cueId || p->hasFinished() || p->isLoadedNotStarted())
             continue;
 
-        if (! p->isStopPending())
+        if (! p->isStopPending() && ! p->isInTail())
             return false;   // a running instance: not stopping
 
         anyStopping = true;
@@ -1380,6 +1394,14 @@ void AudioEngine::setLivePlayCount (const juce::Uuid& cueId, int playCount, bool
 
     for (int i = 0; i < count; ++i)
         found[i]->setLivePlayCount (playCount, infiniteLoop);
+}
+
+void AudioEngine::setLiveStopFadeMs (const juce::Uuid& cueId, int milliseconds)
+{
+    const juce::ScopedLock sl (lock);
+    for (auto& p : players)
+        if (p->getCueId() == cueId && ! p->hasFinished())
+            p->setStopFadeMs (milliseconds);
 }
 
 void AudioEngine::setLiveGainDb (const juce::Uuid& cueId, double gainDb)

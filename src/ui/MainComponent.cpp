@@ -16,6 +16,7 @@
 #include "model/CueNumbering.h"
 #include "ui/AudioSettingsDialog.h"
 #include "ui/CueMenuIcons.h"
+#include "ui/LevelMatrixComponent.h"
 #include "ui/PluginDialogs.h"
 #include "ui/UiUtils.h"
 #include "ui/PastePropertiesDialog.h"
@@ -2958,17 +2959,22 @@ void MainComponent::applyLiveCueChanges (const Cue* before, const Cue& cue)
     // Compare document values so unrelated edits leave a running fade's levels alone.
     if (before == nullptr || before->gainDb != cue.gainDb)
         engine.setLiveGainDb (cue.id, cue.gainDb);
+    if (before == nullptr || before->fadeOutMs != cue.fadeOutMs)
+        engine.setLiveStopFadeMs (cue.id, cue.fadeOutMs);
 
-    const bool levelsChanged = before == nullptr || before->levels.inputDb != cue.levels.inputDb
-                               || before->levels.outputDb != cue.levels.outputDb
-                               || before->levels.crosspointDb != cue.levels.crosspointDb;
-    const bool trimChanged = before == nullptr || ! (before->trim == cue.trim);
-    if (levelsChanged && trimChanged)
+    if (before == nullptr)
         engine.setLiveLevels (cue.id, cue.levels, cue.trim);
-    else if (levelsChanged)
-        engine.setLiveLevelMatrix (cue.id, cue.levels);
-    else if (trimChanged)
-        engine.setLiveTrim (cue.id, cue.trim);
+    else
+    {
+        if (before->levels != cue.levels)
+        {
+            const auto edits = LevelEdits::between (before->levels, cue.levels);
+            if (! edits.cells.empty())
+                engine.editLiveLevelMatrix (cue.id, [&] (LevelMatrix& live) { edits.applyTo (live); });
+        }
+        if (! (before->trim == cue.trim))
+            engine.setLiveTrim (cue.id, cue.trim);
+    }
 
     const auto& audio = cue.audio;
     if (before == nullptr || before->audio.rate != audio.rate)

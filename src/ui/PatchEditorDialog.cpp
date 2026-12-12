@@ -144,7 +144,7 @@ namespace
             styleLabel (routingHint, ko ("행 = 큐 출력, 열 = 장치 출력, 왼쪽 위 = 패치 메인. 드래그 / 더블클릭 / 숫자 입력 / 우클릭 갱 — 재생 중에도 즉시 반영"));
             routingPage.addAndMakeVisible (routingHint);
             routingGrid.setEdgeLevelsVisible (false);
-            routingGrid.onChange = [this] (double mainDb, const LevelMatrix& m, bool) { commitRouting (mainDb, m); };
+            routingGrid.onChange = [this] (double mainDb, const LevelMatrix& m, bool, const LevelEdits&) { commitRouting (mainDb, m); };
 
             // device outputs page
             deviceOutputsViewport.setViewedComponent (&deviceOutputsStrip, false);
@@ -710,7 +710,7 @@ namespace
         juce::ListBox patchList;
         juce::TextButton addButton, duplicateButton, removeButton, defaultsButton;
         juce::Label nameLabel, outputsLabel, deviceLabel;
-        PropertyTextEditor nameEditor, outputsEditor;
+        PropertyTextEditor nameEditor, outputsEditor { PropertyTextEditor::Format::integer };
         juce::TabbedComponent tabs { juce::TabbedButtonBar::TabsAtTop };
         juce::Component cueOutputsPage, routingPage, deviceOutputsPage;
         juce::Label cueOutputsHint, routingHint, deviceOutputsHint;

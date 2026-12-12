@@ -161,6 +161,7 @@ public:
     {
         auditionDelay();
         restartGain();
+        restartDuringTail();
         stretchHits();
         vbrLength();
         skipPlayingSlice();
@@ -239,6 +240,62 @@ private:
                     + Text ((lastExcess + 1) * 1000.0 / rateHz, 2));
         // Even two overlapping processed signals cannot exceed twice the wet peak.
         expect (transition <= 2.01f * wet && std::abs (settled - wet) < 0.0001f, "no dry signal on restart");
+    }
+
+    void restartDuringTail()
+    {
+        for (const auto& mode : { Text ("fade-in after F"), Text ("GO"), Text ("LOAD then GO"), Text ("fade-in after end"), Text ("hard stop") })
+        {
+            beginTest ("Review A3 - delayed programme audio on restart: " + mode);
+            Rig f;
+            if (! require (f.sound ("Music", 2.0, [] (double) { return 0.25f; }), "import music")) return;
+            auto& doc = f.document();
+            const auto id = doc.cues.get (0).id;
+            auto& controller = Access::controller (*f.main);
+            auto* delay = f.insert (1.0f, 90 * blockSize);
+            doc.settings.fadeOutSeconds = 0.25;
+            if (! require (delay != nullptr && controller.go() == CueController::GoResult::started, "GO with a wet delay")) return;
+            controller.goKeyReleased();
+            f.render (110);
+            const auto order = f.engine.getStartOrder (id);
+            const bool hard = mode == "hard stop";
+            if (hard)
+                controller.stopCue (id);
+            else if (mode == "fade-in after F")
+            {
+                if (! require (controller.fadeOutTarget(), "F fades the source")) return;
+                f.render (30);
+            }
+            else
+                f.render (75); // 185 blocks in all: the two-second source has ended
+
+            f.render (2);
+            if (! require (hard ? ! f.engine.isPlaying (id) : f.render() > 0.24f, "hard stop reaped or delay still ringing")) return;
+            const int resets = delay->resetCount;
+            if (mode.startsWith ("fade-in"))
+            {
+                Cue fade;
+                fade.type = CueType::fade;
+                fade.fade.mode = FadeMode::fadeIn;
+                fade.fade.targetId = id;
+                doc.cues.add (fade);
+                doc.cues.setPlayheadIndex (1);
+            }
+            else
+            {
+                doc.cues.setPlayheadIndex (0);
+                if (mode == "LOAD then GO" && ! require (controller.loadSelected() && f.engine.isLoaded (id), "load the next start")) return;
+            }
+            expect (controller.go() == CueController::GoResult::started && f.engine.getStartOrder (id) > order, "start a new instance");
+            const auto first = f.render();
+            const auto next = f.render (8);
+            logMessage ("Restart peaks " + Text (first, 5) + ", " + Text (next, 5));
+            if (hard)
+                expect (first == 0 && next == 0 && delay->resetCount > resets, "no old signal after a hard stop");
+            else
+                expect (first > 0.24f && first < 0.26f && next > 0.24f && delay->resetCount == resets,
+                        "one continuous wet signal without a reset or a doubled ramp");
+        }
     }
 
     void stretchHits()

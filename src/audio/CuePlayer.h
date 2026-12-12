@@ -84,6 +84,10 @@ public:
     void requestStop() noexcept;
     /** Under the engine lock: stop on the processed signal and release the shared inserts. */
     void stopAndReleaseChain() noexcept;
+    /** Under the engine lock. Only the inserts are still producing sound. */
+    bool isInTail() const noexcept { return inTail && ! hasFinished(); }
+    /** The next ordinary stop uses this value. A fade already requested owns its duration. */
+    void setStopFadeMs (int milliseconds) noexcept { cue.fadeOutMs = milliseconds; }
     /** Fade to silence over 'milliseconds', then stop (plugin tail still rings out). Any thread. */
     void requestFadeOut (int milliseconds) noexcept;
     /** A panic: the fade-out, then finished at once (no plugin tail: the chains are reset behind the closed gate). */
