@@ -118,6 +118,48 @@ twq('config','rfy4b');
 </ul>
 </details>
   </section>
+  <section class="body-section" id="streamdock">
+    <h2>몬스타덱·지클릭커 연동 <span class="nb">(Stream Dock)</span></h2>
+    <p>몬스타덱·지클릭커처럼 Stream Dock 프로그램을 쓰는 덱에서 마이크·FX·억스 ON/OFF, 전체 마이크, 마이크·FX 전체 뮤트, 뮤트그룹, 플러그인 그룹, 플러그인 그룹 화면, 플러그인 값, FX 보내는 양을 키로 조작하고, 노브가 있는 덱은 노브로 FX 보내는 양과 플러그인 값을 조절합니다.</p>
+<a class="download-button" href="https://github.com/dnakrhs2-crypto/livemix/releases/download/streamdock-v1.0.0/com.gomtwigim.streamdock.livemix.sdPlugin" id="streamdock-download">
+<strong>Stream Dock 플러그인 1.0.0 다운로드</strong>
+<span>Stream Dock 3.10.188 이상 · Windows 전용</span>
+</a>
+<ol class="features">
+<li>LiveMix 설정 → <b>외부 제어 (Stream Deck)</b> → ‘외부 제어 사용’ 켜기</li>
+<li>지클릭커: 받은 파일을 더블클릭합니다</li>
+<li>몬스타덱: 몬스타덱을 켠 채로 받은 파일을 바탕화면의 <b>MONSTAR DECK</b> 아이콘 위에 끌어다 놓습니다. 몬스타덱은 이 파일 형식을 등록하지 않아 더블클릭으로는 열리지 않습니다</li>
+<li>덱 프로그램 오른쪽 동작 목록의 <b>LiveMix</b>에서 키를 끌어다 놓고, 키 설정에서 마이크·FX를 고릅니다</li>
+</ol>
+<details class="trouble" id="streamdock-support"><summary><h3>문제가 생기면</h3></summary>
+<ul class="features">
+<li>키에 나오는 ‘LiveMix 미연결’·‘제어 꺼짐’·‘채널 없음’은 <a href="#streamdeck-support">Stream Deck의 문제가 생기면</a>과 같습니다</li>
+<li>몬스타덱 바탕화면 아이콘이 없으면: 받은 파일을 오른쪽 클릭 → 연결 프로그램 → 다른 앱 선택 → <code>C:\Program Files (x86)\MONSTAR DECK\MONSTAR DECK.exe</code></li>
+</ul>
+</details>
+  </section>
+  <section class="body-section" id="companion">
+    <h2>Bitfocus Companion 연동 <span class="nb">(태블릿)</span></h2>
+    <p>Bitfocus Companion의 웹 버튼으로 태블릿·휴대폰 브라우저에서 마이크·FX·억스 ON/OFF, 전체 뮤트, 뮤트그룹, 플러그인 그룹, 플러그인 값, FX 보내는 양을 조작합니다.</p>
+<a class="download-button" href="https://github.com/dnakrhs2-crypto/livemix/releases/download/companion-v1.0.0/gomtwigim-livemix-1.0.0.tgz" id="companion-download">
+<strong>Companion 모듈 1.0.0 다운로드</strong>
+<span>Companion 5.1.4에서 확인 · LiveMix와 같은 PC에서 실행</span>
+</a>
+<ol class="features">
+<li>LiveMix 설정 → <b>외부 제어 (Stream Deck)</b> → ‘외부 제어 사용’ 켜기</li>
+<li>LiveMix와 같은 PC에서 Companion 실행 창의 <b>Launch GUI</b> → <b>Modules</b> → <b>Import module package</b> → 받은 파일 선택</li>
+<li><b>Connections</b> → Add New Connection 목록의 <b>LiveMix</b> → Add</li>
+<li><b>Buttons</b> → <b>Presets</b> → LiveMix에서 버튼을 칸에 끌어다 놓습니다</li>
+<li>태블릿: Companion 실행 창의 <b>GUI Interface</b>에서 이 PC의 주소(192.168.…)를 고르고, 같은 와이파이의 태블릿 브라우저에서 <code>http://그 주소:8000/tablet</code>을 엽니다</li>
+</ol>
+<details class="trouble" id="companion-support"><summary><h3>문제가 생기면</h3></summary>
+<ul class="features">
+<li>버튼에 ‘LiveMix OFF’: LiveMix가 꺼져 있거나 ‘외부 제어 사용’이 꺼져 있습니다. Connections의 LiveMix 상태에 ‘LiveMix 미연결’ 또는 ‘제어 꺼짐’으로 나옵니다</li>
+<li>태블릿에서 주소가 열리지 않으면: GUI Interface가 ‘localhost: 127.0.0.1’이면 이 PC에서만 열립니다</li>
+<li>Companion을 다른 PC에서 실행하면 연결되지 않습니다. 제어는 이 PC 안에서만 통합니다(127.0.0.1)</li>
+</ul>
+</details>
+  </section>
 </main>
 
 <footer class="site-footer">
