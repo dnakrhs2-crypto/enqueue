@@ -117,7 +117,8 @@ public:
             if (t->writer.createdFile() && t->written.load() == 0) t->clip.file.deleteFile();
         }
     }
-    juce::Result open (const Session& s, const juce::File& folder, Frames from, juce::uint64 activeInputs)
+    juce::Result open (const Session& s, const juce::File& folder, Frames from, juce::uint64 activeInputs,
+                       const std::set<juce::File>& reserved)
     {
         const auto cannotWrite = [&] { return juce::Result::fail (trf ("녹음 폴더에 쓸 수 없습니다. {0}", folder.getFullPathName())); };
         if (folder == juce::File() || folder.createDirectory().failed()) return cannotWrite();
@@ -138,7 +139,7 @@ public:
                 for (juce::uint64 number = 1;; ++number)
                 {
                     const auto path = folder.getChildFile (stem + "_" + juce::String (number).paddedLeft ('0', 2) + ".wav");
-                    if (path.exists()) continue;
+                    if (reserved.count (path) != 0 || path.exists()) continue;
                     dest.clip.file = path;
                     dest.clip.name = path.getFileNameWithoutExtension();
                     break;
@@ -154,6 +155,12 @@ public:
         ending.compare_exchange_strong (expected, reason);
     }
     bool running() const noexcept { return ending.load() == End::running; }
+    bool recordsChannel (const juce::Uuid& id) const noexcept
+    {
+        return std::any_of (tracks.begin(), tracks.end(), [&] (const auto& t) {
+            return t->deviceBuffer < 0 && t->channelId == id;
+        });
+    }
 
     // The graph lock already covers begin/input/commit. One FIFO reservation covers every armed track.
     void begin (const float* const* inputs, int numInputs, int offset, int n) noexcept
@@ -348,6 +355,18 @@ void StudioEngine::prepare (double rate, int block, const juce::BigInteger& acti
     }
 }
 void StudioEngine::deviceStopped() { prepare (0, 0, {}); }
+void StudioEngine::stopIfRecordingChannel (const juce::Uuid& id)
+{
+    if (! isRecording() || ! impl->capture->recordsChannel (id)) return;
+    // The writer and its FIFO have a fixed layout for the whole take. Drain the last complete
+    // block and let the controller place it before the mixer changes the source.
+    {
+        const juce::ScopedLock guard (*impl->lock);
+        impl->capture->end (End::stop);
+        impl->playing = false;
+    }
+    if (onTakeInterrupted) onTakeInterrupted ({});
+}
 juce::uint64 StudioEngine::activeDeviceInputs() const noexcept { return impl->activeInputs.load (std::memory_order_relaxed); }
 float StudioEngine::readDeviceInputLevel (int first) noexcept
 {
@@ -406,7 +425,7 @@ bool StudioEngine::play (Frames from)
     return true;
 }
 
-juce::String StudioEngine::record (Frames from, const juce::File& folder)
+juce::String StudioEngine::record (Frames from, const juce::File& folder, std::set<juce::File> historyFiles)
 {
     if (impl->capture) return tr ("이전 테이크를 먼저 정지해 주세요.");
     double rate;
@@ -437,7 +456,8 @@ juce::String StudioEngine::record (Frames from, const juce::File& folder)
             });
         });
     from = std::max<Frames> (0, from);
-    if (const auto result = next->open (s, folder, from, activeInputs); result.failed()) return result.getErrorMessage();
+    audio::collectFiles (s, historyFiles);
+    if (const auto result = next->open (s, folder, from, activeInputs, historyFiles); result.failed()) return result.getErrorMessage();
     auto player = std::make_unique<Playback> (s, next->clips (false), from, 1.0, block);
     const juce::ScopedLock guard (*impl->lock);
     if (impl->rate != rate || impl->block != block || activeInputs != activeDeviceInputs()) return tr ("녹음 준비 중 오디오 장치가 바뀌었습니다.");

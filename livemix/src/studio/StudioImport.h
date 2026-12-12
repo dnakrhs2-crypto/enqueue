@@ -3,6 +3,7 @@
 #include "StudioModel.h"
 #include <atomic>
 #include <functional>
+#include <set>
 
 namespace gocue::livemix::studio
 {
@@ -11,7 +12,8 @@ namespace gocue::livemix::studio
 class StudioImport
 {
 public:
-    StudioImport (double rate, Frames at) : sampleRate (rate), position (at) {}
+    StudioImport (double rate, Frames at, std::set<juce::File> files)
+        : sampleRate (rate), position (at), reserved (std::move (files)) {}
     ~StudioImport();
 
     static juce::String wildcard();
@@ -26,6 +28,7 @@ public:
 private:
     double sampleRate;
     Frames position;
+    const std::set<juce::File> reserved;
     std::vector<std::pair<juce::Uuid, Clip>> takes;
 };
 }

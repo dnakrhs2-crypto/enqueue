@@ -31,6 +31,24 @@ juce::String fileStem (const juce::String& name)
     return stem;
 }
 
+void collectFiles (const Session& session, std::set<juce::File>& files)
+{
+    for (const auto& track : session.tracks)
+        for (const auto& clip : track.clips) files.insert (clip.file);
+}
+
+juce::File availableCopy (const juce::File& folder, const juce::String& stem, const juce::String& extension,
+                          const std::set<juce::File>& reserved)
+{
+    auto path = folder.getNonexistentChildFile (stem, extension, true);
+    if (reserved.count (path) == 0) return path;
+    for (int number = 2; ; ++number)
+    {
+        path = folder.getChildFile (stem + "(" + juce::String (number) + ")" + extension);
+        if (reserved.count (path) == 0 && ! path.exists()) return path;
+    }
+}
+
 namespace
 {
 // Keep the exclusive handle from name reservation through the final header. JUCE can still

@@ -503,7 +503,10 @@ public:
             expectWithinAbsoluteError (io.last (3), 0.2f, 1e-6f);
 
             engine.setMasterOutput (4);
-            render (engine, io, 2);
+            render (engine, io);
+            expectWithinAbsoluteError (io.first (0), 0.25f, 1e-6f);
+            expectWithinAbsoluteError (io.first (4), 0.0f, 1e-6f);
+            render (engine, io);
             expectWithinAbsoluteError (io.last (4), 0.25f, 1e-6f);
             expectWithinAbsoluteError (io.last (0), 0.0f, 1e-6f);
             engine.setMasterOutput (0);
@@ -586,6 +589,95 @@ public:
     void runAuxTests()
     {
         runAuxMonoTests();
+        beginTest ("a mic, mute group or aux that meters its chain while off drops its delay on return");
+        for (int path = 0; path < 3; ++path)
+        {
+            MixSession s;
+            s.addChannel();
+            s.addAux();
+            const auto mic = s.channels[0].id, aux = s.auxes[0].id;
+            if (path == 2)
+            {
+                s.channels[0].output.master = false;
+                s.channels[0].auxSends = { aux };
+            }
+            MixEngine engine;
+            engine.setSkipChainWhenOff (false);
+            engine.applySession (s);
+            auto delay = std::make_unique<TestGainPlugin> (0.5f);
+            delay->latencySamples = 2 * blockSize;
+            auto* chain = path == 2 ? engine.getAuxChain (aux) : engine.getChannelChain (mic);
+            chain->addPlugin (std::move (delay));
+            const auto enable = [&] (bool on)
+            {
+                if (path == 0) engine.setChannelOn (mic, on);
+                if (path == 1) engine.setChannelMuted (mic, ! on);
+                if (path == 2) engine.setAuxOn (aux, on);
+            };
+            Io io;
+            io.in.clear();
+            enable (false);
+            render (engine, io, 2);
+            io.setInput (0, 0.5f);
+            render (engine, io, 3);
+            const auto meter = path == 2 ? engine.readAuxMeter (aux) : engine.readChannelMeter (mic);
+            expectEquals (meter.left, 0.25f);
+            expectEquals (io.out.getMagnitude (0, blockSize), 0.0f);
+            io.in.clear();
+            enable (true);
+            for (int i = 0; i < 3; ++i)
+            {
+                render (engine, io);
+                expectEquals (io.out.getMagnitude (0, blockSize), 0.0f);
+            }
+            io.setInput (0, 0.25f);
+            render (engine, io, 3);
+            expectEquals (io.last (0), 0.125f);
+        }
+
+        beginTest ("mic, aux and FX crossfade direct pairs while the master route fades independently");
+        for (int path = 0; path < 3; ++path)
+        {
+            MixSession s;
+            s.addChannel();
+            s.addAux();
+            s.addFx();
+            s.channels[0].output.master = false;
+            if (path == 1) s.channels[0].auxSends = { s.auxes[0].id };
+            if (path == 2) s.channels[0].sends[0].amount = 1.0;
+            MixEngine engine;
+            engine.prepare (sampleRate, 64);
+            engine.applySession (s, nullptr, true);
+            const auto route = [&] (MixOutput output)
+            {
+                if (path == 0) engine.setChannelOutput (s.channels[0].id, output);
+                if (path == 1) engine.setAuxOutput (s.auxes[0].id, output);
+                if (path == 2) engine.setFxOutput (s.fx[0].id, output);
+            };
+            Io io;
+            io.in.clear();
+            io.setInput (0, 0.25f);
+            route ({ true, true, 2 });
+            render (engine, io);
+            route ({ false, true, 4 });
+            render (engine, io);
+            for (int ch : { 0, 2 })
+            {
+                expectEquals (io.first (ch), 0.25f);
+                expectEquals (io.out.getSample (ch, 120), 0.125f);
+                expectEquals (io.last (ch), 0.0f);
+            }
+            expectEquals (io.first (4), 0.0f);
+            expectEquals (io.out.getSample (4, 120), 0.125f);
+            expectEquals (io.last (4), 0.25f);
+            route ({ true, false, 4 });
+            render (engine, io);
+            expectEquals (io.first (4), 0.25f);
+            expectEquals (io.last (4), 0.0f);
+            expectEquals (io.first (0), 0.0f);
+            expectEquals (io.last (0), 0.25f);
+        }
+
         beginTest ("one send-only mic feeds two independent aux chains in the same chunk, before mic pan and master chain");
         {
             MixSession s;
@@ -1682,7 +1774,19 @@ public:
             expectPreference (bits, isFloat);
             expectEquals (engine.getOpenDevice().sampleFormat, format);
             expect (engine.isSplitMonitor() && engine.isMonitorRunning());
+            MixDocument document (engine);
+            const auto checkSessionDevice = [&]
+            {
+                const auto current = engine.getOpenDevice();
+                const auto& saved = document.getSession().device;
+                expect (saved.type == current.type && saved.input == current.input && saved.output == current.output
+                        && saved.bufferSize == current.bufferSize && saved.sampleRate == current.sampleRate
+                        && saved.sampleFormat == current.sampleFormat && ! document.isDirty());
+            };
+            checkSessionDevice();   // first launch
             expect (engine.setBufferSize (512).isEmpty());
+            document.newSession();
+            checkSessionDevice();
             expectEquals (engine.getOpenDevice().bufferSize, 512);
             expectEquals (engine.getOpenDevice().sampleFormat, format);
             expectPreference (bits, isFloat);

@@ -53,7 +53,7 @@ Frames framesInFile (const juce::AudioFormatReader& reader, const juce::File& fi
 }
 
 bool convertFile (juce::AudioFormatManager& formats, const juce::File& file, const juce::File& folder,
-                  double rate, Clip& clip, const std::function<bool (double)>& progress)
+                  const std::set<juce::File>& reserved, double rate, Clip& clip, const std::function<bool (double)>& progress)
 {
     std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (file));
     if (! reader || reader->numChannels == 0 || reader->sampleRate <= 0 || reader->lengthInSamples <= 0)
@@ -65,7 +65,7 @@ bool convertFile (juce::AudioFormatManager& formats, const juce::File& file, con
 
     clip.fileChannels = static_cast<int> (std::min (2u, reader->numChannels));
     clip.name = file.getFileNameWithoutExtension();
-    clip.file = folder.getNonexistentChildFile (clip.name, ".wav", true);
+    clip.file = audio::availableCopy (folder, clip.name, ".wav", reserved);
     ImportSource input (*reader);
     HighQualityResampler converter (input, clip.fileChannels, reader->sampleRate);
     converter.setDeviceRate (rate);
@@ -119,7 +119,7 @@ void StudioImport::convert (const juce::Array<juce::File>& files, const std::vec
     {
         Clip clip;
         clip.position = position;
-        const bool ok = convertFile (formats, files[i], folder, sampleRate, clip, [&] (double fraction)
+        const bool ok = convertFile (formats, files[i], folder, reserved, sampleRate, clip, [&] (double fraction)
         {
             const int percent = static_cast<int> (100.0 * (i + fraction) / count);
             if (percent != lastPercent) progress (lastPercent = percent);

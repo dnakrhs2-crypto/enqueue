@@ -75,7 +75,7 @@ private:
     // Receiver-owned measurement and stream identity.
     uint32_t sender = 0;
     uint64_t producerEpoch = 0, measurementStart = 0;
-    unsigned seenMeasurement = 0;
+    std::atomic<unsigned> seenMeasurement { 0 }; // acknowledges a web reset only after clearing its old spread
     size_t delayCount = 0;
     bool measuring = true;
     std::array<double, 1024> delays {};
@@ -84,7 +84,7 @@ private:
     // Web profile (10/28: a phone's voice cut out at the host while this playout started at 10 ms and grew by one
     // packet per dropout). The freshest arrival of the last two seconds is the zero of the delay spread; the largest
     // spread of the last five minutes plus a packet is the buffer, between 20 and 400 ms (Fold7 10/27: Wi-Fi 96 ms,
-    // LTE 352 ms stalls). A call starts at 100 ms. Receiver-owned; the audio thread reads only webSpreadMs.
+    // LTE 352 ms stalls). A call starts at 100 ms. Receiver-owned, published through webSpreadMs.
     const Profile profile;
     static constexpr double webStartMs = 100.0, webFloorMs = 20.0, webCeilingMs = 400.0, webStepDownSeconds = 2.0;
     static constexpr size_t baseBuckets = 8, peakSeconds = 300;

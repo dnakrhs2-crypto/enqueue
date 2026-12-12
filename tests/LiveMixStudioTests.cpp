@@ -1712,6 +1712,39 @@ void StudioTests::takeNumbers()
     }
     expect (folder.getChildFile ("Vocal_08.wav").deleteFile() && rig.take() && rig.clips().back().name == "Vocal_08");
     expect (folder.getChildFile ("Vocal_99.wav").getSize() == 0);
+
+    beginTest ("missing takes in undo or redo keep their file names when recording again");
+    for (const bool redo : { false, true })
+    {
+        RecordingSession session;
+        auto& control = session.control;
+        expect (session.take() && session.clips().size() == 1);
+        if (session.clips().empty()) return;
+        const auto missing = session.clips().front().file;
+        expect (missing.deleteFile());
+        control.setSelection ({ 0, 64, { control.getSession().tracks.front().id } });
+        expect ((redo ? control.undo() : control.remove()) && session.clips().empty());
+        expect (session.take() && ! missing.exists() && session.clips().size() == 1
+                && session.clips().front().name == "Vocal_02");
+    }
+
+    beginTest ("importing another file with the name of a missing clipboard take leaves the pasted region silent");
+    RecordingSession session;
+    auto& control = session.control;
+    expect (control.saveAs (session.temp.path.getChildFile ("Show/Show.lmrec")).wasOk() && session.take());
+    if (session.clips().empty()) return;
+    const auto missing = session.clips().front().file;
+    const auto track = control.getSession().tracks.front().id;
+    control.setSelection ({ 0, 64, { track } });
+    expect (control.copy() && control.undo() && missing.deleteFile());
+    control.setMute (track, true);   // clear redo, leaving only the clipboard
+    const auto source = wave (session.temp.path, "Vocal_01", 0.5f, 0, 1, 64);
+    control.importAudio ({ source.file });
+    expect (dispatchUntil ([&] { return ! control.isImporting(); }) && session.clips().size() == 1);
+    if (session.clips().empty()) return;
+    expect (session.clips().front().file.existsAsFile() && session.clips().front().file != missing);
+    control.setSelection ({ 64, 64, { track } });
+    expect (control.paste() && session.clips().back().file == missing && ! missing.exists());
 }
 
 void StudioTests::firstSave()
@@ -1931,6 +1964,32 @@ void StudioTests::recordingEdits()
     expect (control.beginGesture() && control.moveClip (original.id, 8));
     control.endGesture();
     expect (control.undo() && rig.clips().front().position == 0);
+
+    beginTest ("removing a recording mic closes its duplicate's overdub before it can erase the rest of the old take");
+    control.newSession();
+    expect (rig.take() && rig.take() && rig.clips().size() == 2);
+    if (rig.clips().size() != 2) return;
+    const auto later = rig.clips().back().file;
+    const auto other = rig.doc.addChannel();
+    control.syncChannels();
+    const auto duplicate = control.duplicateTrack (track);
+    control.setRecArm (track, false);
+    control.setRecArm (duplicate, true);
+    control.setPlayhead (0);
+    expect (! duplicate.isNull() && control.record().isEmpty());
+    rig.doc.renameChannel (other, "Guest");
+    rig.doc.setChannelInput (other, 0, true);
+    control.syncChannels();
+    expect (control.isRecording());
+    rig.render();
+    rig.doc.removeChannel (track);
+    control.syncChannels();
+    expect (! control.isRecording() && control.getPlayhead() == 64);
+    rig.render();
+    control.stop();
+    const auto* kept = control.getSession().findTrack (duplicate);
+    expect (kept && ! kept->hasChannel && kept->clips.size() == 2 && kept->clips.front().length == 64
+            && kept->clips[1].file == later && kept->clips[1].position == 64 && kept->clips[1].length == 64);
 }
 
 void StudioTests::deviceRate()

@@ -343,7 +343,9 @@ void StudioTimeline::tick (bool peaksChanged)
     const bool playing = controller.isPlaying(), recording = controller.isRecording();
     const auto now = juce::Time::getMillisecondCounter();
 
-    if (playing)
+    // Keep the drag anchor in the same view. Dragging past an edge still scrolls in mouseDrag().
+    const bool editing = drag.gesture || drag.zone == Zone::lane || drag.zone == Zone::select;
+    if (playing && ! editing)
     {
         // Pro Tools' page scrolling: past the right edge (or out of sight when playing starts) the view jumps on
         const auto head = controller.getPlayhead();
@@ -351,7 +353,7 @@ void StudioTimeline::tick (bool peaksChanged)
         if (x < 0.0 || x >= (double) getWidth() - 1.0)
             setStart ((double) head / rate());
     }
-    else if (wasPlaying)
+    else if (! editing && wasPlaying)
     {
         revealPlayhead();   // stopped: the playhead went back to where playing started, or on to a take's end
     }
@@ -403,7 +405,7 @@ void StudioTimeline::tick (bool peaksChanged)
     }
 
     repaintPlayhead (playheadX());
-    wasPlaying = playing;
+    if (! editing) wasPlaying = playing;   // defer a stop's reveal until mouse-up too
     wasRecording = recording;
 }
 

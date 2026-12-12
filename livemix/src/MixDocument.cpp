@@ -32,9 +32,11 @@ namespace
             && found->uniqueId == live.uniqueId && found->stateBase64 == live.stateBase64;
     }
 
-    MixSession defaultSession()
+    MixSession defaultSession (const MixEngine& engine)
     {
         MixSession fresh;   // no name: an unsaved session is "새 세션", and once saved it goes by its file
+        if (engine.isDeviceRunning())
+            fresh.device = engine.getOpenDevice();
         fresh.addFx (tr ("리버브"));
         fresh.addChannel();
         return fresh;
@@ -65,7 +67,7 @@ MixDocument::MixDocument (MixEngine& e) : engine (e)
 {
     // the model only: the graph stays empty until a session is applied, so no raw microphone reaches the outputs
     // while the saved session (and its plugins) is still loading
-    session = defaultSession();
+    session = defaultSession (engine);
     savedPluginStates = pluginStates (session);
 }
 
@@ -89,7 +91,7 @@ juce::String MixDocument::getDisplayName() const
 void MixDocument::newSession()
 {
     engine.setObsEnabled (false);
-    session = defaultSession();
+    session = defaultSession (engine);
     sessionGeneration = juce::Uuid();
     file = juce::File();
     savedPluginStates = pluginStates (session);

@@ -8,6 +8,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <set>
 #include <vector>
 
 namespace gocue::livemix { class MixEngine; }
@@ -49,7 +50,7 @@ public:
     /** Starts a take at 'from' on the armed tracks with an available input, playing the others, writing
         '<audioFolder>/<track name>_NN.wav' (the next free NN). "" when it started, otherwise why not, ready to show:
         no armed track, the device stopped, the device rate differs from the session's, the folder cannot be written. */
-    juce::String record (Frames from, const juce::File& audioFolder);
+    juce::String record (Frames from, const juce::File& audioFolder, std::set<juce::File> historyFiles = {});
 
     /** Stops playing / recording. A take that ran comes back as one clip per recorded track (track id, clip), for
         Edit::placeTake; empty otherwise. */
@@ -80,6 +81,7 @@ private:
     void useGraphLock (juce::CriticalSection&);
     void prepare (double rate, int block, const juce::BigInteger& activeInputs);
     void deviceStopped();
+    void stopIfRecordingChannel (const juce::Uuid&);
     void beginChunk (const float* const* inputs, int numInputs, int offset, int frames) noexcept;
     void captureRaw (const juce::Uuid& channelId, const juce::AudioBuffer<float>&) noexcept;
     bool finishChunk (juce::AudioBuffer<float>& playback, int frames) noexcept;

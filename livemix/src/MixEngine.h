@@ -140,7 +140,7 @@ public:
     void setChannelMuted (const juce::Uuid& id, bool muted);
     /** Every mic / every FX at once (the top bar's 마이크 뮤트 / FX 뮤트): on top of the channels' own mutes, and seen
         by a channel built later too - one added while all are muted starts silent instead of until the next apply. */
-    void setAllChannelsMuted (bool muted) noexcept { allChannelsMuted.store (muted, std::memory_order_relaxed); }
+    void setAllChannelsMuted (bool muted) noexcept;
     void setAllFxMuted (bool muted) noexcept { allFxMuted.store (muted, std::memory_order_relaxed); }
     bool areAllChannelsMuted() const noexcept { return allChannelsMuted.load (std::memory_order_relaxed); }
     bool areAllFxMuted() const noexcept { return allFxMuted.load (std::memory_order_relaxed); }
@@ -225,17 +225,35 @@ private:
         float current = 0.0f;   // audio thread: the same duration as the mic ON/OFF ramp
     };
 
+    // Audio thread: a level in samples of the ON/OFF ramp for each possible starting output.
+    // Moving a pair fades the old and new destinations independently, without scaling the source bus.
+    struct OutputPairs
+    {
+        std::array<int, maxDeviceChannels> levels {};
+        bool initial = true;
+    };
+
+    struct OutputRoutes
+    {
+        std::atomic<bool> toMaster { true }, direct { false };
+        std::atomic<int> directFirst { 2 };
+        int masterLevel = -1;
+        OutputPairs pairs;
+        void set (const MixOutput&, bool mono = false);
+        void reset() noexcept { masterLevel = -1; pairs.initial = true; }
+    };
+
     struct AuxNode
     {
         juce::Uuid id;
         std::atomic<bool> on { true };
         std::atomic<bool> mono { false };
         std::atomic<float> pan { 0.0f };
-        std::atomic<bool> toMaster { true }, direct { false };
-        std::atomic<int> directFirst { 2 };
+        OutputRoutes output;
         std::unique_ptr<PluginChain> chain = std::make_unique<PluginChain>();
         juce::AudioBuffer<float> bus;   // sized outside the callback; one prepared chunk, always two channels
         float onGain = 1.0f;   // audio thread
+        bool processedWhileOff = false;   // graph lock: reset the metered chain before opening its switch
         bool monoApplied = false;   // audio thread: fold, pan law and direct routing change together at silence
         float switchGain = 1.0f;
         int directFirstApplied = 2;   // keep the old mono output until its pair alignment can change silently
@@ -252,13 +270,13 @@ private:
         std::atomic<int> inputFirst { 0 };
         std::atomic<bool> stereo { false };
         std::atomic<float> pan { 0.0f };
-        std::atomic<bool> toMaster { true }, direct { false };
-        std::atomic<int> directFirst { 2 };
+        OutputRoutes output;
         std::unique_ptr<PluginChain> chain = std::make_unique<PluginChain>();
         std::array<Send, (size_t) maxFx> sends;
         std::array<AuxSend, (size_t) maxAux> auxSends;
         MeterCell rawInputMeter;
         float onGain = 1.0f;   // audio thread
+        bool processedWhileOff = false;
         std::array<float, 2> panCurrent { 1.0f, 1.0f }, panTarget { 1.0f, 1.0f };   // audio thread: gain ramps continue across blocks
         int panRemaining = 0;   // samples left in the 10 ms ramp
         MeterCell meter;
@@ -272,8 +290,7 @@ private:
         std::atomic<bool> muted { false };   // by the FX mute group: the return ramps to silence, the amount kept
         float returnCurrent = 1.0f;   // audio thread: the level the last block ended on
         std::atomic<bool> mono { false };
-        std::atomic<bool> toMaster { true }, direct { false };
-        std::atomic<int> directFirst { 2 };
+        OutputRoutes output;
         std::unique_ptr<PluginChain> chain = std::make_unique<PluginChain>();
         MeterCell meter;
     };
@@ -301,7 +318,7 @@ private:
     ChannelNode* findChannel (const juce::Uuid& id) const noexcept;
     AuxNode* findAux (const juce::Uuid& id) const noexcept;
     FxNode* findFx (const juce::Uuid& id) const noexcept;
-    void applyOutput (const MixOutput& output, std::atomic<bool>& toMaster, std::atomic<bool>& direct, std::atomic<int>& directFirst, bool mono = false);
+    void resumeMutedChains() noexcept;
     static void addToOutputs (float* const* outputs, int numOutputs, int first, const juce::AudioBuffer<float>& source, int offset, int numSamples) noexcept;
     void finishOutput (float* const* outputs, int numOutputs, int offset, int frames,
                        float* const* splitBuffer, MonitorOutput*, collab::contracts::AudioSourceView masterSource) noexcept;
@@ -354,8 +371,7 @@ private:
     std::atomic<bool> allChannelsMuted { false }, allFxMuted { false };   // the top bar's 마이크 뮤트 / FX 뮤트
     std::atomic<bool> monitorMuted { false };
     std::atomic<int> playbackFirst { -1 };   // 녹음 모니터: -1 = the master's pair
-    float monitorGain = 1.0f, monitorTarget = 1.0f;   // audio thread: only the master's contribution to the output
-    int monitorRampRemaining = 0;
+    OutputPairs monitorPairs;   // audio thread: only the master's contribution to the output
     std::atomic<int> numDeviceInputs { 0 }, numDeviceOutputs { 0 };
     std::atomic<double> dspLoad { 0.0 };
     std::atomic<double> inputLatencyMs { 0.0 }, outputLatencyMs { 0.0 };

@@ -70,7 +70,7 @@ juce::Result transferTakes (const std::set<juce::File>& files, const juce::File&
         // Earlier session files can refer back to a take restored from the original recording work folder.
         if (! inDestination && ! file.isAChildOf (source) && (move || ! isWorkFolderTake (file))) continue;
 
-        const auto target = destination.getNonexistentChildFile (file.getFileNameWithoutExtension(), file.getFileExtension(), true);
+        const auto target = audio::availableCopy (destination, file.getFileNameWithoutExtension(), file.getFileExtension(), files);
         if (! file.existsAsFile() || destination.createDirectory().failed()
             || ! (move ? moveTakeFile (file, target) : file.copyFileTo (target)))
         {
@@ -146,6 +146,27 @@ struct StudioController::Impl : private juce::ChangeListener, juce::Timer
     {
         const bool rateChanged = followDeviceRate();
         return syncTracks (session, channels()) || rateChanged;
+    }
+    template <typename F> void visitHistoryAndClipboard (F visit)
+    {
+        for (auto* stack : { &history.undoStack, &history.redoStack })
+            for (auto& snapshot : *stack)
+                for (auto& t : snapshot.tracks) visit (t.clips);
+        for (auto& row : clipboard.tracks) visit (row);
+    }
+    // A missing file still belongs to its regions, including any that can be restored or pasted.
+    std::set<juce::File> historyFiles()
+    {
+        std::set<juce::File> files;
+        visitHistoryAndClipboard ([&] (const auto& clips) { for (const auto& clip : clips) files.insert (clip.file); });
+        if (gesture) audio::collectFiles (*gesture, files);
+        return files;
+    }
+    std::set<juce::File> referencedFiles()
+    {
+        auto files = historyFiles();
+        audio::collectFiles (session, files);
+        return files;
     }
     void rememberFile (const juce::File& path)
     {
@@ -254,7 +275,7 @@ StudioController::StudioController (StudioEngine& e, MixDocument& d, LiveMixSett
     e.onTakeInterrupted = [this] (const juce::String& reason)
     {
         stop();
-        if (onMessage) onMessage (reason);
+        if (reason.isNotEmpty() && onMessage) onMessage (reason);
     };
     impl->reset ({}, {});
 }
@@ -353,20 +374,9 @@ juce::Result StudioController::saveAs (const juce::File& file)
     const bool changeFolder = working != juce::File() && working != file.getParentDirectory();
     const auto dest = file.getParentDirectory().getChildFile ("Audio Files");
     const bool destExisted = dest.exists();
-    const auto visitHistoryAndClipboard = [&] (auto visit)
-    {
-        for (auto* stack : { &impl->history.undoStack, &impl->history.redoStack })
-            for (auto& snapshot : *stack)
-                for (auto& t : snapshot.tracks) visit (t.clips);
-        for (auto& row : impl->clipboard.tracks) visit (row);
-    };
-    std::set<juce::File> files;
-    const auto collect = [&] (const auto& clips) { for (const auto& clip : clips) files.insert (clip.file); };
-    for (const auto& t : impl->session.tracks) collect (t.clips);
-    visitHistoryAndClipboard (collect);
     TakePaths transferred;
     const auto source = working == juce::File() ? juce::File() : working.getChildFile ("Audio Files");
-    auto result = transferTakes (files, source, dest, move, transferred);
+    auto result = transferTakes (impl->referencedFiles(), source, dest, move, transferred);
     auto next = impl->session;
     const auto remap = [&] (auto& clips)
     {
@@ -391,7 +401,7 @@ juce::Result StudioController::saveAs (const juce::File& file)
         return result;
     }
     impl->session = std::move (next);
-    visitHistoryAndClipboard (remap);
+    impl->visitHistoryAndClipboard (remap);
     if (file != impl->file)
     {
         if (changeFolder) cancelImport();
@@ -449,7 +459,7 @@ juce::String StudioController::record()
     syncChannels();
     const auto from = getPlayhead();
     const auto working = getWorkingFolder();
-    const auto reason = impl->engine.record (from, working.getChildFile ("Audio Files"));
+    const auto reason = impl->engine.record (from, working.getChildFile ("Audio Files"), impl->historyFiles());
     if (reason.isNotEmpty())
     {
         if (onMessage) onMessage (reason);
@@ -742,7 +752,7 @@ void StudioController::importAudio (juce::Array<juce::File> files)
     for (auto it = first; it != tracks.end() && rows.size() < static_cast<size_t> (files.size()); ++it)
         rows.push_back (it->id);
 
-    auto job = std::make_shared<StudioImport> (impl->session.sampleRate, impl->selection.start);
+    auto job = std::make_shared<StudioImport> (impl->session.sampleRate, impl->selection.start, impl->referencedFiles());
     impl->importing = job;
     impl->importThread = std::thread ([this, job, weak = std::weak_ptr<StudioImport> (job),
         files = std::move (files), rows = std::move (rows), folder = getWorkingFolder().getChildFile ("Audio Files")]

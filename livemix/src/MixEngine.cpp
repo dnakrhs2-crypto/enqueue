@@ -79,6 +79,27 @@ namespace
         return start < target ? juce::jmin (target, start + step) : juce::jmax (target, start - step);
     }
 
+    void addRoute (float* const* outputs, int count, int first, int offset, int width,
+                   const juce::AudioBuffer<float>& source, int n, int& level, bool enabled, int rampFrames) noexcept
+    {
+        const int target = enabled ? rampFrames : 0;
+        if (level < 0) level = target;   // a new graph starts at the saved level
+        if (level == 0 && ! enabled) return;
+        const int ramp = std::min (n, std::abs (target - level));
+        const int step = enabled ? 1 : -1;
+        for (int side = 0; side < width && first + side < count; ++side)
+        {
+            if (! outputs[first + side]) continue;
+            auto* dest = outputs[first + side] + offset;
+            const auto* src = source.getReadPointer (side);
+            for (int i = 0; i < ramp; ++i)
+                dest[i] += src[i] * ((float) (level + step * i) / (float) rampFrames);
+            if (enabled && n > ramp)
+                juce::FloatVectorOperations::add (dest + ramp, src + ramp, n - ramp);
+        }
+        level += step * ramp;
+    }
+
     void applyPanRamp (juce::AudioBuffer<float>& buffer, int n, std::array<float, 2>& current,
                        const std::array<float, 2>& target, int& remaining) noexcept
     {
@@ -159,6 +180,8 @@ MixEngine::~MixEngine()
 
 bool MixEngine::startRecording (const recording::Options& options)
 {
+    // Both recorders share the callback. Its active rate drops to zero on stop, unlike the cached writer format.
+    if (studioEngine.deviceRate() <= 0) return false;
     auto request = recordingContext;
     request.options = options;
     return recorder.start (request);
@@ -629,14 +652,16 @@ void MixEngine::prepare (double newSampleRate, int newBlockSize, const juce::Big
     monitorStage.setSize (2, newBlockSize, false, true, true);
     studioPlayback.setSize (2, newBlockSize, false, true, true);
     studioSend.setSize (2, newBlockSize, false, true, true);
-    monitorGain = monitorTarget = isMonitorMuted() ? 0.0f : 1.0f;
-    monitorRampRemaining = 0;
+    monitorPairs.initial = true;
 
     for (auto& b : fxBus)
         b.setSize (2, newBlockSize, false, true, true);
 
     for (auto& c : channels)
+    {
+        c->output.reset();
         c->chain->prepare (newSampleRate, newBlockSize);
+    }
 
     for (auto& a : auxNodes)
     {
@@ -644,13 +669,17 @@ void MixEngine::prepare (double newSampleRate, int newBlockSize, const juce::Big
         a->chain->prepare (newSampleRate, newBlockSize);
         a->monoApplied = a->mono.load (std::memory_order_relaxed);
         a->switchGain = 1.0f;
-        a->directFirstApplied = a->directFirst.load (std::memory_order_relaxed);
+        a->output.reset();
+        a->directFirstApplied = a->output.directFirst.load (std::memory_order_relaxed);
         a->panCurrent = a->panTarget = channelPanGains (a->pan.load (std::memory_order_relaxed), ! a->monoApplied);
         a->panRemaining = 0;
     }
 
     for (auto& f : fxNodes)
+    {
+        f->output.reset();
         f->chain->prepare (newSampleRate, newBlockSize);
+    }
 
     master.chain->prepare (newSampleRate, newBlockSize);
     loudness.prepare (newSampleRate);
@@ -747,6 +776,7 @@ void MixEngine::renderBlock (const float* const* inputs, int numInputs, float* c
     transport.beginBlock(); // only the graph callback, after the early return on a busy graph
     const double sr = sampleRate.load (std::memory_order_relaxed);
     const float rampStepPerSample = (float) (1.0 / juce::jmax (1.0, onOffRampSeconds * sr));
+    const int routeRamp = juce::jmax (1, (int) std::ceil (onOffRampSeconds * sr));
     const int panRampSamples = juce::jmax (1, juce::roundToInt (panRampSeconds * sr));
 
     for (int offset = 0; offset < numSamples; offset += chunkSize)
@@ -759,6 +789,31 @@ void MixEngine::renderBlock (const float* const* inputs, int numInputs, float* c
         const int routedCount = split ? 2 : numOutputs;
         const int routedOffset = split ? 0 : offset;
         masterBus.clear (0, n);
+        const auto toMaster = [&] (OutputRoutes& route, const juce::AudioBuffer<float>& source)
+        {
+            addRoute (masterBus.getArrayOfWritePointers(), 2, 0, 0, 2, source, n, route.masterLevel,
+                      route.toMaster.load (std::memory_order_relaxed), routeRamp);
+        };
+        const auto toDevice = [&] (OutputPairs& pairs, const juce::AudioBuffer<float>& source, int first, bool enabled, int width)
+        {
+            if (pairs.initial)
+            {
+                pairs.levels.fill (0);
+                if (enabled) pairs.levels[(size_t) first] = routeRamp;
+                pairs.initial = false;
+            }
+            for (int i = 0; i < maxDeviceChannels; ++i)
+            {
+                auto& level = pairs.levels[(size_t) i];
+                if (level != 0 || (enabled && i == first))
+                    addRoute (routedOutputs, routedCount, i, routedOffset, width, source, n, level, enabled && i == first, routeRamp);
+            }
+        };
+        const auto toDirect = [&] (OutputRoutes& route, const juce::AudioBuffer<float>& source, int first, bool mono = false)
+        {
+            const int width = mono && ! stereoOutputsOnly.load (std::memory_order_relaxed) ? 1 : 2;
+            toDevice (route.pairs, source, outputFirst (first, mono), route.direct.load (std::memory_order_relaxed), width);
+        };
         const auto studioSource = studioEngine.collabSource();
         const bool sendRaw = studioSource == studio::StudioEngine::CollabSource::raw;
         if (sendRaw) studioSend.clear (0, n);
@@ -783,6 +838,7 @@ void MixEngine::renderBlock (const float* const* inputs, int numInputs, float* c
             // fully off skips its chain when asked to - no plugin CPU for a mic nobody hears, like an archived track
             const float target = node->on.load (std::memory_order_relaxed) && ! node->muted.load (std::memory_order_relaxed)
                                      && ! allChannelsMuted.load (std::memory_order_relaxed) ? 1.0f : 0.0f;
+            if (target > 0 && node->processedWhileOff) continue;   // resumeMutedChains is clearing this chain
             const float start = node->onGain;
             const float end = rampEnd (start, target, rampStepPerSample * (float) n);
 
@@ -806,6 +862,7 @@ void MixEngine::renderBlock (const float* const* inputs, int numInputs, float* c
 
             if (fullyOff)
             {
+                node->output.reset();
                 node->panCurrent = panTarget;   // a pan moved while off must not start from a stale position on unmute
                 node->panRemaining = 0;
             }
@@ -856,6 +913,7 @@ void MixEngine::renderBlock (const float* const* inputs, int numInputs, float* c
 
             if (fullyOff)
             {
+                node->processedWhileOff = node->chain->getNumSlots() > 0;
                 for (int f = 0; f < numFx; ++f)   // the sends follow their faders silently while the mic is off
                     node->sends[(size_t) f].current = sendAmount[(size_t) f];
 
@@ -901,14 +959,8 @@ void MixEngine::renderBlock (const float* const* inputs, int numInputs, float* c
             // FX and aux sends keep their stereo image; only the mic's own outputs are panned.
             applyPanRamp (chBuf, n, node->panCurrent, panTarget, node->panRemaining);
 
-            if (node->toMaster.load (std::memory_order_relaxed))
-            {
-                masterBus.addFrom (0, 0, chBuf, 0, 0, n);
-                masterBus.addFrom (1, 0, chBuf, 1, 0, n);
-            }
-
-            if (node->direct.load (std::memory_order_relaxed))
-                addToOutputs (routedOutputs, routedCount, outputFirst (node->directFirst.load (std::memory_order_relaxed)), chBuf, routedOffset, n);
+            toMaster (node->output, chBuf);
+            toDirect (node->output, chBuf, node->output.directFirst.load (std::memory_order_relaxed));
         }
 
         // All mic sends for this chunk are ready. Auxes reach the master in this same chunk, with no block delay.
@@ -916,15 +968,17 @@ void MixEngine::renderBlock (const float* const* inputs, int numInputs, float* c
         {
             auto& bus = node->bus;
             const bool requestedMono = node->mono.load (std::memory_order_relaxed);
-            const int requestedFirst = node->directFirst.load (std::memory_order_relaxed);
+            const int requestedFirst = node->output.directFirst.load (std::memory_order_relaxed);
             const float pan = node->pan.load (std::memory_order_relaxed);
             const float target = node->on.load (std::memory_order_relaxed) ? 1.0f : 0.0f;
+            if (target > 0 && node->processedWhileOff) continue;
             const float start = node->onGain;
             const float end = rampEnd (start, target, rampStepPerSample * (float) n);
             node->onGain = end;
             const bool fullyOff = start <= 0.0f && end <= 0.0f;
             if (fullyOff)
             {
+                node->output.reset();
                 node->monoApplied = requestedMono;
                 node->switchGain = 1.0f;
             }
@@ -960,7 +1014,10 @@ void MixEngine::renderBlock (const float* const* inputs, int numInputs, float* c
                 node->chain->markProcessingSkipped();
             }
             else
+            {
                 node->chain->process (bus, n);
+                if (fullyOff) node->processedWhileOff = node->chain->getNumSlots() > 0;
+            }
 
             if (mono)
                 foldToMono (bus, n);
@@ -979,26 +1036,16 @@ void MixEngine::renderBlock (const float* const* inputs, int numInputs, float* c
                 bus.applyGain (switchSamples, n - switchSamples, switchEnd);
 
             // A mono direct output is independent of pan. Stereo-only endpoints receive the same mono on both sides.
-            if (mono && node->direct.load (std::memory_order_relaxed))
-            {
-                const int first = outputFirst (node->directFirstApplied, true);
-                if (stereoOutputsOnly.load (std::memory_order_relaxed))
-                    addToOutputs (routedOutputs, routedCount, first, bus, routedOffset, n);
-                else if (first < routedCount && routedOutputs[first] != nullptr)
-                    juce::FloatVectorOperations::add (routedOutputs[first] + routedOffset, bus.getReadPointer (0), n);
-            }
+            if (mono) toDirect (node->output, bus, node->directFirstApplied, true);
             applyPanRamp (bus, n, node->panCurrent, panTarget, node->panRemaining);
-
-            if (node->toMaster.load (std::memory_order_relaxed))
-                for (int side = 0; side < 2; ++side)
-                    masterBus.addFrom (side, 0, bus, side, 0, n);
-            if (! mono && node->direct.load (std::memory_order_relaxed))
-                addToOutputs (routedOutputs, routedCount, outputFirst (node->directFirstApplied), bus, routedOffset, n);
+            toMaster (node->output, bus);
+            if (! mono) toDirect (node->output, bus, node->directFirstApplied);
 
             if (mono != requestedMono && switchEnd == 0.0f)
             {
                 node->monoApplied = requestedMono;
                 node->directFirstApplied = requestedFirst;
+                node->output.pairs.initial = true;   // the mode ramp has already brought the old pair to silence
                 node->panCurrent = node->panTarget = channelPanGains (pan, ! requestedMono);
                 node->panRemaining = 0;   // never carry a mono pan coefficient into stereo direct output
             }
@@ -1028,14 +1075,8 @@ void MixEngine::renderBlock (const float* const* inputs, int numInputs, float* c
 
             fx.meter.push (bus.getMagnitude (0, 0, n), bus.getMagnitude (1, 0, n));
 
-            if (fx.toMaster.load (std::memory_order_relaxed))
-            {
-                masterBus.addFrom (0, 0, bus, 0, 0, n);
-                masterBus.addFrom (1, 0, bus, 1, 0, n);
-            }
-
-            if (fx.direct.load (std::memory_order_relaxed))
-                addToOutputs (routedOutputs, routedCount, outputFirst (fx.directFirst.load (std::memory_order_relaxed)), bus, routedOffset, n);
+            toMaster (fx.output, bus);
+            toDirect (fx.output, bus, fx.output.directFirst.load (std::memory_order_relaxed));
         }
 
         master.chain->process (masterBus, n);
@@ -1054,39 +1095,8 @@ void MixEngine::renderBlock (const float* const* inputs, int numInputs, float* c
             send = &studioSend;
         }
         collab.pushLocal (send->getReadPointer (0), send->getReadPointer (1), n);
-        const float monitorWanted = isMonitorMuted() ? 0.0f : 1.0f;
-        if (monitorWanted != monitorTarget)
-        {
-            monitorTarget = monitorWanted;
-            monitorRampRemaining = juce::jmax (1, (int) std::ceil (onOffRampSeconds * sr * std::abs (monitorTarget - monitorGain)));
-        }
-        const float monitorStart = monitorGain;
         const int mainFirst = outputFirst (master.outputFirst.load (std::memory_order_relaxed));
-        if (monitorStart == 1.0f && monitorTarget == 1.0f)
-            addToOutputs (routedOutputs, routedCount, mainFirst, masterBus, routedOffset, n);
-        else if (monitorStart != monitorTarget)
-        {
-            // Finish within 5 ms even when one prepared chunk is longer than the ramp. Never scale masterBus:
-            // finishOutput still records it, then adds the remote voices to this same output pair.
-            const int rampSamples = juce::jmin (n, monitorRampRemaining);
-            const float monitorEnd = rampSamples == monitorRampRemaining ? monitorTarget
-                : rampEnd (monitorStart, monitorTarget, rampStepPerSample * (float) rampSamples);
-            const float step = (monitorEnd - monitorStart) / (float) rampSamples;
-            for (int side = 0; side < 2; ++side)
-            {
-                const int index = mainFirst + side;
-                if (index < 0 || index >= routedCount || routedOutputs[index] == nullptr)
-                    continue;
-                auto* dest = routedOutputs[index] + routedOffset;
-                const auto* source = masterBus.getReadPointer (side);
-                for (int sample = 0; sample < rampSamples; ++sample)
-                    dest[sample] += source[sample] * (monitorStart + step * (float) sample);
-                if (n > rampSamples && monitorEnd == 1.0f)
-                    juce::FloatVectorOperations::add (dest + rampSamples, source + rampSamples, n - rampSamples);
-            }
-            monitorGain = monitorEnd;
-            monitorRampRemaining -= rampSamples;
-        }
+        toDevice (monitorPairs, masterBus, mainFirst, ! isMonitorMuted(), 2);
         if (hasPlayback)
         {
             // 녹음 모니터 (gom 2026-12-10 "같은 asio 장치 내에서 아웃풋을 다른걸 고르게"): another output pair of this
@@ -1202,7 +1212,7 @@ int MixEngine::outputFirst (int requested, bool mono) const noexcept
     return stereoOutputsOnly.load (std::memory_order_relaxed) ? 0 : juce::jlimit (0, maxDeviceChannels - (mono ? 1 : 2), requested);
 }
 
-void MixEngine::applyOutput (const MixOutput& output, std::atomic<bool>& toMaster, std::atomic<bool>& direct, std::atomic<int>& directFirst, bool mono)
+void MixEngine::OutputRoutes::set (const MixOutput& output, bool mono)
 {
     directFirst.store (juce::jlimit (0, maxDeviceChannels - (mono ? 1 : 2), output.directFirst), std::memory_order_relaxed);
     toMaster.store (output.master, std::memory_order_relaxed);
@@ -1211,6 +1221,11 @@ void MixEngine::applyOutput (const MixOutput& output, std::atomic<bool>& toMaste
 
 void MixEngine::applySession (const MixSession& session, juce::StringArray* errors, bool restoreChains)
 {
+    if (studioEngine.isRecording())
+        for (const auto& old : channels)
+            if (const auto* next = session.findChannel (old->id); ! next || next->stereo != old->stereo.load())
+                studioEngine.stopIfRecordingChannel (old->id);
+
     if (deviceManager.getCurrentAudioDevice() == nullptr)
         stereoOutputsOnly.store (! session.device.isAsio(), std::memory_order_relaxed);
     const double sr = getSampleRate();
@@ -1325,7 +1340,7 @@ void MixEngine::applySession (const MixSession& session, juce::StringArray* erro
             node->on.store (a.on, std::memory_order_relaxed);
             node->mono.store (a.mono, std::memory_order_relaxed);
             node->pan.store (clampedPan (a.pan), std::memory_order_relaxed);
-            applyOutput (a.output, node->toMaster, node->direct, node->directFirst, a.mono);
+            node->output.set (a.output, a.mono);
             newAuxes.push_back (std::move (node));
             if ((int) newAuxes.size() >= maxAux)
                 break;
@@ -1355,7 +1370,7 @@ void MixEngine::applySession (const MixSession& session, juce::StringArray* erro
                 node->returnCurrent = f.on && ! allFxMuted.load (std::memory_order_relaxed) ? (float) juce::jlimit (0.0, 1.0, f.returnAmount) : 0.0f;
 
             node->mono.store (f.mono, std::memory_order_relaxed);
-            applyOutput (f.output, node->toMaster, node->direct, node->directFirst);
+            node->output.set (f.output);
             newFx.push_back (std::move (node));
 
             if ((int) newFx.size() >= maxFx)
@@ -1391,7 +1406,7 @@ void MixEngine::applySession (const MixSession& session, juce::StringArray* erro
             node->inputFirst.store (juce::jlimit (0, maxDeviceChannels - 1, c.inputFirst), std::memory_order_relaxed);
             node->stereo.store (c.stereo, std::memory_order_relaxed);
             node->pan.store (clampedPan (c.pan), std::memory_order_relaxed);
-            applyOutput (c.output, node->toMaster, node->direct, node->directFirst);
+            node->output.set (c.output);
 
             std::array<float, (size_t) maxAux> oldAuxGains {};
             for (size_t a = 0; a < oldAuxGains.size(); ++a)
@@ -1439,6 +1454,7 @@ void MixEngine::applySession (const MixSession& session, juce::StringArray* erro
 
         if (freshMaster != nullptr)
         {
+            monitorPairs.initial = true;
             retiredMaster = std::move (master.chain);
             master.chain = std::move (freshMaster);
         }
@@ -1473,6 +1489,7 @@ void MixEngine::applySession (const MixSession& session, juce::StringArray* erro
         channels.swap (newChannels);
     }
 
+    if (! restoreChains) resumeMutedChains();   // a reused node's ON switch may have changed
     // the retired nodes, their chains and the old master chain are destroyed here, outside the lock
 }
 
@@ -1497,10 +1514,31 @@ bool MixEngine::captureLivePluginStates (MixSession& session) const
 }
 
 //==============================================================================
+void MixEngine::resumeMutedChains() noexcept
+{
+    // Synchronise with the last muted block. A chain that kept processing real input for its
+    // meter must discard both plugin tails and the host's dry delay before reaching any bus.
+    const juce::ScopedLock guard (lock);
+    const auto resume = [this] (auto& node)
+    {
+        if (! node.processedWhileOff) return;
+        {
+            const juce::ScopedUnlock unlock (lock);   // reset() may block. Other channels keep running.
+            node.chain->resetProcessing();
+        }
+        node.processedWhileOff = false;
+    };
+    if (! areAllChannelsMuted())
+        for (auto& c : channels)
+            if (c->on.load() && ! c->muted.load()) resume (*c);
+    for (auto& a : auxNodes)
+        if (a->on.load()) resume (*a);
+}
+
 void MixEngine::setAuxOn (const juce::Uuid& id, bool on)
 {
     if (auto* node = findAux (id))
-        node->on.store (on, std::memory_order_relaxed);
+        if (node->on.exchange (on) != on && on) resumeMutedChains();
 }
 
 void MixEngine::setAuxMono (const juce::Uuid& id, bool mono)
@@ -1509,10 +1547,10 @@ void MixEngine::setAuxMono (const juce::Uuid& id, bool mono)
     {
         if (node->mono.load (std::memory_order_relaxed) == mono)
             return;
-        int first = juce::jlimit (0, maxDeviceChannels - (mono ? 1 : 2), node->directFirst.load (std::memory_order_relaxed));
+        int first = juce::jlimit (0, maxDeviceChannels - (mono ? 1 : 2), node->output.directFirst.load (std::memory_order_relaxed));
         if (! mono)
             first -= first % 2;
-        node->directFirst.store (first, std::memory_order_relaxed);
+        node->output.directFirst.store (first, std::memory_order_relaxed);
         node->mono.store (mono, std::memory_order_relaxed);
     }
 }
@@ -1520,7 +1558,7 @@ void MixEngine::setAuxMono (const juce::Uuid& id, bool mono)
 void MixEngine::setAuxOutput (const juce::Uuid& id, const MixOutput& output)
 {
     if (auto* node = findAux (id))
-        applyOutput (output, node->toMaster, node->direct, node->directFirst, node->mono.load (std::memory_order_relaxed));
+        node->output.set (output, node->mono.load (std::memory_order_relaxed));
 }
 
 void MixEngine::setAuxPan (const juce::Uuid& id, double pan)
@@ -1540,19 +1578,26 @@ void MixEngine::setChannelAuxSend (const juce::Uuid& channelId, const juce::Uuid
 void MixEngine::setChannelOn (const juce::Uuid& id, bool on)
 {
     if (auto* node = findChannel (id))
-        node->on.store (on, std::memory_order_relaxed);
+        if (node->on.exchange (on) != on && on) resumeMutedChains();
 }
 
 void MixEngine::setChannelMuted (const juce::Uuid& id, bool muted)
 {
     if (auto* node = findChannel (id))
-        node->muted.store (muted, std::memory_order_relaxed);
+        if (node->muted.exchange (muted) != muted && ! muted) resumeMutedChains();
+}
+
+void MixEngine::setAllChannelsMuted (bool muted) noexcept
+{
+    if (allChannelsMuted.exchange (muted) != muted && ! muted) resumeMutedChains();
 }
 
 void MixEngine::setChannelInput (const juce::Uuid& id, int first, bool stereo)
 {
     if (auto* node = findChannel (id))
     {
+        if (node->stereo.load (std::memory_order_relaxed) != stereo)
+            studioEngine.stopIfRecordingChannel (id);
         node->inputFirst.store (juce::jlimit (0, maxDeviceChannels - 1, first), std::memory_order_relaxed);
         node->stereo.store (stereo, std::memory_order_relaxed);
     }
@@ -1561,7 +1606,7 @@ void MixEngine::setChannelInput (const juce::Uuid& id, int first, bool stereo)
 void MixEngine::setChannelOutput (const juce::Uuid& id, const MixOutput& output)
 {
     if (auto* node = findChannel (id))
-        applyOutput (output, node->toMaster, node->direct, node->directFirst);
+        node->output.set (output);
 }
 
 void MixEngine::setChannelPan (const juce::Uuid& id, double pan)
@@ -1614,7 +1659,7 @@ void MixEngine::setFxMuted (const juce::Uuid& fxId, bool muted)
 void MixEngine::setFxOutput (const juce::Uuid& fxId, const MixOutput& output)
 {
     if (auto* node = findFx (fxId))
-        applyOutput (output, node->toMaster, node->direct, node->directFirst);
+        node->output.set (output);
 }
 
 void MixEngine::setMasterOutput (int first)

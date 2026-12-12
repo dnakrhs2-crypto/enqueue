@@ -93,7 +93,7 @@ void CollabPlayout::resetWebSpread() noexcept
 void CollabPlayout::measureWeb (const Header& h, uint64_t arrivalNs) noexcept
 {
     const auto request = measurementRequest.load();
-    if (request != seenMeasurement) { seenMeasurement = request; resetWebSpread(); }
+    if (request != seenMeasurement) { resetWebSpread(); seenMeasurement = request; }
     // A pause over a second - the guest's page in the background, a radio handover - starts a new zero: the backlog it
     // then delivers at once is not network spread, and must not keep the buffer at its ceiling for five minutes.
     if (haveArrival && arrivalNs > lastArrival + restartGapNs) { baseBucket.fill (-1); haveBase = false; }
@@ -351,7 +351,8 @@ void CollabPlayout::pull (float* left, float* right, int frames) noexcept
         {
             // The fill is read after each device block, so a stall must be covered by the spread plus one whole block
             // (gom's 1024 frames at 44.1 kHz = 23 ms). A larger need applies at once: a refill waits for it, playback slews to it.
-            needed = std::clamp (std::max (webSpreadMs.load() + packetMs + 1000.0 * blockSize / deviceRate,
+            const double spread = seenMeasurement.load() == measurementRequest.load() ? webSpreadMs.load() : 0.0;
+            needed = std::clamp (std::max (spread + packetMs + 1000.0 * blockSize / deviceRate,
                                            holdSeconds > 0 ? holdFloor : 0.0), webFloorMs, webCeilingMs);
             if (needed > target) target = needed;
         }

@@ -28,6 +28,15 @@ public:
             beginTest (juce::String (result.name));
             for (const auto& assertion : result.assertions) expect (assertion.first, juce::String (assertion.second));
         };
+        rc::run (report, "a startup without an audio device cannot start a WAV or MP3", [] (rc::Result& result)
+        {
+            rc::Temp folder;
+            MixEngine engine ("Local\\LiveMixNoDevice-" + juce::Uuid().toString());
+            for (auto format : { recording::Format::wav, recording::Format::mp3 })
+                result.require (! engine.startRecording ({ format, 320, folder.path.getFullPathName().toStdString() }),
+                                "Refused before opening a writer");
+            result.require (folder.path.getNumberOfChildFiles (juce::File::findFilesAndDirectories) == 0, "No empty take");
+        });
         rc::run (report, "master -> two sources -> recorder -> monitor, including busy graph and shutdown", [&] (rc::Result& result)
         {
             rc::Temp folder;
