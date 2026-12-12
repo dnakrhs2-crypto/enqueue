@@ -41,6 +41,7 @@ target_sources(EnqueueTests PRIVATE
     TestMain.cpp
     LiveMixStudioTests.cpp
     LiveMixStudioTimelineTests.cpp
+    Audit1212L3Tests.cpp
     LiveMixLocalisationTests.cpp
     LiveMixI18nShotsTests.cpp
     LiveMixI18nShotsBackup.cpp
@@ -156,6 +157,9 @@ target_sources(EnqueueTests PRIVATE
     ControlStateTests.cpp
     ControlServerTests.cpp
     AuditL1Tests.cpp
+    Audit1212L1vTests.cpp
+    Audit1212L24vTests.cpp
+    Audit1212L56vTests.cpp
     AuditFix0923LiveMixTests.cpp
     LiveMixPluginTransitionTests.cpp
     LiveMixTransportTests.cpp
