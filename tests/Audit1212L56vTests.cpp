@@ -507,6 +507,27 @@ void renamedOwner (rc::Result& r)
                "Renaming keeps the open search and editor on the same chain and updates both titles");
 }
 
+void renamedCardEditor (rc::Result& r)
+{
+    Mixer m (r);
+    const auto oldName = juce::String::fromUTF8 ("진행"), newName = juce::String::fromUTF8 ("게스트");
+    m.doc.renameChannel (m.mic().id, oldName);
+    m.addGain();
+    i18nshots::dispatch();
+    r.require (m.card().onOpenPluginEditor != nullptr, "The card opens its effects");
+    m.card().onOpenPluginEditor (m.mic().id, 0);   // the effect chip on the card, the chain drawer closed
+    i18nshots::dispatch();
+    auto& editor = visibleWindow<PluginEditorWindow>();
+    const auto effect = editor.getPlugin().getName();
+    r.require (editor.getName() == oldName + " - " + effect, "Editor opened from the card");
+    m.doc.renameChannel (m.mic().id, newName);
+    i18nshots::dispatch();
+    r.require (visibleWindow<PluginEditorWindow>().getName() == newName + " - " + effect,
+               ("Editor title after the rename: '" + visibleWindow<PluginEditorWindow>().getName() + "'").toStdString());
+    editor.closeButtonPressed();
+    i18nshots::dispatch();
+}
+
 juce::String micHotkeyLabel (juce::DialogWindow& settings, int number)
 {
     const auto id = "hotkey-mic-" + juce::String (number);
@@ -671,6 +692,7 @@ public:
         rc::run (report, "audit1212 L56v-1: L5-2 전체 ON은 켜진 그룹의 수동 바이패스를 유지한다", allMicsOn);
         rc::run (report, "audit1212 L56v-2: L5-5 효과를 삭제하면 그룹 개수와 핫키 대상이 일치한다", deletedMember);
         rc::run (report, "audit1212 L56v-3: L6-3 이름을 바꾸면 열린 체인과 편집기에 반영된다", renamedOwner);
+        rc::run (report, "audit1212 L56v-3b: L6-3 카드에서 연 편집기도 이름을 따라간다", renamedCardEditor);
         rc::run (report, "audit1212 L56v-4: L6-5 마이크를 삭제하고 추가해도 핫키 이름이 구별된다", newMicNames);
         rc::run (report, "audit1212 L56v-5: L6-7 무음 FX 탭에는 이전 탭의 레벨과 피크가 없다", fxTabMeter);
         rc::run (report, "audit1212 L56v-6: L6-9 트레이를 끄면 하단 안내와 최소화 동작이 일치한다", minimiseHint);

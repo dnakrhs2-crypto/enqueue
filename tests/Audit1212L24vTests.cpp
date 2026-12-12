@@ -299,6 +299,35 @@ void removedEffect (rc::Result& r)
     r.require (bundle && file, observed.toStdString());
 }
 
+void removedAllButOne (rc::Result& r)
+{
+    Plugins p (r);
+    const auto shell = p.install (juce::File (LM_VST3_SHELL), "Plugins");
+    const auto names = [&]
+    {
+        juce::StringArray result;
+        for (const auto& d : p.host.getAllEffectTypes()) result.add (d.name);
+        return result;
+    };
+    p.scan (shell);
+    auto original = names();
+    r.require (original.size() == 3 && original.contains ("Beta") && original.contains ("Gamma"), "Shell exposes three effects");
+    auto& table = child<juce::TableListBox> (p.content());
+    for (const char* effect : { "Beta", "Gamma" })
+    {
+        table.selectRow (names().indexOf (effect));
+        click (child<juce::Button> (p.content(), tr ("목록에서 빼기")));
+    }
+    r.require (names().size() == 1 && names()[0] == "Alpha" && table.getTableListBoxModel()->getNumRows() == 1,
+               "Only Alpha is left");
+    p.scan (shell);   // same directory and unmodified module
+    auto after = names();
+    original.sort (true);
+    after.sort (true);
+    r.require (after == original && table.getTableListBoxModel()->getNumRows() == 3,
+               ("After the rescan: " + after.joinIntoString (", ")).toStdString());
+}
+
 void rememberLogin (rc::Result& r)
 {
     rc::Temp temp;
@@ -636,6 +665,7 @@ public:
         };
         rc::run (report, "audit1212 L24v-1: L4-2 재설치한 VST3 효과가 세션에 복원된다", movedEffect);
         rc::run (report, "audit1212 L24v-2: L4-6 셸에서 뺀 효과가 다시 스캔하면 돌아온다", removedEffect);
+        rc::run (report, "audit1212 L24v-2b: L4-6 셸 효과를 하나만 남기고 빼도 다시 스캔하면 돌아온다", removedAllButOne);
         rc::run (report, "audit1212 L24v-3: L4-7 기억을 끄고 닫으면 자동 로그인하지 않는다", rememberLogin);
         rc::run (report, "audit1212 L24v-4: L4-8 취소한 스캔을 로드 실패로 알리지 않는다", cancelScan);
         rc::run (report, "audit1212 L24v-5: L4-9 선택 폴더의 효과 수와 전체 등록 수를 구분한다", folderCount);

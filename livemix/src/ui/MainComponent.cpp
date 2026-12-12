@@ -534,6 +534,19 @@ void MainComponent::refreshValues()
         chainDrawer.refresh();
     }
 
+    // A renamed mic or aux: its editors follow, also those opened from a card chip or from the drawer before it moved on.
+    const auto retitle = [this] (PluginChain* chain, const juce::String& owner)
+    {
+        if (chain != nullptr)
+            for (int i = 0; i < chain->getNumSlots(); ++i)
+                if (auto* plugin = chain->getSlot (i).plugin.get())
+                    windows.setTitleIfOpen (*plugin, owner + " - " + plugin->getName());
+    };
+    for (const auto& ch : document.getSession().channels)
+        retitle (engine.getChannelChain (ch.id), ch.name);
+    for (const auto& a : document.getSession().auxes)
+        retitle (engine.getAuxChain (a.id), a.name);
+
     layoutCards();
 }
 
