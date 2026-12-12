@@ -67,6 +67,9 @@ target_sources(EnqueueTests PRIVATE
     Audit1212E5aTests.cpp
     Audit1212E5bTests.cpp
     Audit1212E13vTests.cpp
+    Audit1212E2aTests.cpp
+    Audit1212E2bTests.cpp
+    Audit1212E4vTests.cpp
     AuditFixUndoTests.cpp
     AuditFix0923EngineTests.cpp
     AuditFix0923CaptureFocusTests.cpp
