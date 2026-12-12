@@ -30,8 +30,9 @@ public:
     void setRate (double newRate) noexcept { rate.store (juce::jlimit (minRate, maxRate, newRate), std::memory_order_relaxed); }
     double getRate() const noexcept { return rate.load (std::memory_order_relaxed); }
 
-    /** Samples the upstream must be able to deliver before a position for the pre-roll (seek needs). */
-    int getPreRollSamples() const noexcept;
+    /** Input consumed ahead of the audible position by outputSeek. */
+    int getSeekSamples() const noexcept;
+    bool hasPendingSeek() const noexcept { return pendingSeek.load (std::memory_order_acquire) >= 0; }
 
     void prepareToPlay (int samplesPerBlockExpected, double sampleRate) override;
     void releaseResources() override;

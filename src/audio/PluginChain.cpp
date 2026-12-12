@@ -1037,7 +1037,7 @@ void PluginChain::processLocked (juce::AudioBuffer<float>& buffer, int numSample
 
 void PluginChain::resetProcessing() noexcept
 {
-    // message thread (the panic gate has closed): reset() may allocate or block, so it never runs in the callback
+    // reset() may allocate or block, so it never runs in the callback
     const juce::ScopedLock sl (lock);
 
     for (auto& slot : slots)
@@ -1050,6 +1050,7 @@ void PluginChain::resetProcessing() noexcept
         slot->scratch.clear();
         slot->dryDelay.clear();
         slot->dryDelayWrite = 0;
+        slot->wetMix = slot->bypassed.load (std::memory_order_relaxed) ? 0.0f : 1.0f;
         slot->skipped = 0;
         slot->prime = 0;
         slot->overflow.store (false, std::memory_order_relaxed);

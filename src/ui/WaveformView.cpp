@@ -1,6 +1,7 @@
 #include "ui/ShortcutRouter.h"
 #include "ui/WaveformView.h"
 
+#include "audio/CueFileInfo.h"
 #include "ui/UiUtils.h"
 
 #include <cmath>
@@ -69,7 +70,14 @@ void WaveformView::setCue (const Cue* newCue)
     {
         loadedFile = hasCue ? cue.file : juce::File();
 
-        if (loadedFile.existsAsFile())
+        if (loadedFile.hasFileExtension ("mp3"))
+        {
+            if (auto reader = openCueReader (formats, loadedFile))
+                thumbnail.setReader (reader.release(), juce::FileInputSource (loadedFile).hashCode());
+            else
+                thumbnail.clear();
+        }
+        else if (loadedFile.existsAsFile())
             thumbnail.setSource (new juce::FileInputSource (loadedFile));
         else
             thumbnail.setSource (nullptr);

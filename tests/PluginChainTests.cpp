@@ -671,6 +671,47 @@ public:
             expectEquals (engine.getNumPlaying(), 1);
             expectWithinAbsoluteError (rms(), 0.1768f, 0.01f);
 
+            beginTest ("a loaded restart fades the processed output, then a later GO starts with empty wet and bypass delays");
+            engine.stop (cue.id);
+            render (2);
+            engine.reapFinishedPlayers();
+            auto& inserts = engine.getCueChain (cue.id);
+            inserts.clear();
+            auto* delay = new TestGainPlugin (0.1f);
+            delay->latencySamples = 4 * block;
+            inserts.addPlugin (std::unique_ptr<juce::AudioPluginInstance> (delay));
+            for (bool bypassed : { false, true })
+            {
+                inserts.setBypassed (0, bypassed);
+                expect (engine.play (cue));
+                render (10);
+                expect (engine.load (cue));
+                render (2);
+                const float previous = out.getSample (0, block - 1);
+                expectGreaterThan (std::abs (previous), 0.01f);
+                const int calls = delay->processCount;
+                expect (engine.play (cue));
+                render (1);
+                expectEquals (delay->processCount - calls, 1);
+                expectWithinAbsoluteError (out.getSample (0, 0), previous, 1.0e-5f);
+                expectWithinAbsoluteError (out.getSample (0, 110), previous * 0.5f, 0.002f);
+                expectWithinAbsoluteError (out.getMagnitude (230, block - 230), 0.0f, 1.0e-6f);
+                render (8);
+                engine.stop (cue.id);
+                render (1);
+                expectWithinAbsoluteError (out.getMagnitude (230, block - 230), 0.0f, 1.0e-6f);
+                engine.reapFinishedPlayers();
+                expect (! engine.isPlaying (cue.id));
+                expect (engine.play (cue));
+                render (1);
+                expectWithinAbsoluteError (rms(), 0.0f, 1.0e-6f);
+                render (6);
+                expectWithinAbsoluteError (rms(), bypassed ? 0.3536f : 0.03536f, 0.006f);
+                engine.stop (cue.id);
+                render (2);
+                engine.reapFinishedPlayers();
+            }
+
             engine.stopAll();
             render (3);
             engine.reapFinishedPlayers();

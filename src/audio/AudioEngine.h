@@ -134,6 +134,8 @@ public:
         Replaces an earlier loaded instance. */
     bool load (const Cue& cue, double startSeconds = 0.0, juce::String* errorMessage = nullptr);
     bool isLoaded (const juce::Uuid& cueId) const;
+    /** Synchronise a waiting LOAD with a document edit, retaining its file position when possible. */
+    void refreshLoadedCue (const Cue& cue);
     /** Drops loaded (not started) instances of the cue, or of every cue when null. */
     void unload (const juce::Uuid& cueId = juce::Uuid::null());
     /** De-clicked immediate stop of every instance of this cue (no plugin tail). */
@@ -313,6 +315,8 @@ public:
     void reapFinishedPlayers();
 
 private:
+    /** Under lock, immediately before committing a fresh or loaded player. */
+    void handOverCueChain (CuePlayer& next);
     /** A null field keeps each player's own live value; allocations stay outside the audio lock. */
     void updateLiveLevelFields (const juce::Uuid& cueId, const LevelMatrix* levels, const TrimLevels* trim);
 

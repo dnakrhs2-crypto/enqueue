@@ -2386,6 +2386,7 @@ void MainComponent::pasteCueProperties()
 
             for (int row : targets)
             {
+                const auto before = self.document.cues.get (row);
                 self.document.cues.update (row, [&] (Cue& c)
                 {
                     PastePropertiesDialog::applyProperties (source, c, sel);
@@ -2394,8 +2395,10 @@ void MainComponent::pasteCueProperties()
                         c.plugins = sourcePlugins;
                 });
 
+                const auto& after = self.document.cues.get (row);
+                self.applyLiveCueChanges (&before, after);
                 if (sel.effects)
-                    errors.addArray (self.engine.getCueChain (self.document.cues.get (row).id)
+                    errors.addArray (self.engine.getCueChain (after.id)
                                          .restore (sourcePlugins, self.engine.makePluginFactory()));
             }
 
@@ -2950,6 +2953,36 @@ void MainComponent::ignorePluginChangesBriefly()
     ignorePluginChangesUntilMs = juce::Time::getMillisecondCounterHiRes() + pluginChangeGraceMs;
 }
 
+void MainComponent::applyLiveCueChanges (const Cue* before, const Cue& cue)
+{
+    // Compare document values so unrelated edits leave a running fade's levels alone.
+    if (before == nullptr || before->gainDb != cue.gainDb)
+        engine.setLiveGainDb (cue.id, cue.gainDb);
+
+    const bool levelsChanged = before == nullptr || before->levels.inputDb != cue.levels.inputDb
+                               || before->levels.outputDb != cue.levels.outputDb
+                               || before->levels.crosspointDb != cue.levels.crosspointDb;
+    const bool trimChanged = before == nullptr || ! (before->trim == cue.trim);
+    if (levelsChanged && trimChanged)
+        engine.setLiveLevels (cue.id, cue.levels, cue.trim);
+    else if (levelsChanged)
+        engine.setLiveLevelMatrix (cue.id, cue.levels);
+    else if (trimChanged)
+        engine.setLiveTrim (cue.id, cue.trim);
+
+    const auto& audio = cue.audio;
+    if (before == nullptr || before->audio.rate != audio.rate)
+        engine.setLiveRate (cue.id, audio.rate);
+    if (before == nullptr || before->audio.startSeconds != audio.startSeconds || before->audio.endSeconds != audio.endSeconds)
+        engine.setLiveRegion (cue.id, audio.startSeconds, audio.endSeconds);
+    if (before == nullptr || before->audio.firstSliceCount != audio.firstSliceCount || before->audio.slices != audio.slices)
+        engine.setLiveSlices (cue.id, audio.slices, audio.firstSliceCount);
+    if (before == nullptr || before->audio.playCount != audio.playCount || before->audio.infiniteLoop != audio.infiniteLoop)
+        engine.setLivePlayCount (cue.id, audio.playCount, audio.infiniteLoop);
+    if (before == nullptr || ! (before->audio.envelope == audio.envelope))
+        engine.setLiveEnvelope (cue.id, audio.envelope);
+}
+
 void MainComponent::reconcileChainsAfterRestore (const ProjectSnapshot& snapshot, const Project& previous)
 {
     const auto factory = engine.makePluginFactory();
@@ -3005,54 +3038,8 @@ void MainComponent::reconcileChainsAfterRestore (const ProjectSnapshot& snapshot
             continue;
         }
 
-        const auto& cue = *cuePtr;
-        const auto* before = previous.findCue (p.id);
-
-        // LOAD captures its reader, patch bus and input layout. Rebuild only
-        // waiting instances; started players keep their existing routing.
-        if (engine.isLoaded (p.id) && (before == nullptr || before->file != cue.file
-            || before->patchId != cue.patchId || before->type != cue.type
-            || before->numChannels != cue.numChannels
-            || before->mic.firstInput != cue.mic.firstInput || before->mic.numInputs != cue.mic.numInputs))
-        {
-            engine.unload (p.id);
-
-            if (cue.makesSound() && ! cue.fileMissing && (cue.isMic() || cue.file != juce::File()))
-                engine.load (cue, 0.0);
-        }
-
-        if (before == nullptr || before->gainDb != cue.gainDb)
-            engine.setLiveGainDb (p.id, cue.gainDb);
-
-        const bool levelsChanged = before == nullptr || before->levels.inputDb != cue.levels.inputDb
-                                    || before->levels.outputDb != cue.levels.outputDb
-                                    || before->levels.crosspointDb != cue.levels.crosspointDb;
-        const bool trimChanged = before == nullptr || ! (before->trim == cue.trim);
-
-        if (levelsChanged && trimChanged)
-            engine.setLiveLevels (p.id, cue.levels, cue.trim);
-        else if (levelsChanged)
-            engine.setLiveLevelMatrix (p.id, cue.levels);
-        else if (trimChanged)
-            engine.setLiveTrim (p.id, cue.trim);
-
-        if (before == nullptr || before->audio.rate != cue.audio.rate)
-            engine.setLiveRate (p.id, cue.audio.rate);
-        if (before == nullptr || before->audio.startSeconds != cue.audio.startSeconds || before->audio.endSeconds != cue.audio.endSeconds)
-            engine.setLiveRegion (p.id, cue.audio.startSeconds, cue.audio.endSeconds);
-        if (before == nullptr || before->audio.firstSliceCount != cue.audio.firstSliceCount
-            || ! std::equal (before->audio.slices.begin(), before->audio.slices.end(), cue.audio.slices.begin(), cue.audio.slices.end(),
-                             [] (const Slice& a, const Slice& b) { return a.seconds == b.seconds && a.playCount == b.playCount; }))
-            engine.setLiveSlices (p.id, cue.audio.slices, cue.audio.firstSliceCount);
-        if (before == nullptr || before->audio.playCount != cue.audio.playCount || before->audio.infiniteLoop != cue.audio.infiniteLoop)
-            engine.setLivePlayCount (p.id, cue.audio.playCount, cue.audio.infiniteLoop);
-
-        const auto& envelope = cue.audio.envelope;
-        if (before == nullptr || before->audio.envelope.enabled != envelope.enabled
-            || before->audio.envelope.linear != envelope.linear || before->audio.envelope.lockToTrim != envelope.lockToTrim
-            || ! std::equal (before->audio.envelope.points.begin(), before->audio.envelope.points.end(), envelope.points.begin(), envelope.points.end(),
-                             [] (const EnvelopePoint& a, const EnvelopePoint& b) { return a.x == b.x && a.level == b.level; }))
-            engine.setLiveEnvelope (p.id, envelope);
+        engine.refreshLoadedCue (*cuePtr);
+        applyLiveCueChanges (previous.findCue (p.id), *cuePtr);
     }
 
     ignorePluginChangesBriefly();   // replaying saved state is not a new edit
@@ -3715,19 +3702,8 @@ void MainComponent::cueChanged (int index)
     updateTransportStandby();
     refreshLoudnessMatches();   // a new file or region is measured
 
-    // a loaded instance holds a copy of the cue: after an edit it would play the old settings
     if (document.cues.isValidIndex (index))
-    {
-        const auto& cue = document.cues.get (index);
-
-        if (engine.isLoaded (cue.id))
-        {
-            engine.unload (cue.id);
-
-            if (cue.makesSound() && ! cue.fileMissing && (cue.isMic() || cue.file != juce::File()))
-                engine.load (cue, 0.0);
-        }
-    }
+        engine.refreshLoadedCue (document.cues.get (index));
 }
 
 void MainComponent::cueSelectionChanged (int)

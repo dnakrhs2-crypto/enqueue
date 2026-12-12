@@ -91,6 +91,65 @@ public:
 
     void runTest() override
     {
+        beginTest ("pasting playback alone updates both running cues and one undo restores both");
+        {
+            Fixture f;
+            f.hiddenMain();
+            f.addSound ("Source");
+            const auto a = f.addSound ("A");
+            const auto b = f.addSound ("B");
+            auto& cues = f.document().cues;
+            cues.update (0, [] (Cue& c)
+            {
+                c.gainDb = Cue::minGainDb;
+                c.audio.startSeconds = 0.2;
+                c.audio.endSeconds = 0.8;
+                c.audio.rate = 2.0;
+                c.audio.infiniteLoop = false;
+                c.audio.playCount = 2;
+                c.audio.slices = { { 0.4, 2 } };
+                c.audio.envelope.enabled = true;
+                c.audio.envelope.points = { { 0, 0.25 }, { 1, 0.25 } };
+            });
+            cues.setSelectedIndex (0);
+            expect (f.command (CommandIDs::copyCues));
+            expect (f.engine.play (a) && f.engine.play (b));
+            f.settle();
+            cues.setSelection ({ 1, 2 });
+            expect (f.command (CommandIDs::pasteCueProperties));
+            dispatch();
+            auto* dialog = dynamic_cast<juce::DialogWindow*> (juce::Component::getCurrentlyModalComponent());
+            auto* page = dialog != nullptr ? dialog->getContentComponent() : nullptr;
+            expect (page != nullptr);
+            if (page == nullptr) return;
+            for (auto* c : page->getChildren())
+                if (auto* toggle = dynamic_cast<juce::ToggleButton*> (c))
+                    toggle->setToggleState (toggle->getButtonText().startsWith (ko ("재생 (")), juce::dontSendNotification);
+            auto* paste = child<juce::TextButton> (*page, [] (const auto& button) { return button.getButtonText() == ko ("붙여넣기"); });
+            expect (paste != nullptr);
+            if (paste == nullptr) return;
+            paste->triggerClick();
+            dispatch();
+            f.settle();
+            juce::AudioBuffer<float> block (2, 512);
+            f.engine.renderBlock (block, 512);
+            expectWithinAbsoluteError (block.getMagnitude (0, 512), 0.05f, 0.001f);
+            const auto playing = f.engine.getPlayingCues();
+            expectEquals ((int) playing.size(), 2);
+            for (const auto& p : playing)
+            {
+                expectWithinAbsoluteError (p.lengthSeconds, 1.0, 1.0e-6);   // (0.2 + 2 x 0.4) x 2 passes / 2x
+                expectWithinAbsoluteError (p.filePositionSeconds, 0.2 + 9 * 512 * 2 / 44100.0, 1.0e-6);
+                expectWithinAbsoluteError (p.liveGainDb, 0.0, 1.0e-6);
+            }
+            expect (f.document().undo());
+            f.settle();
+            f.engine.renderBlock (block, 512);
+            expectWithinAbsoluteError (block.getMagnitude (0, 512), 0.2f, 0.001f);
+            for (const auto& p : f.engine.getPlayingCues())
+                expect (p.lengthSeconds < 0.0 && f.engine.getLiveRate (p.id) == 1.0);
+        }
+
         beginTest ("all seven fields synchronise both ways and basic edits have the play tab's single undo step");
         {
             const char* names[] { "시작 시간", "끝 시간", "재생 횟수", "속도", "페이드 인 시간", "무한 루프 켜기", "피치 유지" };

@@ -21,7 +21,7 @@ public:
     ReadAheadSource (juce::PositionableAudioSource& upstream, juce::TimeSliceThread& thread, int numSamplesToBuffer, int numChannels);
     ~ReadAheadSource() override;
 
-    /** Prefills up to a quarter second (or half the ring) before returning. */
+    /** Prefills a quarter second or the initial pull, up to half the ring. */
     void prepareToPlay (int samplesPerBlockExpected, double sampleRate) override;
     void releaseResources() override;
     void getNextAudioBlock (const juce::AudioSourceChannelInfo& info) override;
@@ -39,7 +39,7 @@ public:
         refilled from wherever playback is, atomically with respect to the audio thread. */
     void invalidateCurrent();
 
-    /** Samples cached and playable from the current play position (tests). */
+    /** Samples cached and playable from the current play position. */
     int getNumSamplesReady() const;
     /** Blocks, over every instance since the program started, that the read-ahead thread had not filled in time - played
         partly or wholly silent. The refill right after a jump (a seek, a live trim) is not counted: that gap is the jump's,

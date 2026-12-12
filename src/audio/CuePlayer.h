@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <optional>
 
 #include "audio/FadeEnvelope.h"
@@ -71,6 +72,8 @@ public:
     void start();
     /** Marks the player as "loaded": it sits in the engine rendering silence until start(). */
     void armLoaded() noexcept { loadedNotStarted.store (true, std::memory_order_relaxed); }
+    /** Update settings that do not affect the prepared audio of a waiting instance. */
+    void updateLoadedSettings (const Cue& edited);
     bool isLoadedNotStarted() const noexcept { return loadedNotStarted.load (std::memory_order_relaxed); }
 
     /** The insert chain this player runs through (may be null). Any thread. */
@@ -79,6 +82,8 @@ public:
 
     /** De-clicked immediate stop, no plugin tail. Any thread. */
     void requestStop() noexcept;
+    /** Under the engine lock: stop on the processed signal and release the shared inserts. */
+    void stopAndReleaseChain() noexcept;
     /** Fade to silence over 'milliseconds', then stop (plugin tail still rings out). Any thread. */
     void requestFadeOut (int milliseconds) noexcept;
     /** A panic: the fade-out, then finished at once (no plugin tail: the chains are reset behind the closed gate). */
@@ -241,6 +246,7 @@ private:
     double effectiveRate (double rate) const noexcept { return stretch != nullptr ? juce::jlimit (AudioCueData::minStretchRate, AudioCueData::maxStretchRate, rate) : rate; }
     /** Moves the whole chain (read-ahead, stretcher, source) to a virtual position; adopted by the audio thread. */
     void jumpTo (juce::int64 newPosition) noexcept;
+    void seekToPosition (juce::int64 newPosition) noexcept;
     void computeGains (const LevelMatrix& levels, const TrimLevels& trim, std::vector<float>& out) const;
     void processChain (PluginChain& chain, juce::AudioBuffer<float>& fullBuffer, int numSamples) noexcept;
     /** Copies newly published gains into targetGains (seqlock read; keeps the old ones on a torn read). */
@@ -266,6 +272,8 @@ private:
     std::unique_ptr<HighQualityResampler> srcConverter;        // file rate -> device rate (windowed sinc)
     std::unique_ptr<juce::ResamplingAudioSource> resampler;    // the playback speed only (1:1 at normal speed = untouched)
     FadeEnvelope envelope;        // stop fades and de-clicks
+    std::array<float, maxChannels> lastOutput {};
+    bool rampLastOutput = false;
     FadeEnvelope pauseGate;       // pause / resume ramps
     float gainLinear = 1.0f;
     float duckLevel = 1.0f;       // audio thread

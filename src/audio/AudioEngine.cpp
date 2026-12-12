@@ -693,6 +693,21 @@ void AudioEngine::renderPatch (PatchRuntime& r, int numSamples) noexcept
 }
 
 //==============================================================================
+void AudioEngine::handOverCueChain (CuePlayer& next)
+{
+    for (auto& other : players)
+        if (other.get() != &next && other->getCueId() == next.getCueId())
+            other->stopAndReleaseChain();
+
+    // A hard-stopped player may have been reaped long ago. Its inserts still belong to the cue.
+    // No player processes them now, so a plugin reset need not hold up any other cue's audio.
+    if (auto* inserts = next.getChain(); inserts != nullptr && inserts->getNumSlots() > 0)
+    {
+        const juce::ScopedUnlock unlock (lock);
+        inserts->resetProcessing();
+    }
+}
+
 bool AudioEngine::play (const Cue& cue, const PlayOptions& options, juce::String* errorMessage)
 {
     if (deviceExpected && ! deviceRunning.load (std::memory_order_acquire))
@@ -725,14 +740,7 @@ bool AudioEngine::play (const Cue& cue, const PlayOptions& options, juce::String
         {
             if (existing->getCueId() == cue.id && existing->isLoadedNotStarted() && ! existing->hasFinished() && ! existing->isStopPending())
             {
-                for (auto& other : players)
-                {
-                    if (other.get() != existing.get() && other->getCueId() == cue.id)
-                    {
-                        other->setChain (nullptr);
-                        other->requestStop();
-                    }
-                }
+                handOverCueChain (*existing);
 
                 if (options.explicitStart)
                     existing->seekToFileSeconds (cue.regionStart() + options.startSeconds);   // an explicit start place wins over the loaded one
@@ -805,15 +813,7 @@ bool AudioEngine::play (const Cue& cue, const PlayOptions& options, juce::String
         return false;   // the vector must never grow under the audio lock
     }
 
-    for (auto& existing : players)
-    {
-        if (existing->getCueId() == cue.id)
-        {
-            existing->setChain (nullptr);     // the chain now belongs to the new instance
-            existing->requestStop();
-        }
-    }
-
+    handOverCueChain (*player);
     players.push_back (std::move (player));
     committedRunning.store (true, std::memory_order_release);
     openOutputGate();   // a cue is committed: a panic gate that was closed reopens (a refused start leaves it shut)
@@ -871,6 +871,53 @@ bool AudioEngine::isLoaded (const juce::Uuid& cueId) const
     return false;
 }
 
+void AudioEngine::refreshLoadedCue (const Cue& cue)
+{
+    CuePlayer* waiting = nullptr;
+    {
+        const juce::ScopedLock sl (lock);
+        for (auto& p : players)
+            if (p->getCueId() == cue.id && p->isLoadedNotStarted() && ! p->hasFinished() && ! p->isStopPending())
+            {
+                waiting = p.get();
+                break;
+            }
+    }
+
+    if (waiting == nullptr)
+        return;
+
+    if (! cue.makesSound() || cue.fileMissing || (! cue.isMic() && cue.file == juce::File()))
+    {
+        unload (cue.id);
+        return;
+    }
+
+    // The reader, routing and already buffered audio belong to the LOAD. Other edits can
+    // leave those intact. Players are only destroyed on this thread, outside the audio lock.
+    const auto& old = waiting->getCue();
+    const auto& a = old.audio;
+    const auto& b = cue.audio;
+    const bool sameSource = old.file == cue.file && old.type == cue.type;
+    const bool rebuild = ! sameSource || old.patchId != cue.patchId || (cue.numChannels > 0 && old.numChannels != cue.numChannels)
+                         || old.mic.firstInput != cue.mic.firstInput || old.mic.numInputs != cue.mic.numInputs
+                         || a.preservePitch != b.preservePitch || (b.preservePitch && a.rate != b.rate)
+                         || a.startSeconds != b.startSeconds || a.endSeconds != b.endSeconds
+                         || a.infiniteLoop != b.infiniteLoop || a.playCount != b.playCount
+                         || a.firstSliceCount != b.firstSliceCount || a.slices != b.slices || ! (a.envelope == b.envelope);
+    if (! rebuild)
+    {
+        waiting->updateLoadedSettings (cue);
+        return;
+    }
+
+    // A plain (including automatic) LOAD follows the new start. A timed LOAD keeps its absolute file place.
+    const double offset = sameSource && waiting->getVirtualPosition() > 0.0
+                              ? juce::jmax (0.0, waiting->getFilePositionSeconds() - cue.regionStart()) : 0.0;
+    if (! load (cue, offset))
+        unload (cue.id);
+}
+
 void AudioEngine::unload (const juce::Uuid& cueId)
 {
     const juce::ScopedLock sl (lock);
@@ -886,7 +933,7 @@ void AudioEngine::stop (const juce::Uuid& cueId)
 
     for (auto& p : players)
         if (p->getCueId() == cueId && (! p->hasFinished() || p->hasPendingLiveEdit()))   // a live edit could revive a finished one
-            p->requestStop();
+            p->stopAndReleaseChain();
 }
 
 void AudioEngine::stopAll()
@@ -1273,6 +1320,8 @@ juce::int64 AudioEngine::getVirtualPosition (const juce::Uuid& cueId) const
     return newest != nullptr ? (juce::int64) newest->getVirtualPosition() : -1;
 }
 
+// The waiting player's audio was prepared by refreshLoadedCue. Only change the running
+// players' layout and envelope here, leaving the waiting player's prefilled buffers intact.
 void AudioEngine::setLiveEnvelope (const juce::Uuid& cueId, const Envelope& envelope)
 {
     CuePlayer* found[16];
@@ -1282,7 +1331,7 @@ void AudioEngine::setLiveEnvelope (const juce::Uuid& cueId, const Envelope& enve
         const juce::ScopedLock sl (lock);
 
         for (auto& p : players)
-            if (p->getCueId() == cueId && ! p->hasFinished() && count < 16)
+            if (p->getCueId() == cueId && ! p->isLoadedNotStarted() && ! p->hasFinished() && count < 16)
                 found[count++] = p.get();
     }
 
@@ -1299,7 +1348,7 @@ void AudioEngine::setLiveRegion (const juce::Uuid& cueId, double startSeconds, d
         const juce::ScopedLock sl (lock);
 
         for (auto& p : players)
-            if (p->getCueId() == cueId && (! p->hasFinished() || p->hasEndedNaturally()) && count < 16)
+            if (p->getCueId() == cueId && ! p->isLoadedNotStarted() && (! p->hasFinished() || p->hasEndedNaturally()) && count < 16)
                 found[count++] = p.get();
     }
 
@@ -1325,7 +1374,7 @@ void AudioEngine::setLivePlayCount (const juce::Uuid& cueId, int playCount, bool
         const juce::ScopedLock sl (lock);   // collect only: the layout rebuild must not hold up the audio callback
 
         for (auto& p : players)
-            if (p->getCueId() == cueId && (! p->hasFinished() || p->hasEndedNaturally()) && count < 16)
+            if (p->getCueId() == cueId && ! p->isLoadedNotStarted() && (! p->hasFinished() || p->hasEndedNaturally()) && count < 16)
                 found[count++] = p.get();
     }
 
@@ -1373,7 +1422,7 @@ void AudioEngine::setLiveSlices (const juce::Uuid& cueId, const std::vector<Slic
         const juce::ScopedLock sl (lock);
 
         for (auto& p : players)
-            if (p->getCueId() == cueId && (! p->hasFinished() || p->hasEndedNaturally()) && count < 16)
+            if (p->getCueId() == cueId && ! p->isLoadedNotStarted() && (! p->hasFinished() || p->hasEndedNaturally()) && count < 16)
                 found[count++] = p.get();
     }
 

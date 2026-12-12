@@ -1,4 +1,5 @@
 #include "audio/CuePlayer.h"
+#include "audio/CueFileInfo.h"
 
 #include <cmath>
 
@@ -46,7 +47,7 @@ CuePlayer::CuePlayer (const Cue& c, juce::AudioFormatManager& formats,
         return;
     }
 
-    std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (cue.file));
+    auto reader = openCueReader (formats, cue.file);
 
     if (reader == nullptr)
     {
@@ -100,20 +101,15 @@ CuePlayer::CuePlayer (const Cue& c, juce::AudioFormatManager& formats,
         return;
     }
 
-    startOffsetSeconds = std::max (0.0, startOffset);
-    startOffsetSamples = 0;   // a plain GO starts the layout at its beginning, whatever the first slice is
-
-    if (startOffsetSeconds > 0.0)
+    if (startOffset > 0.0)   // a plain GO starts the layout at its beginning, whatever the first slice is
     {
-        // 'startOffset' is file seconds after the region start: place it in the first pass of the layout
-        // (slices / a skipped first slice make virtual and file positions differ). When that file place is not
-        // played at all (a skipped slice), fall back to the plain offset, clamped inside the layout.
-        const auto fileSample = (juce::int64) std::llround ((cue.regionStart() + startOffsetSeconds) * fileSampleRate);
+        // A timed LOAD names a file position in the first pass. If an edit skipped it, use the next
+        // playable slice (or the last playable sample when the end moved before the load point).
+        const auto fileSample = juce::jlimit (startSample, endSample - 1,
+                                              (juce::int64) std::llround ((cue.regionStart() + startOffset) * fileSampleRate));
         const auto mapped = regionSource->virtualPositionFor (fileSample, RegionLoopSource::Location{});
-        const auto check = regionSource->locationFor (mapped);
-        const auto total = regionSource->getTotalLength();
-        const auto plain = juce::jlimit<juce::int64> (0, juce::jmax<juce::int64> (0, total - 1), (juce::int64) std::llround (startOffsetSeconds * fileSampleRate));
-        startOffsetSamples = (! check.beyondEnd && std::abs (check.fileSample - fileSample) <= 1) ? mapped : plain;
+        startOffsetSamples = juce::jmin (mapped, regionSource->getTotalLength() - 1);
+        startOffsetSeconds = (double) startOffsetSamples / fileSampleRate / cue.audio.effectiveRate();
     }
 
     regionSource->setNextReadPosition (startOffsetSamples);
@@ -125,9 +121,10 @@ CuePlayer::CuePlayer (const Cue& c, juce::AudioFormatManager& formats,
     {
         // faster playback pulls more file samples per block: size the read-ahead for twice the cue's rate
         const int scale = juce::jlimit (1, 8, (int) std::ceil (cue.audio.rate * 2.0));
-        readAhead = std::make_unique<ReadAheadSource> (*source, *readAheadThread, readAheadSamples * scale, numChannels);
-        // the stretcher pre-rolls before the start: have that in the cache too
-        readAhead->setNextReadPosition (cue.audio.preservePitch ? juce::jmax<juce::int64> (0, startOffsetSamples - (stretch != nullptr ? stretch->getPreRollSamples() : 8192)) : startOffsetSamples);
+        // Even at the fastest live stretch rate the ring must fit the seek input and the first block.
+        const int capacity = cue.audio.preservePitch ? juce::jmax (readAheadSamples * scale, (int) fileSampleRate) : readAheadSamples * scale;
+        readAhead = std::make_unique<ReadAheadSource> (*source, *readAheadThread, capacity, numChannels);
+        readAhead->setNextReadPosition (startOffsetSamples);
         tail = readAhead.get();
     }
 
@@ -178,6 +175,30 @@ void CuePlayer::prepare (double sampleRate, int blockSize)
     pauseGate.prepare (currentSampleRate);
 }
 
+void CuePlayer::updateLoadedSettings (const Cue& edited)
+{
+    jassert (isLoadedNotStarted());
+    if (cue.gainDb != edited.gainDb)
+    {
+        cue.gainDb = edited.gainDb;
+        setInitialGainDb (cue.gainDb);
+    }
+    if (cue.audio.rate != edited.audio.rate)
+    {
+        cue.audio.rate = edited.audio.rate;
+        setLiveRate (cue.audio.rate);
+        startOffsetSeconds = (double) startOffsetSamples / fileSampleRate / cue.audio.effectiveRate();
+        positionSeconds.store (startOffsetSeconds, std::memory_order_relaxed);
+    }
+    if (! (cue.levels == edited.levels) || ! (cue.trim == edited.trim))
+    {
+        cue.levels = edited.levels;
+        cue.trim = edited.trim;
+        setLiveLevels (cue.levels, cue.trim);
+    }
+    cue.fadeOutMs = edited.fadeOutMs;
+}
+
 void CuePlayer::start()
 {
     if (! isValid())
@@ -199,6 +220,20 @@ void CuePlayer::requestStop() noexcept
 {
     hardStopRequested.store (true, std::memory_order_relaxed);
     pendingFadeOutMs.store (stopDeclickMs, std::memory_order_relaxed);
+}
+
+void CuePlayer::stopAndReleaseChain() noexcept
+{
+    if (auto* inserts = getChain(); inserts != nullptr && inserts->getNumSlots() > 0 && ! isLoadedNotStarted())
+    {
+        // Keep the de-click on this player's bus, including a muted audition. The inserts
+        // can now be reset for the next player without rendering any dry audio here.
+        rampLastOutput = true;
+        envelope.setLevel (1.0f);
+    }
+
+    setChain (nullptr);
+    requestStop();
 }
 
 void CuePlayer::requestFadeOut (int milliseconds) noexcept
@@ -235,7 +270,14 @@ juce::int64 CuePlayer::requestFinishCurrentPass (bool stopAfter) noexcept
     const juce::int64 boundary = source->finishCurrentPass (controlPosition(), stopAfter);
 
     if (boundary >= 0 && readAhead != nullptr)
-        readAhead->invalidate (controlPosition());   // the cache may hold the next pass of the loop that no longer comes
+    {
+        // The next pass may already be cached. Keep the input consumed ahead of the playhead
+        // by the stretcher, otherwise that audio would play twice.
+        if (stretch != nullptr)
+            readAhead->invalidateCurrent();
+        else
+            readAhead->invalidate (controlPosition());
+    }
 
     return boundary;
 }
@@ -272,15 +314,17 @@ void CuePlayer::setLiveRegion (double startSeconds, double endSeconds) noexcept
     source->setRegion (startSample, endSample);
 
     const juce::int64 newPos = source->virtualPositionFor (filePos, where);
-    jumpTo (newPos);
+    if (isPaused() && filePos != where.fileSample)
+        seekToPosition (newPos);
+    else
+        jumpTo (newPos);
 }
 
 void CuePlayer::jumpTo (juce::int64 newPos) noexcept
 {
     // drop the read-ahead cache: it holds audio of the old layout for the same virtual positions
-    // (the stretcher pre-rolls before the new position: start the refill early enough for that)
     if (readAhead != nullptr)
-        readAhead->invalidate (stretch != nullptr ? juce::jmax<juce::int64> (0, newPos - stretch->getPreRollSamples()) : newPos);
+        readAhead->invalidate (newPos);
     else
         source->setNextReadPosition (newPos);
 
@@ -343,11 +387,7 @@ void CuePlayer::seekToFraction (double fraction) noexcept
 
     const auto newPos = juce::jlimit<juce::int64> (0, total - 1, (juce::int64) std::llround (juce::jlimit (0.0, 1.0, fraction) * (double) total));
 
-    // elapsed time follows the new position at the current rate (the start offset counts as elapsed)
-    const double rate = std::max (AudioCueData::minRate, effectiveRate (liveRate.load (std::memory_order_relaxed)));
-    const double elapsedSamples = ((double) newPos / fileSampleRate / rate - startOffsetSeconds) * currentSampleRate;
-    pendingElapsedSamples.store (std::max (0.0, elapsedSamples), std::memory_order_relaxed);
-    jumpTo (newPos);
+    seekToPosition (newPos);
 }
 
 bool CuePlayer::seekToFileSeconds (double fileSeconds) noexcept
@@ -355,21 +395,28 @@ bool CuePlayer::seekToFileSeconds (double fileSeconds) noexcept
     if (source == nullptr || micMode)
         return false;
 
-    const auto regionEndSample = (juce::int64) std::llround (cue.regionEnd() * fileSampleRate);
-    const auto fileSample = juce::jlimit<juce::int64> (0, juce::jmax<juce::int64> (0, regionEndSample - 1),
-                                                       (juce::int64) std::llround (juce::jmax (0.0, fileSeconds) * fileSampleRate));
+    juce::int64 start = 0, length = 0;
+    source->getRegion (start, length);
+    if (length <= 0)
+        return false;
+
+    const auto fileSample = juce::jlimit (start, start + length - 1, (juce::int64) std::llround (fileSeconds * fileSampleRate));
     const auto where = source->locationFor (controlPosition());          // the pass we are in now
     const auto newPos = source->virtualPositionFor (fileSample, where);   // that file place inside this pass
     const auto check = source->locationFor (newPos);
 
-    if (newPos < 0 || check.beyondEnd || std::abs (check.fileSample - fileSample) > 1)
-        return false;   // a skipped slice / outside the region: nothing to jump to
+    if (check.beyondEnd || check.fileSample != fileSample)
+        return false;   // an explicit seek must not silently jump over a skipped slice
 
-    const double rate = std::max (AudioCueData::minRate, effectiveRate (liveRate.load (std::memory_order_relaxed)));
-    const double elapsedSamples = ((double) newPos / fileSampleRate / rate - startOffsetSeconds) * currentSampleRate;
-    pendingElapsedSamples.store (std::max (0.0, elapsedSamples), std::memory_order_relaxed);
-    jumpTo (newPos);
+    seekToPosition (newPos);
     return true;
+}
+
+void CuePlayer::seekToPosition (juce::int64 newPos) noexcept
+{
+    const double rate = liveRate.load (std::memory_order_relaxed);
+    pendingElapsedSamples.store ((double) newPos / advanceFor (rate), std::memory_order_relaxed);
+    jumpTo (newPos);
 }
 
 void CuePlayer::setLiveEnvelope (const Envelope& cueEnvelope) noexcept
@@ -598,6 +645,8 @@ void CuePlayer::mixIntoBus (juce::AudioBuffer<float>& bus, const juce::AudioBuff
     for (int in = 0; in < ins; ++in)
     {
         const float* src = rendered.getReadPointer (in);
+        if (! rampLastOutput)
+            lastOutput[(size_t) in] = src[numSamples - 1];
 
         for (int o = 0; o < outs; ++o)
         {
@@ -647,8 +696,9 @@ void CuePlayer::updatePositionInfo (double rate) noexcept
         pos = std::min (pos, total - 1);   // during the plugin tail the playhead stays on the last sample
 
     positionSeconds.store (startOffsetSeconds + elapsedOutputSamples / currentSampleRate, std::memory_order_relaxed);
-    filePositionSeconds.store ((double) (source->getRegionStart() + source->getOffsetFor (pos)) / fileSampleRate, std::memory_order_relaxed);
-    passIndex.store (source->getPassIndexFor (pos), std::memory_order_relaxed);
+    const auto location = source->locate (pos);
+    filePositionSeconds.store ((double) location.fileSample / fileSampleRate, std::memory_order_relaxed);
+    passIndex.store (location.pass, std::memory_order_relaxed);
 }
 
 bool CuePlayer::renderNextBlock (juce::AudioBuffer<float>& fullBuffer, int numSamples)
@@ -680,10 +730,11 @@ bool CuePlayer::renderNextBlock (juce::AudioBuffer<float>& fullBuffer, int numSa
         virtualPosition.store ((double) seek, std::memory_order_relaxed);
 
         if (const double elapsed = pendingElapsedSamples.exchange (-1.0, std::memory_order_relaxed); elapsed >= 0.0)
-            elapsedOutputSamples = elapsed;
+            elapsedOutputSamples = elapsed - startOffsetSeconds * currentSampleRate;   // a jump may precede the loaded offset
 
         resampler->flushBuffers();   // drop the interpolator's history so the old position is not heard after the jump
         srcConverter->reset();
+        updatePositionInfo (liveRate.load (std::memory_order_relaxed));   // even if paused or waiting for read-ahead
     }
 
     if (finished.load (std::memory_order_relaxed))
@@ -721,6 +772,17 @@ bool CuePlayer::renderNextBlock (juce::AudioBuffer<float>& fullBuffer, int numSa
     }
 
     const bool hardStop = hardStopRequested.load (std::memory_order_relaxed);
+
+    if (rampLastOutput)
+    {
+        autoLevelHeld = true;
+        for (int ch = 0; ch < buffer.getNumChannels(); ++ch)
+            juce::FloatVectorOperations::fill (buffer.getWritePointer (ch), lastOutput[(size_t) ch], numSamples);
+        envelope.applyToBuffer (buffer, 0, numSamples);
+        fadeOutLeftSamples.store (envelope.getRemainingSamples(), std::memory_order_relaxed);
+        finished.store (envelope.hasReachedSilence(), std::memory_order_relaxed);
+        return ! hasFinished();
+    }
 
     if (inTail && hardStop)   // a hard stop ends a ringing tail at once
     {
@@ -823,9 +885,28 @@ bool CuePlayer::renderNextBlock (juce::AudioBuffer<float>& fullBuffer, int numSa
             if (stretch != nullptr)
                 stretch->setRate (rate);
 
+            const double advance = advanceFor (rate);
+            const double pos = virtualPosition.load (std::memory_order_relaxed);
+            if (stretch != nullptr && readAhead != nullptr && stretch->hasPendingSeek()
+                && readAhead->getNumSamplesReady() < stretch->getSeekSamples() + (int) std::ceil (numSamples * advance))
+            {
+                // A live jump refills asynchronously. Never prime the stretcher with a cache miss.
+                buffer.clear();
+                if (activeChain != nullptr)
+                    processChain (*activeChain, fullBuffer, numSamples);
+                return true;
+            }
+
             juce::AudioSourceChannelInfo info (&buffer, 0, numSamples);
-            resampler->getNextAudioBlock (info);   // silence once the source is past its end
-            virtualPosition.store (virtualPosition.load (std::memory_order_relaxed) + (double) numSamples * advanceFor (rate), std::memory_order_relaxed);
+            resampler->getNextAudioBlock (info);   // silence from the source also drains the stretcher's look-ahead
+            virtualPosition.store (pos + (double) numSamples * advance, std::memory_order_relaxed);
+            if (stretch != nullptr)
+            {
+                const double remaining = ((double) source->getTotalLength() - pos) / advance;
+                const int valid = (int) std::ceil (juce::jlimit (0.0, (double) numSamples, remaining));
+                if (valid < numSamples)
+                    buffer.clear (valid, numSamples - valid);
+            }
         }
 
         elapsedOutputSamples += numSamples;
