@@ -528,6 +528,82 @@ void renamedCardEditor (rc::Result& r)
     i18nshots::dispatch();
 }
 
+// An aux rename is a structure change and an FX rename a value change: their open editors follow as well. An FX
+// editor opened from its chain drawer carries the FX name; one opened from the FX drawer's chip keeps "FX - ".
+void renamedAuxFxEditors (rc::Result& r)
+{
+    Mixer m (r);
+    const auto editorFor = [] (const juce::AudioPluginInstance& plugin) -> PluginEditorWindow&
+    {
+        auto& desktop = juce::Desktop::getInstance();
+        for (int i = 0; i < desktop.getNumComponents(); ++i)
+            if (auto* w = dynamic_cast<PluginEditorWindow*> (desktop.getComponent (i)); w && w->isVisible() && &w->getPlugin() == &plugin)
+                return *w;
+        throw std::runtime_error ("Expected the effect's editor");
+    };
+
+    const auto aux = m.doc.addAux();
+    r.require (! aux.isNull(), "An aux");
+    auto* auxChain = m.engine.getAuxChain (aux);
+    r.require (auxChain != nullptr, "Aux chain");
+    auxChain->addPlugin (std::make_unique<TestGainPlugin> (0.5f));
+    m.doc.markDirty();
+    i18nshots::dispatch();
+    auto* auxCard = dynamic_cast<AuxCard*> (i18nshots::findComponent (m.main(), [&] (auto& c)
+    {
+        auto* a = dynamic_cast<AuxCard*> (&c);
+        return a && a->getAuxId() == aux;
+    }));
+    r.require (auxCard != nullptr && auxCard->onOpenPluginEditor != nullptr, "The aux card opens its effects");
+    auxCard->onOpenPluginEditor (aux, 0);   // the effect chip on the aux card, the chain drawer closed
+    i18nshots::dispatch();
+    auto& auxEffect = *auxChain->getSlot (0).plugin;
+    const auto effect = auxEffect.getName();
+    const auto oldAux = m.doc.getSession().findAux (aux)->name;
+    r.require (editorFor (auxEffect).getName() == oldAux + " - " + effect, "Aux editor opened from the card");
+    const auto monitor = juce::String::fromUTF8 ("모니터");
+    m.doc.renameAux (aux, monitor);
+    i18nshots::dispatch();
+    r.require (editorFor (auxEffect).getName() == monitor + " - " + effect,
+               ("Aux editor title after the rename: '" + editorFor (auxEffect).getName() + "'").toStdString());
+    editorFor (auxEffect).closeButtonPressed();
+    i18nshots::dispatch();
+
+    const auto fx = m.doc.getSession().fx.at (0).id;
+    auto* fxChain = m.engine.getFxChain (fx);
+    r.require (fxChain != nullptr, "FX chain");
+    fxChain->addPlugin (std::make_unique<TestGainPlugin> (0.5f));
+    fxChain->addPlugin (std::make_unique<TestGainPlugin> (0.25f));
+    m.doc.markDirty();
+    i18nshots::dispatch();
+    click (control<juce::Button> (control<TopBar> (m.main()), trf ("FX 채널{0}", juce::String ("  1"))));
+    auto& fxDrawer = control<FxDrawer> (m.main());
+    r.require (fxDrawer.onOpenChain != nullptr && fxDrawer.onOpenPluginEditor != nullptr, "The FX drawer opens its chain and effects");
+    fxDrawer.onOpenChain (fx);
+    i18nshots::dispatch();
+    auto& chainDrawer = control<ChainDrawer> (m.main());
+    chainDrawer.openEditor (0);                // 체인 열기 -> 열기
+    fxDrawer.onOpenPluginEditor (fx, 1);       // the chip in the FX drawer
+    i18nshots::dispatch();
+    auto& fromChain = *fxChain->getSlot (0).plugin;
+    auto& fromChip = *fxChain->getSlot (1).plugin;
+    const auto oldFx = m.doc.getSession().findFx (fx)->name;
+    r.require (editorFor (fromChain).getName() == "FX " + oldFx + " - " + effect && editorFor (fromChip).getName() == "FX - " + effect,
+               "FX editors opened from the chain drawer and from the chip");
+    chainDrawer.onClose();
+    i18nshots::dispatch();
+    const auto vocal = juce::String::fromUTF8 ("보컬 리버브");
+    m.doc.renameFx (fx, vocal);
+    i18nshots::dispatch();
+    r.require (editorFor (fromChain).getName() == "FX " + vocal + " - " + effect,
+               ("FX editor title after the rename, its chain drawer closed: '" + editorFor (fromChain).getName() + "'").toStdString());
+    r.require (editorFor (fromChip).getName() == "FX - " + effect,
+               ("The chip's FX editor keeps its title: '" + editorFor (fromChip).getName() + "'").toStdString());
+    editorFor (fromChain).closeButtonPressed();
+    editorFor (fromChip).closeButtonPressed();
+    i18nshots::dispatch();
+}
+
 juce::String micHotkeyLabel (juce::DialogWindow& settings, int number)
 {
     const auto id = "hotkey-mic-" + juce::String (number);
@@ -693,6 +769,7 @@ public:
         rc::run (report, "audit1212 L56v-2: L5-5 효과를 삭제하면 그룹 개수와 핫키 대상이 일치한다", deletedMember);
         rc::run (report, "audit1212 L56v-3: L6-3 이름을 바꾸면 열린 체인과 편집기에 반영된다", renamedOwner);
         rc::run (report, "audit1212 L56v-3b: L6-3 카드에서 연 편집기도 이름을 따라간다", renamedCardEditor);
+        rc::run (report, "audit1212 L56v-3c: L6-3 억스·FX 이름을 바꿔도 열린 편집기가 따라간다", renamedAuxFxEditors);
         rc::run (report, "audit1212 L56v-4: L6-5 마이크를 삭제하고 추가해도 핫키 이름이 구별된다", newMicNames);
         rc::run (report, "audit1212 L56v-5: L6-7 무음 FX 탭에는 이전 탭의 레벨과 피크가 없다", fxTabMeter);
         rc::run (report, "audit1212 L56v-6: L6-9 트레이를 끄면 하단 안내와 최소화 동작이 일치한다", minimiseHint);
