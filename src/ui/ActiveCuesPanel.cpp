@@ -34,7 +34,7 @@ public:
         pauseButton.setColour (juce::TextButton::buttonColourId, Palette::panel);
         pauseButton.onClick = [this]
         {
-            if (owner.isViewOnly()) return;
+            if (owner.isViewOnly() || ! hasPlayer) return;
             if (owner.onPauseRequested)
                 owner.onPauseRequested (id, paused);
             else if (paused)
@@ -90,6 +90,7 @@ public:
     void update (const AudioEngine::PlayingCue& p, const Cue* cue, const WaitProgress* extraWait, double now, const juce::String& volume)
     {
         waiting = false;
+        hasPlayer = ! p.fadeCue;
         stopTarget = juce::Uuid::null();
         paused = p.paused;
         fadingOut = p.fadingOut;
@@ -119,6 +120,7 @@ public:
     void updateWait (const WaitProgress& w, const WaitProgress* extraWait, const Cue* cue, double now)
     {
         waiting = true;
+        hasPlayer = false;
         mainKind = w.kind;
         mainStartId = w.startId;
         stopTarget = w.kind == WaitProgress::Kind::postWait ? w.startsCueId : juce::Uuid::null();   // the next cue's start
@@ -148,6 +150,7 @@ public:
     void updateControls()
     {
         pauseButton.setVisible (! owner.isViewOnly() && ! waiting);
+        pauseButton.setEnabled (hasPlayer);
         panicButton.setVisible (! owner.isViewOnly());
     }
 
@@ -281,8 +284,7 @@ private:
 
     void scrub (const juce::MouseEvent& e)
     {
-        // a wait has no position to move to
-        if (infinite || waiting || ! owner.isScrubEnabled() || ! barArea.expanded (0, 6).contains (e.getPosition()))
+        if (infinite || ! hasPlayer || ! owner.isScrubEnabled() || ! barArea.expanded (0, 6).contains (e.getPosition()))
             return;
         const double f = juce::jlimit (0.0, 1.0, (double) (e.x - barArea.getX()) / (double) juce::jmax (1, barArea.getWidth()));
         engine.seekToFraction (id, f);
@@ -300,7 +302,7 @@ private:
     juce::String stateText, extraText, volumeText;
     int colourIndex = 0;
     double fraction = 0.0;
-    bool paused = false, fadingOut = false, infinite = false, waiting = false;
+    bool paused = false, fadingOut = false, infinite = false, waiting = false, hasPlayer = false;
 };
 
 //==============================================================================

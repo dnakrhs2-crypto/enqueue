@@ -1715,6 +1715,11 @@ void MainComponent::toggleSequenceRecording()
         return;
     }
 
+    finishSequenceRecording();
+}
+
+void MainComponent::finishSequenceRecording()
+{
     const auto starts = controller.stopRecording();
     commands.commandStatusChanged();
 
@@ -1724,20 +1729,31 @@ void MainComponent::toggleSequenceRecording()
         return;
     }
 
-    const int selected = document.cues.getSelectedIndex();
-    const bool autoNumber = document.settings.autoNumber;
-    const double increment = document.settings.numberIncrement;
-
-    document.perform (ko ("시퀀스 녹음 → 타임라인 그룹"), [this, starts, selected, autoNumber, increment]
+    document.perform (ko ("시퀀스 녹음 → 타임라인 그룹"), [this, &starts]
     {
+        // Carts flatten groups on insertion. Append the complete recording to the first list instead.
+        const bool fromCart = document.isActiveCart();
+        if (fromCart)
+        {
+            int list = 0;
+            while (list < document.getNumContainers() && document.getContainerInfo (list).isCart)
+                ++list;
+
+            if (list == document.getNumContainers())
+                list = document.addContainer (ko ("큐 리스트 ") + juce::String (list + 1), false);
+
+            document.setActiveContainer (list);
+        }
+
+        const int selected = fromCart ? -1 : document.cues.getSelectedIndex();
         Cue group;
         group.type = CueType::group;
         group.group.mode = GroupMode::timeline;
         group.name = ko ("녹음한 시퀀스 ") + juce::Time::getCurrentTime().formatted ("%H:%M");
         const int at = selected >= 0 ? document.cues.subtreeEnd (selected) : document.cues.size();
 
-        if (autoNumber)
-            group.number = CueNumbering::next (document.cues.getAll(), at, increment);
+        if (document.settings.autoNumber)
+            group.number = CueNumbering::next (document.cues.getAll(), at, document.settings.numberIncrement);
 
         const auto groupId = group.id;
         const int groupIndex = document.cues.addAfter (std::move (group), selected);
@@ -1754,6 +1770,7 @@ void MainComponent::toggleSequenceRecording()
             start.type = CueType::control;
             start.control.kind = ControlKind::start;
             start.control.targetId = s.cueId;
+            start.control.startTargetOnly = true;
             start.preWaitSeconds = std::round (s.seconds * 1000.0) / 1000.0;
             start.name = ko ("시작: ") + target->name;
             start.parentId = groupId;
@@ -3131,6 +3148,10 @@ void MainComponent::autoBackupIfDue()
 
 bool MainComponent::writeProjectToFile (juce::File file)
 {
+    // Only finish once a file was chosen. Cancelling Save As leaves the recording running.
+    if (controller.getNumRecorded() > 0)
+        finishSequenceRecording();
+
     if (! file.hasFileExtension (ProjectSerializer::openableExtensions))
         file = file.withFileExtension (ProjectSerializer::fileExtension);
 
@@ -3262,7 +3283,7 @@ void MainComponent::askSaveBeforeUpdate (std::function<void (bool)> reply)
     }
 
     discardForUpdate = false;
-    if (! isIdleForInterruptions())
+    if (controller.isRecording() || ! isIdleForInterruptions())
     {
         reply (false);
         return;

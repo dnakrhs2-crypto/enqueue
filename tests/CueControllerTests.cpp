@@ -621,6 +621,56 @@ public:
             engine.setPatches ({});
         }
 
+        beginTest ("always-audition GO, Start, Stop, duck and devamp leave a paused show intact");
+        {
+            const auto previous = document.settings;
+            Cue loop;
+            loop.file = tone;
+            loop.audio.infiniteLoop = true;
+            document.cues.add (loop);
+            controller.fire (loop.id);
+            render (engine, scheduler, now, out, 8);
+            const auto order = engine.getStartOrder (loop.id);
+            controller.pauseCue (loop.id);
+            render (engine, scheduler, now, out, 4);
+            expect (engine.isPaused (loop.id));
+
+            document.settings.alwaysAudition = true;
+            document.settings.audition = WorkspaceSettings::Audition::none;
+            document.cues.update (1, [] (Cue& cue) { cue.duck.enabled = true; });
+            document.cues.setPlayheadIndex (1);
+            controller.go();
+            controller.goKeyReleased();
+            render (engine, scheduler, now, out, 8);
+            expect (engine.isAuditioning (b.id) && engine.isPaused (loop.id));
+            expectWithinAbsoluteError (engine.getDuckDb (loop.id), 0.0, 1.0e-6);
+
+            Cue control;
+            control.type = CueType::control;
+            control.control.targetId = loop.id;
+            for (auto kind : { ControlKind::start, ControlKind::stop, ControlKind::reset })
+            {
+                control.control.kind = kind;
+                controller.trigger (control, true);
+                render (engine, scheduler, now, out, 4);
+                expect (engine.isPaused (loop.id) && engine.getStartOrder (loop.id) == order);
+            }
+
+            document.setSettings (previous);
+            expect (controller.go() == CueController::GoResult::resumed);
+            controller.goKeyReleased();
+            render (engine, scheduler, now, out, 4);
+            Cue devamp;
+            devamp.type = CueType::devamp;
+            devamp.devamp.targetId = loop.id;
+            controller.trigger (devamp, true);
+            render (engine, scheduler, now, out, 200);
+            expect (engine.isPlaying (loop.id) && ! engine.isPaused (loop.id) && engine.getStartOrder (loop.id) == order);
+            stopEverything();
+            document.cues.remove (document.cues.indexOf (loop.id));
+            document.cues.update (1, [] (Cue& cue) { cue.duck.enabled = false; });
+        }
+
         beginTest ("reset all stops everything and puts the playhead on the first cue");
         {
             document.cues.setSelectedIndex (1);
@@ -821,6 +871,37 @@ public:
             document.cues.update (0, [] (Cue& c) { c.audio.endSeconds = -1.0; c.audio.infiniteLoop = false; });
         }
 
+        beginTest ("a delayed devamp advances past the following sequence only while the operator leaves standby alone");
+        {
+            Cue loop, devamp, x, y, next;
+            loop.file = x.file = y.file = next.file = tone;
+            loop.audio.infiniteLoop = true;
+            devamp.type = CueType::devamp;
+            devamp.preWaitSeconds = 1.0;
+            devamp.devamp.targetId = loop.id;
+            x.continueMode = ContinueMode::autoFollow;
+            for (const auto& cue : { loop, devamp, x, y, next })
+                document.cues.add (cue);
+
+            for (bool manual : { false, true })
+            {
+                controller.fire (loop.id);
+                render (engine, scheduler, now, out, 4);
+                document.cues.setPlayheadIndex (document.cues.indexOf (devamp.id));
+                controller.go();
+                controller.goKeyReleased();
+                expectEquals (document.cues.getPlayheadIndex(), document.cues.indexOf (x.id));
+                if (manual)
+                    document.cues.setPlayheadIndex (0);
+                render (engine, scheduler, now, out, 200);
+                expect (engine.isPlaying (x.id));
+                expectEquals (document.cues.getPlayheadIndex(), manual ? 0 : document.cues.indexOf (next.id));
+                stopEverything();
+            }
+            document.cues.removeIndices ({ document.cues.indexOf (loop.id), document.cues.indexOf (devamp.id),
+                                           document.cues.indexOf (x.id), document.cues.indexOf (y.id), document.cues.indexOf (next.id) });
+        }
+
         beginTest ("timeline group: every child starts at its own pre-wait, playhead goes past the group");
         {
             Cue g;
@@ -898,6 +979,22 @@ public:
             expect (engine.isPlaying (x.id));   // looped
             stopEverything();
             expect (! controller.isCueActive (g.id));
+
+            // A live GO cannot advance an audition playlist. Another audition GO still skips.
+            controller.fireSequence (gi, true);
+            render (engine, scheduler, now, out, 4);
+            expect (engine.isAuditioning (x.id));
+            document.cues.setPlayheadIndex (gi);
+            controller.go();
+            controller.goKeyReleased();
+            render (engine, scheduler, now, out, 4);
+            expect (engine.isAuditioning (x.id) && ! engine.isPlaying (y.id));
+            expectEquals (document.cues.getPlayheadIndex(), gi);
+            controller.go (true);
+            controller.goKeyReleased();
+            render (engine, scheduler, now, out, 4);
+            expect (engine.isAuditioning (y.id));
+            stopEverything();
             document.cues.remove (document.cues.indexOf (g.id));
         }
 
@@ -1235,6 +1332,20 @@ public:
             }
 
             expectEquals (order.joinIntoString (","), juce::String ("x,y,x"));   // x, then the only unplayed y, then a new round
+            controller.trigger (document.cues.get (gi));   // y finishes the second round
+            stopEverything();
+            document.cues.update (document.cues.indexOf (x.id), [] (Cue& c)
+            {
+                c.preWaitSeconds = 1.0;
+                c.continueMode = ContinueMode::autoFollow;
+            });
+            controller.trigger (document.cues.get (gi));
+            expect (controller.hasPendingFor (x.id) && ! engine.isPlaying (x.id));
+            render (engine, scheduler, now, out, 100);
+            expect (engine.isPlaying (x.id));
+            render (engine, scheduler, now, out, 200);
+            expect (! engine.isPlaying (y.id) && ! controller.hasPendingStarts());
+            stopEverything();
             document.cues.remove (document.cues.indexOf (g.id));
         }
 
@@ -1373,6 +1484,37 @@ public:
             expectWithinAbsoluteError (starts[1].seconds, 1.5, 1e-9);
             expectEquals (controller.getNumRecorded(), 0);
             stopEverything();
+        }
+
+        beginTest ("an ordinary Start runs the sequence, recorded starts play each target exactly once");
+        for (auto mode : { ContinueMode::autoContinue, ContinueMode::autoFollow })
+        {
+            Cue x, y, start;
+            x.file = y.file = tone;
+            x.preWaitSeconds = 1.0;
+            x.postWaitSeconds = 1.0;
+            x.continueMode = mode;
+            start.type = CueType::control;
+            start.control.targetId = x.id;
+            document.cues.add (x);
+            document.cues.add (y);
+            document.cues.add (start);
+            controller.startRecording();
+            controller.trigger (start);
+            expect (! engine.isPlaying (x.id) && controller.hasPendingFor (x.id));
+            render (engine, scheduler, now, out, 300);
+            const auto recorded = controller.stopRecording();
+            expect (recorded.size() == 2 && recorded[0].cueId == x.id && recorded[1].cueId == y.id);
+            expect (engine.isPlaying (y.id) && ! controller.hasPendingStarts());
+            stopEverything();
+
+            start.control.startTargetOnly = true;
+            controller.trigger (start);
+            expect (engine.isPlaying (x.id) && ! controller.hasPendingStarts());
+            render (engine, scheduler, now, out, 200);
+            expect (! engine.isPlaying (y.id));
+            stopEverything();
+            document.cues.removeIndices ({ document.cues.indexOf (x.id), document.cues.indexOf (y.id), document.cues.indexOf (start.id) });
         }
 
         beginTest ("cues in an inactive list: hotkeys, control targets and follows reach them; goto switches the list");

@@ -125,7 +125,7 @@ public:
         does mean the group is still going. */
     bool hasPendingFor (const juce::Uuid& cueId, bool includeObservers = false) const;
     /** Scheduled starts / follows, running wait cues or playlist groups: something would still start. */
-    bool hasPendingStarts() const noexcept { return ! pending.empty() || ! waits.empty() || ! playlists.empty(); }
+    bool hasPendingStarts() const noexcept;
     /** The waits running right now, for the UI: pre-waits counting down to a scheduled start, an auto-continue cue's
         post-wait, a wait cue's wait. A start put on behind an auto-continue cue shows as that cue's post-wait until the
         post-wait is over, then as its own pre-wait (when it has one). In the order they were put on. */
@@ -193,12 +193,13 @@ public:
 private:
     /** A start-first-enter group's destination, from its actual child walk or a prediction before its pre-wait. */
     int groupEnterDestination (const CueList& list, int index, int childAfter = -1) const;
-    GoResult trigger (const Cue& cue, bool audition, int* groupEnterIndex);
+    GoResult trigger (const Cue& cue, bool audition, int* sequenceAfter);
+    int fireSequence (CueList& list, int index, bool audition, bool fromGo);
     juce::Uuid resolveTarget (bool ignoreFadingOut) const;
     void status (const juce::String& message, bool isError = false);
     static juce::String cueLabel (int index, const Cue& cue);
     /** Fires a cue by id at once (it may have been edited since it was scheduled). */
-    GoResult startById (const juce::Uuid& id, bool audition, int* groupEnterIndex = nullptr);
+    GoResult startById (const juce::Uuid& id, bool audition, int* sequenceAfter = nullptr, bool recordedStart = false);
     /** The moments a scheduled start's waits began, for getRunningWaits(): 'preWaitFrom' = when the cue's own pre-wait
         began (the GO, the group start, the end of the previous post-wait); < 0 = at the start itself (no pre-wait shown).
         'postWaitOwner' / 'postWaitFrom' = the auto-continue cue whose post-wait runs before this start, and when it started. */
@@ -208,16 +209,19 @@ private:
         juce::Uuid postWaitOwner = juce::Uuid::null();
         double postWaitFrom = -1.0;
         int afterStartId = 0;   // the scheduler id of that cue's own scheduled start (0 = it started at once): the chain behind a cancelled start goes with it
+        juce::Uuid devampStandby = juce::Uuid::null();   // GO left this row ready until a delayed devamp succeeds
     };
     /** The result of an immediate start (atSeconds is now or past); a scheduled one is 'started'. 'scheduledId' receives the
         scheduler id of the start (0 when it ran at once): what a walk puts on for that run is tagged with it. */
     GoResult scheduleStart (const juce::Uuid& id, double atSeconds, bool audition, int* scheduledId = nullptr, StartTiming timing = {},
-                            int* groupEnterIndex = nullptr);
+                            int* sequenceAfter = nullptr);
     AudioEngine::PlayOptions playOptions (bool audition) const;
     double startOffsetForNextPlay = 0.0;   // previewFrom(): seconds into the region the next play begins at
     bool explicitStartForNextPlay = false;
     /** The cue plus, for a group, everything inside it: spared by its own fade-stop-others / duck. */
     std::set<juce::Uuid> familyOf (const Cue& cue) const;
+    /** A second trigger or stop would affect a non-audition run of this cue or one of its children. */
+    bool hasLiveRun (const Cue& cue) const;
     void applyFadeStopOthers (const Cue& cue, const std::set<juce::Uuid>& spare);
     void applyDuck (const Cue& cue, const std::set<juce::Uuid>& spare);
     void applyPendingGoto();
@@ -228,7 +232,7 @@ private:
     enum class PendingKind { start, step, observer };
     /** Remembers a scheduler entry as part of 'owner's run (cancelled with it). 'runId' = the scheduler id of the scheduled
         start the entry was put on for (a walk's follow behind its schedule), 0 = none: see cancelPreviousRun(). */
-    void track (int schedulerId, const juce::Uuid& owner, PendingKind kind = PendingKind::start, int runId = 0);
+    void track (int schedulerId, const juce::Uuid& owner, bool audition, PendingKind kind = PendingKind::start, int runId = 0);
     /** The GO window applied to a hotkey / cart click: true (and reported) when the same cue was fired inside it. */
     bool refusesDoubleFire (const juce::Uuid& cueId, const juce::String& label, double observedSeconds = -1.0);
     /** A restart (second-trigger) drops the previous run's pending entries - not those of the run that is starting right now
@@ -256,7 +260,7 @@ private:
     ProjectDocument& document;
     Scheduler& scheduler;
     FadeRunner fadeRunner;
-    GoResult triggerImpl (const Cue& cue, bool audition, int* groupEnterIndex);
+    GoResult triggerImpl (const Cue& cue, bool audition, int* sequenceAfter);
     GoResult firstTriggerResult = GoResult::started;
     bool firstTriggerSeen = true;
     struct Pending
@@ -270,10 +274,11 @@ private:
     };
     std::vector<Pending> pending;
     GoResult triggerControl (const Cue& cue, int index, bool audition);
+    void recordStart (const juce::Uuid& id);
     bool recording = false;
     double recordingStart = 0.0;
     std::vector<RecordedStart> recorded;
-    struct WaitRun { double startedAt = 0.0, endsAt = 0.0; };
+    struct WaitRun { double startedAt = 0.0, endsAt = 0.0; bool audition = false; };
     std::map<juce::Uuid, WaitRun> waits;                           // wait cues: id -> the running wait
     struct PlaylistRun
     {
@@ -283,8 +288,7 @@ private:
     std::map<juce::Uuid, PlaylistRun> playlists;                  // running playlist groups
     std::map<juce::Uuid, std::set<juce::Uuid>> randomUsed;        // random groups: children played this round
     /** Cues being triggered right now (outermost first): a cue that starts itself, directly or through others, is refused. */
-    struct Dispatch { juce::Uuid id; bool isControl; };
-    std::vector<Dispatch> dispatchStack;
+    std::vector<juce::Uuid> dispatchStack;
     int dispatchDepth = 0;                                        // trigger() and fireSequence() frames on the stack
     struct PendingGoto { bool set = false; int container = -1; juce::Uuid cueId = juce::Uuid::null(); } pendingGoto;
     bool gotoApplied = false;                                     // go(): the playhead was placed by a goto, leave it

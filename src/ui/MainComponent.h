@@ -153,6 +153,7 @@ private:
     void updateInputsWanted();
     /** Starts recording cue starts; stopping turns them into a timeline group of start cues. */
     void toggleSequenceRecording();
+    void finishSequenceRecording();
     /** Cue lists / carts (the tabs above the list). */
     void addContainer (bool cart);
     void renameContainer (int index);
