@@ -398,6 +398,30 @@ void RemoteInputTests::testModes()
 
 void RemoteInputTests::testAudio()
 {
+    beginTest ("idle cart GO leaves the interval free, direct fire and paused GO still work");
+    {
+        Fixture f;
+        auto& doc = f.document();
+        doc.settings.doubleGoSeconds = 10;
+        doc.setActiveContainer (doc.addContainer ("Cart", true));
+        const auto sound = f.sound();
+        remote::SnapshotModel model (doc);
+        const auto state = [&] { return model.state (remote::PlaybackSnapshot::capture (f.engine, f.controller()), false); };
+        expect (doc.cues.getPlayhead() != nullptr && model.lists (false)["playhead"][juce::Identifier (f.tab())].isVoid());
+        expect (state()["next"].isVoid() && (bool) state()["goLocked"]);
+        f.go (true); f.go (false);
+        expect (! f.controller().isGoLocked() && ! f.engine.isPlaying (sound));
+        expect (ok (f.send (object ({ { "t", "fire" }, { "cue", sound.toString() } }))));
+        f.render();
+        expect (f.engine.isPlaying (sound) && (bool) state()["goLocked"]);
+        f.engine.pause (sound);
+        f.render();
+        expect (f.engine.isPaused (sound) && ! (bool) state()["goLocked"]);
+        f.go (true, 2); f.go (false, 2);
+        f.render();
+        expect (f.engine.isPlaying (sound) && ! f.engine.isPaused (sound) && f.controller().isGoLocked());
+    }
+
     beginTest ("PC cart fire and remote fire share solo playback, armed and double-fire rules");
     {
         Fixture f;
@@ -596,6 +620,17 @@ public:
         expect (f.document().removeContainer (0)); changed();
         f.document().newProject(); changed();
         expectEquals (previous["tabs"].size(), 1);
+        beginTest ("list titles follow first save, Save As and a new project");
+        for (const auto* filename : { "First.enqueue", "Second.enqueue" })
+        {
+            const auto file = f.directory.getChildFile (filename);
+            expect (f.document().save (file).wasOk());
+            changed();
+            expectEquals (previous["project"].toString(), file.getFileNameWithoutExtension());
+        }
+        f.document().newProject(); changed();
+        expectEquals (previous["project"].toString(), f.document().getDisplayName());
+
         beginTest ("state is built from the shared engine/fade/wait snapshot and model next cue");
         const auto sound = f.sound(); f.addWait();
         RemoteTestAccess::cart (*f.main, sound, false); f.render();

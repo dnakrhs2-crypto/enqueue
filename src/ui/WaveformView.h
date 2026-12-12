@@ -102,6 +102,8 @@ private:
     void setView (double start, double end);
     void zoomAround (double factor, double anchorSeconds);
     void moveSelectedPoint (double deltaSeconds, double deltaLevel);
+    void selectPoint (int index) { selectedPoint = index; selectedSlice = -1; }
+    void selectSlice (int index) { selectedSlice = index; selectedPoint = -1; }
     void commitEnvelope (bool finished);
     void clearHover();
     /** Ends the drag in progress (mouse up, or the view being disabled): the final 'finished' callback, then no drag. */

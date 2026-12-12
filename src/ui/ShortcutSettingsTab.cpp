@@ -561,12 +561,13 @@ void ShortcutSettingsTab::learn (bool replace)
     capture.setVisible (true);
     showSelection();
     resized();
-    capture.start ((replace ? ko ("입력 바꾸기: ") : ko ("입력 추가: ")) + ShortcutCatalog::get().find (captureID)->name, false, replacedMidi);
+    capture.start ((replace ? ko ("입력 바꾸기: ") : ko ("입력 추가: ")) + ShortcutCatalog::get().find (captureID)->name,
+                   false, replacedMidi, replacedKey.isValid() ? KeyCapture::Input::keyboard : KeyCapture::Input::either);
 }
 void ShortcutSettingsTab::registerKey (const juce::KeyPress& key, KeyCapture::Completion done)
 {
     const auto id = captureID;
-    const int index = replacedMidi ? -1 : replaceIndex;
+    const int index = replaceIndex;
     const auto oldKey = replacedKey;
     const auto issues = ShortcutSettingsModel::inspect (service, id, key, cues());
     const auto apply = [this, id, index, oldKey, key, done, move = issues.commandOwner.isNotEmpty()]
@@ -594,7 +595,7 @@ void ShortcutSettingsTab::registerMidi (const MidiTrigger& trigger, KeyCapture::
 {
     const auto id = captureID;
     const auto original = replacedMidi;
-    const int index = original ? replaceIndex : -1;
+    const int index = replaceIndex;
     juce::StringArray conflicts;
     for (const auto& binding : service.midiCommandBindings())
         if (binding.id != id && MidiTriggerRules::intersects (binding.trigger, trigger))
@@ -602,9 +603,9 @@ void ShortcutSettingsTab::registerMidi (const MidiTrigger& trigger, KeyCapture::
     const auto apply = [this, id, trigger, original, index, done, move = ! conflicts.isEmpty()]
     {
         auto triggers = service.getMidiTriggers (id);
-        if (original)
+        if (index >= 0)
         {
-            if (! juce::isPositiveAndBelow (index, static_cast<int> (triggers.size())) || triggers[static_cast<size_t> (index)] != *original)
+            if (! original || ! juce::isPositiveAndBelow (index, static_cast<int> (triggers.size())) || triggers[static_cast<size_t> (index)] != *original)
             { done (juce::Result::fail (ko ("MIDI 목록이 바뀌었습니다. 다시 선택하세요."))); return; }
             triggers[static_cast<size_t> (index)] = trigger;
         }

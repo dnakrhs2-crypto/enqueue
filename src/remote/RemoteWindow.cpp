@@ -1,5 +1,6 @@
 #include "remote/RemoteWindow.h"
 #include "app/UiScale.h"
+#include "ui/ShortcutRouter.h"
 #include <cmath>
 
 namespace gocue::remote
@@ -203,6 +204,7 @@ juce::String Panel::getTooltipForRow (int row)
 Window::Window (Service& service, std::function<void()> renew, std::function<void()> enabledChanged)
     : DocumentWindow (ko ("모바일 연동"), Palette::background, DocumentWindow::closeButton, false)
 {
+    ShortcutRouter::setWindowScope (*this, ShortcutKeyContext::Window::auxiliary);
     setLookAndFeel (&theme);
     setUsingNativeTitleBar (false);
     setTitleBarHeight (Palette::menuBarHeight);

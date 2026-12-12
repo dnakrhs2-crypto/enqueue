@@ -3,6 +3,7 @@
 
 #include "ui/LevelMatrixComponent.h"
 #include "ui/PluginChainComponent.h"
+#include "ui/PropertyTextEditor.h"
 #include "ui/UiUtils.h"
 
 namespace gocue::PatchEditorDialog
@@ -107,8 +108,7 @@ namespace
             addAndMakeVisible (nameLabel);
             nameEditor.setFont (Palette::font (Palette::fieldValueSize));
             nameEditor.setSelectAllWhenFocused (true);
-            nameEditor.onReturnKey = [this] { commitName(); nameEditor.giveAwayKeyboardFocus(); };
-            nameEditor.onFocusLost = [this] { commitName(); };
+            nameEditor.bind (document, [this] { commitName(); });
             addAndMakeVisible (nameEditor);
 
             styleLabel (outputsLabel, ko ("큐 출력 개수 (1~128)"));
@@ -117,8 +117,7 @@ namespace
             outputsEditor.setFont (Palette::monoFont (Palette::fieldValueSize));
             outputsEditor.setJustification (juce::Justification::centredRight);
             outputsEditor.setSelectAllWhenFocused (true);
-            outputsEditor.onReturnKey = [this] { commitOutputs(); outputsEditor.giveAwayKeyboardFocus(); };
-            outputsEditor.onFocusLost = [this] { commitOutputs(); };
+            outputsEditor.bind (document, [this] { commitOutputs(); });
             addAndMakeVisible (outputsEditor);
 
             styleLabel (deviceLabel, "");
@@ -248,8 +247,7 @@ namespace
             if (refreshing)
                 return;
 
-            // JUCE delivers the text editor's focus loss after the list selection changes.
-            routingGrid.commitTyping();
+            commitPending();
             selected = lastRowSelected;
             refreshDetails();
         }
@@ -281,16 +279,16 @@ namespace
 
             if (! has)
             {
-                nameEditor.setText ("", false);
-                outputsEditor.setText ("", false);
+                nameEditor.syncText ({});
+                outputsEditor.syncText ({});
                 rebuildCueOutputRows (nullptr);
                 rebuildDeviceOutputRows (nullptr);
                 routingGrid.setLevels (0.0, LevelMatrix());
                 return;
             }
 
-            nameEditor.setText (p->name, false);
-            outputsEditor.setText (juce::String (p->numCueOutputs), false);
+            nameEditor.syncText (p->name);
+            outputsEditor.syncText (juce::String (p->numCueOutputs));
             rebuildCueOutputRows (p);
             rebuildDeviceOutputRows (p);
 
@@ -319,7 +317,7 @@ namespace
         struct CueOutputRow
         {
             juce::Label label;
-            juce::TextEditor name;
+            PropertyTextEditor name;
             juce::ToggleButton pair;
             juce::TextButton inserts;
         };
@@ -350,12 +348,11 @@ namespace
                 r->label.setJustificationType (juce::Justification::centredRight);
                 cueOutputsStrip.addAndMakeVisible (r->label);
 
-                r->name.setText (k < p->cueOutputNames.size() ? p->cueOutputNames[k] : juce::String(), false);
+                r->name.syncText (k < p->cueOutputNames.size() ? p->cueOutputNames[k] : juce::String());
                 r->name.setTextToShowWhenEmpty (p->cueOutputName (k), Palette::dimText);
                 r->name.setFont (Palette::font (Palette::fieldValueSize));
                 r->name.setSelectAllWhenFocused (true);
-                r->name.onReturnKey = [this, k, r] { commitOutputName (k, r->name.getText()); r->name.giveAwayKeyboardFocus(); };
-                r->name.onFocusLost = [this, k, r] { commitOutputName (k, r->name.getText()); };
+                r->name.bind (document, [this, k, r] { commitOutputName (k, r->name.getText()); });
                 cueOutputsStrip.addAndMakeVisible (r->name);
 
                 r->pair.setButtonText (ko ("스테레오로 묶기"));
@@ -518,9 +515,22 @@ namespace
             patchList.repaint();
         }
 
+        // A row click can change 'selected' before JUCE delivers focus loss.
+        // Finish against the current patch before reloading or copying its fields.
+        void commitPending()
+        {
+            if (refreshing || document.isReplacingModel() || current() == nullptr)
+                return;
+
+            routingGrid.commitTyping();
+            nameEditor.commitPending();
+            for (auto* row : cueOutputRows) row->name.commitPending();
+            outputsEditor.commitPending();   // changing the output count rebuilds the rows
+        }
+
         void addPatch()
         {
-            routingGrid.commitTyping();
+            commitPending();
             auto p = AudioPatch::makeDefault (ko ("패치 ") + juce::String (document.patches.size() + 1));
             document.patches.push_back (p);
             selected = (int) document.patches.size() - 1;
@@ -530,7 +540,7 @@ namespace
 
         void duplicatePatch()
         {
-            routingGrid.commitTyping();
+            commitPending();
             const auto* p = current();
 
             if (p == nullptr)
@@ -560,7 +570,7 @@ namespace
 
         void resetRouting()
         {
-            routingGrid.commitTyping();
+            commitPending();
             auto* p = current();
 
             if (p == nullptr)
@@ -600,7 +610,7 @@ namespace
 
             if (n == p->numCueOutputs)
             {
-                outputsEditor.setText (juce::String (n), false);
+                outputsEditor.syncText (juce::String (n));
                 return;
             }
 
@@ -629,6 +639,7 @@ namespace
 
         void commitPair (int k, bool on)
         {
+            commitPending();
             auto* p = current();
 
             if (p == nullptr || refreshing || k >= (int) p->cueOutputStereoWithNext.size())
@@ -699,7 +710,7 @@ namespace
         juce::ListBox patchList;
         juce::TextButton addButton, duplicateButton, removeButton, defaultsButton;
         juce::Label nameLabel, outputsLabel, deviceLabel;
-        juce::TextEditor nameEditor, outputsEditor;
+        PropertyTextEditor nameEditor, outputsEditor;
         juce::TabbedComponent tabs { juce::TabbedButtonBar::TabsAtTop };
         juce::Component cueOutputsPage, routingPage, deviceOutputsPage;
         juce::Label cueOutputsHint, routingHint, deviceOutputsHint;

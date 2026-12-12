@@ -237,11 +237,12 @@ KeyCapture::KeyCapture (ShortcutService& s, std::function<bool()> held) : servic
     };
 }
 KeyCapture::~KeyCapture() { cancel (false); }
-void KeyCapture::start (const juce::String& name, bool cue, std::optional<MidiTrigger> initial)
+void KeyCapture::start (const juce::String& name, bool cue, std::optional<MidiTrigger> initial, Input allowed)
 {
     cancel (false);
     if (service == nullptr || service->isEditingLocked()) return;
     target = name; projectCue = cue; active = true; session.reset (cue);
+    allowedInput = initial ? Input::midi : allowed;
     if (initial) session.edit (*initial);
     const auto token = ++generation;
     const juce::Component::SafePointer<KeyCapture> safe (this);
@@ -258,7 +259,7 @@ void KeyCapture::start (const juce::String& name, bool cue, std::optional<MidiTr
 void KeyCapture::relearn()
 {
     if (! active || submitting) return;
-    start (target, projectCue);
+    start (target, projectCue, {}, allowedInput);
 }
 void KeyCapture::cancel (bool notify)
 {
@@ -286,7 +287,7 @@ void KeyCapture::receive (const juce::KeyPress& key)
 }
 void KeyCapture::receiveMidi (const MidiInputEvent& event, const juce::String& id)
 {
-    if (! active) return;
+    if (! active || allowedInput == Input::keyboard) return;
     const bool first = std::holds_alternative<std::monostate> (session.candidate());
     if (first && keysHeld()) return;
     uiDirty |= session.observe (event, id);
@@ -350,6 +351,7 @@ void KeyCapture::complete (juce::Result result)
 void KeyCapture::accept (KeyCaptureSession::Result result)
 {
     if (result.outcome == KeyCaptureSession::Outcome::cancelled) { cancel(); return; }
+    if (allowedInput == Input::midi) return;
     if (result.outcome == KeyCaptureSession::Outcome::candidate && session.chooseKey (result.key)) updateCandidate();
     else if (result.outcome == KeyCaptureSession::Outcome::rejected && std::holds_alternative<std::monostate> (session.candidate()))
         showText (result.message, true);
@@ -424,11 +426,19 @@ void KeyCapture::updateCandidate (bool syncFields)
         for (auto* c : std::initializer_list<juce::Component*> { &preset, &high, &low, &edge, &behavior }) c->setEnabled (cc);
         velocity.setEnabled (! cc);
     }
-    else text += ko (" — 이미 누른 입력을 먼저 놓고 키 또는 MIDI 입력을 보내세요. Esc = 취소\n넘패드는 NumLock에 따라 달라지며 Enter는 구분하지 않습니다. 미디어 장치는 F13~F24로 설정하세요.\nMIDI 입력은 ‘MIDI 입력 — 이 PC’에서 먼저 선택하세요.");
+    else
+    {
+        const auto inputs = allowedInput == Input::keyboard ? ko ("키") : allowedInput == Input::midi ? "MIDI" : ko ("키 또는 MIDI");
+        text += ko (" — 이미 누른 입력을 먼저 놓고 ") + inputs + ko (" 입력을 보내세요. Esc = 취소");
+        if (allowedInput != Input::midi)
+            text += ko ("\n넘패드는 NumLock에 따라 달라지며 Enter는 구분하지 않습니다. 미디어 장치는 F13~F24로 설정하세요.");
+        if (allowedInput != Input::keyboard)
+            text += ko ("\nMIDI 입력은 ‘MIDI 입력 — 이 PC’에서 먼저 선택하세요.");
+    }
     const auto checked = decision();
     if (checked.message.isNotEmpty()) text += "\n" + checked.message;
     registerButton.setEnabled (active && session.canRegister() && checked.allowed);
-    specialButton.setEnabled (std::holds_alternative<std::monostate> (session.candidate()));
+    specialButton.setEnabled (allowedInput != Input::midi && std::holds_alternative<std::monostate> (session.candidate()));
     showText (text, checked.message.isNotEmpty());
 }
 void KeyCapture::showText (const juce::String& text, bool warning)

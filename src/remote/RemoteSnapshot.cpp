@@ -79,12 +79,13 @@ juce::var SnapshotModel::lists (bool show)
             rows.add (object ({ { "id", id.toString() }, { "no", cue.number }, { "name", cue.name }, { "kind", cueKind (cue) },
                 { "depth", list->depthOf (index) }, { "parent", nullable (cue.parentId) }, { "len", lengthText (*list, index) },
                 { "armed", cue.armed }, { "color", cue.color }, { "slot", info.isCart ? juce::var (index) : juce::var() } }));
-            if (list->getPlayheadIndex() == index) head = id.toString();
+            if (! info.isCart && list->getPlayheadIndex() == index) head = id.toString();
         }
         cues.getDynamicObject()->setProperty (tabId, rows);
         heads.getDynamicObject()->setProperty (tabId, head);
     }
     cachedLists = object ({ { "t", "lists" }, { "gen", ++generation },
+        { "project", document.getDisplayName() },
         { "active", document.getContainerInfo (document.getActiveContainer()).id.toString() }, { "mode", show ? "show" : "edit" },
         { "tabs", tabs }, { "cues", cues }, { "playhead", heads } });
     return cachedLists;
@@ -92,7 +93,7 @@ juce::var SnapshotModel::lists (bool show)
 juce::var SnapshotModel::state (const PlaybackSnapshot& snapshot, bool show) const
 {
     juce::var next;
-    if (const auto* cue = document.cues.getPlayhead())
+    if (const auto* cue = document.getStandbyCue())
         next = object ({ { "id", cue->id.toString() }, { "no", cue->number }, { "name", cue->name },
                         { "len", lengthText (document.cues, document.cues.getPlayheadIndex()) } });
     juce::Array<juce::var> playing, waits;
@@ -122,6 +123,6 @@ juce::var SnapshotModel::state (const PlaybackSnapshot& snapshot, bool show) con
     }
     return object ({ { "t", "state" }, { "mode", show ? "show" : "edit" }, { "next", next }, { "playing", playing }, { "waits", waits },
         { "counts", object ({ { "playing", snapshot.running }, { "paused", snapshot.paused }, { "waiting", waits.size() } }) },
-        { "panic", snapshot.panic }, { "goLocked", snapshot.goLocked } });
+        { "panic", snapshot.panic }, { "goLocked", snapshot.goLocked || (document.isActiveCart() && snapshot.paused == 0) } });
 }
 }

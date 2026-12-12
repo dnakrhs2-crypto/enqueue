@@ -18,6 +18,7 @@
 #include "ui/UiUtils.h"
 #include "ui/InspectorLayout.h"
 #include "ui/PlaybackFields.h"
+#include "ui/PropertyTextEditor.h"
 
 namespace gocue
 {
@@ -55,12 +56,27 @@ namespace
         for (int i = 1; i <= CueColors::numColors; ++i)
             combo.addItem (juce::String::fromUTF8 (CueColors::name (i)), i + 1);
     }
+
+    // A playhead-linked selection can also change without moving keyboard focus.
+    void switchCueFields (ProjectDocument& doc, juce::Uuid& shownId, std::initializer_list<PropertyTextEditor*> fields)
+    {
+        const auto* cue = doc.cues.getSelected();
+        const auto next = cue != nullptr ? cue->id : juce::Uuid::null();
+        if (doc.isReplacingModel())
+        {
+            for (auto* field : fields) field->syncText ({});
+        }
+        else if (next != shownId && ! shownId.isNull())
+        {
+            for (auto* field : fields) field->commitPending();
+        }
+        shownId = next;
+    }
 }
 
 //==============================================================================
 /** Tab "기본". */
 class CueInspector::BasicsPanel : public juce::Component,
-                                  public juce::FileDragAndDropTarget,
                                   private juce::FocusChangeListener,
                                   private juce::Timer
 {
@@ -526,7 +542,6 @@ public:
         browseButton.setBounds (row.removeFromRight (100));
         row.removeFromRight (8);
         filePathLabel.setBounds (row);
-        dropArea = filePathLabel.getBounds();
 
         if (playRow)
         {
@@ -632,8 +647,9 @@ public:
             g.fillRect (clusters.rule2.withBottom (getHeight() - 8));
         }
 
-        if (dragOver)
+        if (filePathLabel.dragOver)
         {
+            const auto dropArea = filePathLabel.getBounds();
             g.setColour (Palette::accent.withAlpha (Palette::menuHighlightAlpha));
             g.fillRoundedRectangle (dropArea.toFloat(), Palette::fieldRadius);
             g.setColour (Palette::standby);
@@ -671,37 +687,34 @@ private:
             refresh();   // the edit went to the previous cue: show the selected one now
     }
 
-    bool isInterestedInFileDrag (const juce::StringArray& files) override
+    // JUCE walks up from the hit component. Everywhere else the window handles file addition.
+    struct FileField final : juce::Label, juce::FileDragAndDropTarget
     {
-        if (cues.getSelected() == nullptr || ! editable)
-            return false;
+        explicit FileField (BasicsPanel& panel) : owner (panel) {}
 
-        for (const auto& path : files)
-            if (isSupportedAudioFile (engine.getFormatManager(), juce::File (path)))
-                return true;
-
-        return false;
-    }
-
-    void fileDragEnter (const juce::StringArray&, int, int) override { dragOver = true; repaint(); }
-    void fileDragExit (const juce::StringArray&) override { dragOver = false; repaint(); }
-
-    void filesDropped (const juce::StringArray& files, int, int) override
-    {
-        dragOver = false;
-        repaint();
-
-        for (const auto& path : files)
+        juce::File replacement (const juce::StringArray& files) const
         {
-            const juce::File file (path);
-
-            if (isSupportedAudioFile (engine.getFormatManager(), file))
-            {
-                replaceFile (file);
-                return;
-            }
+            const auto* cue = owner.cues.getSelected();
+            if (owner.editable && cue != nullptr && cue->isAudio())
+                for (const auto& path : files)
+                    if (isSupportedAudioFile (owner.engine.getFormatManager(), juce::File (path)))
+                        return juce::File (path);
+            return {};
         }
-    }
+
+        bool isInterestedInFileDrag (const juce::StringArray& files) override { return replacement (files) != juce::File(); }
+        void fileDragEnter (const juce::StringArray&, int, int) override { dragOver = true; owner.repaint(); }
+        void fileDragExit (const juce::StringArray&) override { dragOver = false; owner.repaint(); }
+        void filesDropped (const juce::StringArray& files, int, int) override
+        {
+            fileDragExit (files);
+            if (const auto file = replacement (files); file != juce::File())
+                owner.replaceFile (file);
+        }
+
+        BasicsPanel& owner;
+        bool dragOver = false;
+    };
 
     void cancelEdit()
     {
@@ -960,7 +973,7 @@ private:
 
     void replaceFile (const juce::File& file)
     {
-        if (cues.getSelected() == nullptr)
+        if (! editable || cues.getSelected() == nullptr || ! cues.getSelected()->isAudio())
             return;
 
         settings.setLastAudioDirectory (file.getParentDirectory());
@@ -1005,7 +1018,8 @@ private:
     AudioEngine& engine;
     AppSettings& settings;
 
-    juce::Label numberLabel, nameLabel, colourLabel, fileLabel, preLabel, postLabel, continueLabel, fadeOutLabel, notesLabel, filePathLabel;
+    juce::Label numberLabel, nameLabel, colourLabel, fileLabel, preLabel, postLabel, continueLabel, fadeOutLabel, notesLabel;
+    FileField filePathLabel { *this };
     NumberEditor numberEditor;
     PendingEditor nameEditor, preEditor, postEditor, fadeOutEditor, notesEditor;
     struct DeferredNumber { juce::Uuid id; juce::String number; };
@@ -1020,7 +1034,6 @@ private:
     GainUnitButton gainUnitButton;   // "게인 (dB)" / "게인 (%)": switches the unit here and on the 재생 tab
     GainSlider gainSlider;
     std::unique_ptr<juce::FileChooser> chooser;
-    juce::Rectangle<int> dropArea;
     juce::Uuid shownId = juce::Uuid::null();   // the cue the fields show
 
     PlaybackFields playback;
@@ -1029,7 +1042,6 @@ private:
     bool refreshing = false;
     bool cancellingEdit = false;
     bool committingPending = false;
-    bool dragOver = false;
     bool editable = true;
 };
 
@@ -1069,8 +1081,7 @@ public:
         wallToggle.onClick = [this]
         {
             const bool on = wallToggle.getToggleState();
-            if (hourEditor.hasKeyboardFocus (true) || minuteEditor.hasKeyboardFocus (true) || secondEditor.hasKeyboardFocus (true))
-                commitWallClock();
+            for (auto* field : { &hourEditor, &minuteEditor, &secondEditor }) field->commitPending();
             edit (ko ("시간 트리거"), [on] (Cue& c) { c.wallClock.enabled = on; });
         };
         addAndMakeVisible (wallToggle);
@@ -1079,8 +1090,7 @@ public:
         {
             styleNumberEditor (*e, "0123456789", 2);
             e->setJustification (juce::Justification::centredRight);
-            e->onReturnKey = [this, e] { commitWallClock(); e->giveAwayKeyboardFocus(); };
-            e->onFocusLost = [this] { commitWallClock(); };
+            e->bind (document, [this] { commitWallClock(); });
             addAndMakeVisible (*e);
         }
 
@@ -1115,16 +1125,14 @@ public:
         fadeStopToggle.onClick = [this]
         {
             const bool on = fadeStopToggle.getToggleState();
-            if (fadeStopSecondsEditor.hasKeyboardFocus (true))
-                commitFadeStop();
+            fadeStopSecondsEditor.commitPending();
             edit (ko ("다른 큐 페이드 정지"), [on] (Cue& c) { c.fadeStopOthers.enabled = on; });
         };
         addAndMakeVisible (fadeStopToggle);
         styleLabel (fadeStopSecondsLabel, ko ("시간 (초)"));
         addAndMakeVisible (fadeStopSecondsLabel);
         styleNumberEditor (fadeStopSecondsEditor, "0123456789.", 7);
-        fadeStopSecondsEditor.onReturnKey = [this] { commitFadeStop(); fadeStopSecondsEditor.giveAwayKeyboardFocus(); };
-        fadeStopSecondsEditor.onFocusLost = [this] { commitFadeStop(); };
+        fadeStopSecondsEditor.bind (document, [this] { commitFadeStop(); });
         addAndMakeVisible (fadeStopSecondsEditor);
         styleLabel (fadeStopScopeLabel, ko ("범위"));
         addAndMakeVisible (fadeStopScopeLabel);
@@ -1147,22 +1155,20 @@ public:
         duckToggle.onClick = [this]
         {
             const bool on = duckToggle.getToggleState();
-            if (duckLevelEditor.hasKeyboardFocus (true) || duckSecondsEditor.hasKeyboardFocus (true))
-                commitDuck();
+            duckLevelEditor.commitPending();
+            duckSecondsEditor.commitPending();
             edit (ko ("덕/부스트"), [on] (Cue& c) { c.duck.enabled = on; });
         };
         addAndMakeVisible (duckToggle);
         styleLabel (duckLevelLabel, ko ("레벨 (dB, 음수 = 덕)"));
         addAndMakeVisible (duckLevelLabel);
         styleNumberEditor (duckLevelEditor, "-0123456789.", 7);
-        duckLevelEditor.onReturnKey = [this] { commitDuck(); duckLevelEditor.giveAwayKeyboardFocus(); };
-        duckLevelEditor.onFocusLost = [this] { commitDuck(); };
+        duckLevelEditor.bind (document, [this] { commitDuck(); });
         addAndMakeVisible (duckLevelEditor);
         styleLabel (duckSecondsLabel, ko ("시간 (초)"));
         addAndMakeVisible (duckSecondsLabel);
         styleNumberEditor (duckSecondsEditor, "0123456789.", 7);
-        duckSecondsEditor.onReturnKey = [this] { commitDuck(); duckSecondsEditor.giveAwayKeyboardFocus(); };
-        duckSecondsEditor.onFocusLost = [this] { commitDuck(); };
+        duckSecondsEditor.bind (document, [this] { commitDuck(); });
         addAndMakeVisible (duckSecondsEditor);
 
         styleLabel (hint, ko ("GO 사이 최소 시간(더블 GO 방지)과 전체 페이드 정지 시간은 설정 > 프로젝트 설정에 있습니다"), 13.0f);
@@ -1177,21 +1183,10 @@ public:
 
     void refresh()
     {
+        switchCueFields (document, shownId, { &hourEditor, &minuteEditor, &secondEditor, &fadeStopSecondsEditor, &duckLevelEditor, &duckSecondsEditor });
         const juce::ScopedValueSetter<bool> guard (refreshing, true);
         const auto* cue = cues.getSelected();
         const bool enabled = cue != nullptr && editable;
-
-        {
-            bool editing = false;
-
-            for (auto* e : { &hourEditor, &minuteEditor, &secondEditor, &fadeStopSecondsEditor, &duckLevelEditor, &duckSecondsEditor })
-                editing = editing || e->hasKeyboardFocus (true);
-
-            if (cue != nullptr && editing && ! shownId.isNull() && shownId != cue->id && cues.indexOf (shownId) >= 0)
-                return;
-
-            shownId = cue != nullptr ? cue->id : juce::Uuid::null();
-        }
 
         for (auto* c : std::initializer_list<juce::Component*> { &secondCombo, &wallToggle, &fadeStopToggle, &duckToggle })
             c->setEnabled (enabled);
@@ -1226,20 +1221,19 @@ public:
 
         wallToggle.setToggleState (cue->wallClock.enabled, juce::dontSendNotification);
 
-        auto setIfIdle = [] (juce::TextEditor& e, const juce::String& text) { if (! e.hasKeyboardFocus (true)) e.setText (text, false); };
-        setIfIdle (hourEditor, juce::String (cue->wallClock.hour).paddedLeft ('0', 2));
-        setIfIdle (minuteEditor, juce::String (cue->wallClock.minute).paddedLeft ('0', 2));
-        setIfIdle (secondEditor, juce::String (cue->wallClock.second).paddedLeft ('0', 2));
+        hourEditor.showValue (juce::String (cue->wallClock.hour).paddedLeft ('0', 2));
+        minuteEditor.showValue (juce::String (cue->wallClock.minute).paddedLeft ('0', 2));
+        secondEditor.showValue (juce::String (cue->wallClock.second).paddedLeft ('0', 2));
 
         for (int d = 0; d < 7; ++d)
             dayButtons[(size_t) d].setToggleState ((cue->wallClock.daysMask & (1 << d)) != 0, juce::dontSendNotification);
 
         fadeStopToggle.setToggleState (cue->fadeStopOthers.enabled, juce::dontSendNotification);
-        setIfIdle (fadeStopSecondsEditor, juce::String (cue->fadeStopOthers.seconds, 2));
+        fadeStopSecondsEditor.showValue (juce::String (cue->fadeStopOthers.seconds, 2));
         fadeStopScopeCombo.setSelectedId ((int) cue->fadeStopOthers.scope + 1, juce::dontSendNotification);
         duckToggle.setToggleState (cue->duck.enabled, juce::dontSendNotification);
-        setIfIdle (duckLevelEditor, juce::String (cue->duck.levelDb, 1));
-        setIfIdle (duckSecondsEditor, juce::String (cue->duck.seconds, 2));
+        duckLevelEditor.showValue (juce::String (cue->duck.levelDb, 1));
+        duckSecondsEditor.showValue (juce::String (cue->duck.seconds, 2));
     }
 
     void resized() override
@@ -1311,13 +1305,14 @@ private:
 
     void commitWallClock()
     {
-        if (refreshing || cues.getSelected() == nullptr)
+        const auto* cue = cues.findById (shownId);
+        if (refreshing || cue == nullptr)
             return;
 
         const int h = juce::jlimit (0, 23, hourEditor.getText().getIntValue());
         const int m = juce::jlimit (0, 59, minuteEditor.getText().getIntValue());
         const int s = juce::jlimit (0, 59, secondEditor.getText().getIntValue());
-        const auto& wc = cues.getSelected()->wallClock;
+        const auto& wc = cue->wallClock;
 
         if (h == wc.hour && m == wc.minute && s == wc.second)
         {
@@ -1330,12 +1325,13 @@ private:
 
     void commitFadeStop()
     {
-        if (refreshing || cues.getSelected() == nullptr)
+        const auto* cue = cues.findById (shownId);
+        if (refreshing || cue == nullptr)
             return;
 
         const double seconds = juce::jlimit (0.0, 600.0, fadeStopSecondsEditor.getText().getDoubleValue());
 
-        if (juce::approximatelyEqual (seconds, cues.getSelected()->fadeStopOthers.seconds))
+        if (juce::approximatelyEqual (seconds, cue->fadeStopOthers.seconds))
         {
             refresh();
             return;
@@ -1346,12 +1342,13 @@ private:
 
     void commitDuck()
     {
-        if (refreshing || cues.getSelected() == nullptr)
+        const auto* cue = cues.findById (shownId);
+        if (refreshing || cue == nullptr)
             return;
 
         const double level = juce::jlimit (Cue::minGainDb, Cue::maxGainDb, duckLevelEditor.getText().getDoubleValue());
         const double seconds = juce::jlimit (0.0, 600.0, duckSecondsEditor.getText().getDoubleValue());
-        const auto& duck = cues.getSelected()->duck;
+        const auto& duck = cue->duck;
 
         if (juce::approximatelyEqual (level, duck.levelDb) && juce::approximatelyEqual (seconds, duck.seconds))
         {
@@ -1367,7 +1364,7 @@ private:
     juce::Label playlistHint, secondLabel, fadeStopSecondsLabel, fadeStopScopeLabel, duckLevelLabel, duckSecondsLabel, hint;
     juce::ComboBox secondCombo, fadeStopScopeCombo;
     juce::ToggleButton wallToggle, fadeStopToggle, duckToggle;
-    juce::TextEditor hourEditor, minuteEditor, secondEditor, fadeStopSecondsEditor, duckLevelEditor, duckSecondsEditor;
+    PropertyTextEditor hourEditor, minuteEditor, secondEditor, fadeStopSecondsEditor, duckLevelEditor, duckSecondsEditor;
     std::array<juce::TextButton, 7> dayButtons;
     juce::Uuid shownId = juce::Uuid::null();
     bool refreshing = false;
@@ -1818,8 +1815,7 @@ public:
         styleLabel (durationLabel, ko ("시간"));
         addAndMakeVisible (durationLabel);
         styleNumberEditor (durationEditor, "0123456789:.", 12);
-        durationEditor.onReturnKey = [this] { commitDuration(); durationEditor.giveAwayKeyboardFocus(); };
-        durationEditor.onFocusLost = [this] { commitDuration(); };
+        durationEditor.bind (document, [this] { commitDuration(); });
         addAndMakeVisible (durationEditor);
 
         auto toggle = [this] (juce::ToggleButton& t, const char* text, const char* editName, std::function<void (Cue&, bool)> apply)
@@ -1844,8 +1840,7 @@ public:
         styleLabel (rateLabel, ko ("목표 속도"));
         addAndMakeVisible (rateLabel);
         styleNumberEditor (rateEditor, "0123456789.", 6);
-        rateEditor.onReturnKey = [this] { commitRate(); rateEditor.giveAwayKeyboardFocus(); };
-        rateEditor.onFocusLost = [this] { commitRate(); };
+        rateEditor.bind (document, [this] { commitRate(); });
         addAndMakeVisible (rateEditor);
 
         auto button = [this] (juce::TextButton& b, const char* text, std::function<void()> fn)
@@ -1890,17 +1885,10 @@ public:
 
     void refresh()
     {
+        switchCueFields (document, shownId, { &durationEditor, &rateEditor });
         const juce::ScopedValueSetter<bool> guard (refreshing, true);
         const auto* cue = cues.getSelected();
         const bool enabled = cue != nullptr && cue->isFade() && editable;
-
-        if (cue != nullptr && cue->isFade())
-        {
-            bool editing = durationEditor.hasKeyboardFocus (true) || rateEditor.hasKeyboardFocus (true);
-
-            if (! (editing && ! shownId.isNull() && shownId != cue->id && cues.indexOf (shownId) >= 0))
-                shownId = cue->id;
-        }
 
         if (previewing && (cue == nullptr || cue->id != previewCueId))
             togglePreview (false);
@@ -1948,11 +1936,8 @@ public:
 
         const auto& f = cue->fade;
 
-        if (! durationEditor.hasKeyboardFocus (true))
-            durationEditor.setText (formatTimeMs (f.durationSeconds), false);
-
-        if (! rateEditor.hasKeyboardFocus (true))
-            rateEditor.setText (juce::String (f.rate, 2), false);
+        durationEditor.showValue (formatTimeMs (f.durationSeconds));
+        rateEditor.showValue (juce::String (f.rate, 2));
 
         relativeToggle.setToggleState (f.relative, juce::dontSendNotification);
         stopToggle.setToggleState (f.stopTargetWhenDone, juce::dontSendNotification);
@@ -2302,7 +2287,7 @@ private:
     juce::Label targetLabel, durationLabel, rateLabel, hint;
     juce::ComboBox targetCombo;
     std::vector<juce::Uuid> targetIds;
-    juce::TextEditor durationEditor, rateEditor;
+    PropertyTextEditor durationEditor, rateEditor;
     juce::ToggleButton relativeToggle, stopToggle, levelsToggle, rateToggle, previewToggle;
     juce::TextButton fetchButton, allOnButton, allOffButton;
     juce::Viewport viewport;
@@ -2319,26 +2304,6 @@ private:
 /** 페이드 tab of a fade cue: target, 페이드 인 / 페이드 아웃, time. The shape lives in the 커브 tab. */
 class CueInspector::FadeInOutPanel : public juce::Component
 {
-    class OffsetEditor final : public juce::TextEditor
-    {
-    public:
-        void syncText (const juce::String& value) { setText (value, false); syncedText = value; }
-        bool takePendingEdit()
-        {
-            const bool changed = getText() != syncedText;
-            syncedText = getText();
-            return changed;
-        }
-    private:
-        void focusLost (FocusChangeType cause) override
-        {
-            // Commit before a clicked row changes the inspector's selected cue.
-            if (onFocusLost) onFocusLost();
-            TextEditor::focusLost (cause);
-        }
-        juce::String syncedText;
-    };
-
 public:
     explicit FadeInOutPanel (ProjectDocument& doc) : document (doc), cues (doc.cues)
     {
@@ -2359,16 +2324,14 @@ public:
         addAndMakeVisible (durationLabel);
         styleNumberEditor (durationEditor, "0123456789:.", 12);
         durationEditor.setTooltip (ko ("페이드에 걸리는 시간 (초, 또는 분:초)"));
-        durationEditor.onReturnKey = [this] { commitDuration(); durationEditor.giveAwayKeyboardFocus(); };
-        durationEditor.onFocusLost = [this] { commitDuration(); };
+        durationEditor.bind (document, [this] { commitDuration(); });
         addAndMakeVisible (durationEditor);
 
         styleLabel (offsetLabel, ko ("원래 볼륨 대비"));
         styleLabel (offsetUnit, "dB");
         styleNumberEditor (offsetEditor, {}, 12);
         offsetEditor.setTooltip (ko ("원래 볼륨 대비 (dB, 0 = 원래 볼륨으로)"));
-        offsetEditor.onReturnKey = [this] { commitOffset(); offsetEditor.giveAwayKeyboardFocus(); };
-        offsetEditor.onFocusLost = [this] { commitOffset(); };
+        offsetEditor.bind (document, [this] { commitOffset(); });
         for (auto* c : std::initializer_list<juce::Component*> { &offsetLabel, &offsetEditor, &offsetUnit, &minus3, &minus6, &restore })
             addChildComponent (*c);
         minus3.setButtonText ("-3");
@@ -2394,9 +2357,8 @@ public:
         if (editable && ! shouldBeEditable)
         {
             // show mode locks the fields: what was typed without Enter is kept, as a focus change would keep it
-            commitOffset();
-            if (durationEditor.hasKeyboardFocus (true))
-                commitDuration();
+            offsetEditor.commitPending();
+            durationEditor.commitPending();
         }
 
         editable = shouldBeEditable;
@@ -2405,6 +2367,10 @@ public:
 
     void refresh()
     {
+        // An offset shortcut still applies to the cue visible when the button was pressed.
+        const bool keepOffset = editable && ! document.isReplacingModel() && offsetEditor.hasKeyboardFocus (true);
+        if (! keepOffset)
+            switchCueFields (document, shownId, { &durationEditor, &offsetEditor });
         const juce::ScopedValueSetter<bool> guard (refreshing, true);
         const auto* cue = cues.getSelected();
         const bool enabled = cue != nullptr && cue->isFade() && editable;
@@ -2455,11 +2421,8 @@ public:
         if (cue != nullptr && cue->isFade())
         {
             modeCombo.setSelectedId (cue->fade.mode == FadeMode::fadeIn ? 1 : cue->fade.mode == FadeMode::fadeOut ? 2 : volume ? 3 : 4, juce::dontSendNotification);
-            if (durationEditor.hasKeyboardFocus (true) || offsetEditor.hasKeyboardFocus (true))
-                return;   // typing: the field (and the cue it belongs to) stays as it is until the commit
-
-            shownId = cue->id;
-            durationEditor.setText (formatTimeMs (cue->fade.durationSeconds), false);
+            if (keepOffset) return;
+            durationEditor.showValue (formatTimeMs (cue->fade.durationSeconds));
             offsetEditor.syncText (VolumeCue::formatDb (cue->fade.mainDb).upToFirstOccurrenceOf (" dB", false, false));
         }
     }
@@ -2566,7 +2529,7 @@ private:
 
         if (durationEditor.hasKeyboardFocus (true))
         {
-            commitDuration();   // what was typed in the time field is kept, as a focus change would keep it
+            durationEditor.commitPending();
             durationEditor.giveAwayKeyboardFocus();
             released = true;
         }
@@ -2583,7 +2546,7 @@ private:
 
     void commitOffset()
     {
-        if (refreshing || ! offsetEditor.takePendingEdit()) return;
+        if (refreshing) return;
         if (const auto value = VolumeCue::parseOffset (offsetEditor.getText())) setOffset (*value);
         else resetOffsetText();
     }
@@ -2616,8 +2579,7 @@ private:
     juce::Label offsetLabel, offsetUnit;
     juce::ComboBox targetCombo, modeCombo;
     std::vector<juce::Uuid> targetIds;
-    juce::TextEditor durationEditor;
-    OffsetEditor offsetEditor;
+    PropertyTextEditor durationEditor, offsetEditor;
     juce::TextButton minus3, minus6, restore;
     juce::Uuid shownId = juce::Uuid::null();
     bool refreshing = false;
@@ -2667,6 +2629,9 @@ private:
 
         if (! cues.isValidIndex (index) || ! cues.get (index).isFade())
             return;
+
+        if (finished && cues.get (index).fade.curve == curve)
+            return;   // point and intensity drags have already committed their final value
 
         document.perform (ko ("페이드 커브"), [this, index, curve] { cues.update (index, [curve] (Cue& c) { c.fade.curve = curve; }); },
                           { finished ? juce::String() : "curve:" + shownId.toString(), false });
@@ -3092,8 +3057,7 @@ public:
         firstEditor.setJustification (juce::Justification::centredRight);
         firstEditor.setSelectAllWhenFocused (true);
         firstEditor.setInputRestrictions (3, "0123456789");
-        firstEditor.onReturnKey = [this] { commit(); };
-        firstEditor.onFocusLost = [this] { commit(); };
+        firstEditor.bind (document, [this] { commit(); }, false);
         addAndMakeVisible (firstEditor);
 
         styleLabel (countLabel, ko ("채널 수"));
@@ -3101,8 +3065,7 @@ public:
         countEditor.setJustification (juce::Justification::centredRight);
         countEditor.setSelectAllWhenFocused (true);
         countEditor.setInputRestrictions (2, "0123456789");
-        countEditor.onReturnKey = [this] { commit(); };
-        countEditor.onFocusLost = [this] { commit(); };
+        countEditor.bind (document, [this] { commit(); }, false);
         addAndMakeVisible (countEditor);
 
         styleLabel (deviceLabel, "", 14.0f);
@@ -3119,6 +3082,7 @@ public:
 
     void refresh()
     {
+        switchCueFields (document, shownId, { &firstEditor, &countEditor });
         const juce::ScopedValueSetter<bool> guard (refreshing, true);
         const auto* cue = cues.getSelected();
         const bool enabled = cue != nullptr && cue->isMic() && editable;
@@ -3128,13 +3092,8 @@ public:
         if (cue == nullptr || ! cue->isMic())
             return;
 
-        shownId = cue->id;
-
-        if (! firstEditor.hasKeyboardFocus (true))
-            firstEditor.setText (juce::String (cue->mic.firstInput + 1), false);
-
-        if (! countEditor.hasKeyboardFocus (true))
-            countEditor.setText (juce::String (cue->mic.numInputs), false);
+        firstEditor.showValue (juce::String (cue->mic.firstInput + 1));
+        countEditor.showValue (juce::String (cue->mic.numInputs));
 
         const int available = engine.getNumDeviceInputs();
         const int needed = cue->mic.firstInput + cue->mic.numInputs;
@@ -3194,7 +3153,7 @@ private:
     CueList& cues;
     AudioEngine& engine;
     juce::Label firstLabel, countLabel, deviceLabel, hint;
-    juce::TextEditor firstEditor, countEditor;
+    PropertyTextEditor firstEditor, countEditor;
     juce::Uuid shownId = juce::Uuid::null();
     bool refreshing = false;
     bool editable = true;
@@ -3247,8 +3206,7 @@ public:
         addAndMakeVisible (secondsLabel);
         secondsEditor.setJustification (juce::Justification::centredRight);
         secondsEditor.setSelectAllWhenFocused (true);
-        secondsEditor.onReturnKey = [this] { commitSeconds(); };
-        secondsEditor.onFocusLost = [this] { commitSeconds(); };
+        secondsEditor.bind (document, [this] { commitSeconds(); }, false);
         addAndMakeVisible (secondsEditor);
         styleLabel (secondsUnit, ko ("초"));
         addAndMakeVisible (secondsUnit);
@@ -3265,6 +3223,7 @@ public:
 
     void refresh()
     {
+        switchCueFields (document, shownId, { &secondsEditor });
         const juce::ScopedValueSetter<bool> guard (refreshing, true);
         const auto* cue = cues.getSelected();
         const bool enabled = cue != nullptr && cue->isControl() && editable;
@@ -3275,13 +3234,16 @@ public:
         if (cue == nullptr || ! cue->isControl())
             return;
 
-        shownId = cue->id;
         kindCombo.setSelectedId ((int) cue->control.kind + 1, juce::dontSendNotification);
-        fillTargets (targetCombo, targetIds, cue->control.targetId, cue->id, false);
-        fillTargets (secondCombo, secondIds, cue->control.secondTargetId, cue->id, true);
-
         const bool needsTarget = cue->control.needsTarget();
         const bool isTarget = cue->control.kind == ControlKind::target;
+        fillTargets (targetCombo, targetIds, cue->control.targetId, cue, cue->id);
+        if (isTarget)
+        {
+            // The second choice becomes the first cue's own target.
+            const auto* owner = document.findCueAnywhere (cue->control.targetId);
+            fillTargets (secondCombo, secondIds, cue->control.secondTargetId, owner, cue->id);
+        }
         const bool hasSeconds = cue->control.kind == ControlKind::wait || cue->control.kind == ControlKind::load;
 
         for (auto* c : std::initializer_list<juce::Component*> { &targetLabel, &targetCombo })
@@ -3295,8 +3257,7 @@ public:
 
         secondsLabel.setText (cue->control.kind == ControlKind::load ? ko ("로드 시각") : ko ("대기 시간"), juce::dontSendNotification);
 
-        if (! secondsEditor.hasKeyboardFocus (true))
-            secondsEditor.setText (juce::String (cue->control.seconds, 2), false);
+        secondsEditor.showValue (juce::String (cue->control.seconds, 2));
     }
 
     void resized() override
@@ -3323,7 +3284,7 @@ public:
     void paint (juce::Graphics& g) override { g.fillAll (Palette::panel); }
 
 private:
-    void fillTargets (juce::ComboBox& combo, std::vector<juce::Uuid>& ids, const juce::Uuid& current, const juce::Uuid& selfId, bool onlyTargeting)
+    void fillTargets (juce::ComboBox& combo, std::vector<juce::Uuid>& ids, const juce::Uuid& current, const Cue* owner, const juce::Uuid& selfId)
     {
         combo.clear (juce::dontSendNotification);
         combo.addItem (ko ("(없음)"), 1);
@@ -3339,7 +3300,13 @@ private:
             {
                 const auto& c = list.get (i);
 
-                if (c.id == selfId || (onlyTargeting && ! c.hasTarget()))
+                if (c.id == selfId)
+                    continue;
+
+                if (owner != nullptr && (c.id == owner->id
+                    || (owner->isControl() && owner->control.kind == ControlKind::target && ! c.hasTarget())
+                    || (owner->isFade() && ! c.makesSound())
+                    || (owner->isDevamp() && ! c.isAudio())))
                     continue;
 
                 ids.push_back (c.id);
@@ -3383,7 +3350,7 @@ private:
     void commitSeconds()
     {
         const double seconds = secondsEditor.getText().trim().getDoubleValue();
-        const auto* cue = cues.getSelected();
+        const auto* cue = cues.findById (shownId);
 
         if (cue == nullptr || ! cue->isControl() || juce::approximatelyEqual (seconds, cue->control.seconds))
             return;
@@ -3395,7 +3362,7 @@ private:
     CueList& cues;
     juce::Label kindLabel, targetLabel, secondLabel, secondsLabel, secondsUnit, hint;
     juce::ComboBox kindCombo, targetCombo, secondCombo;
-    juce::TextEditor secondsEditor;
+    PropertyTextEditor secondsEditor;
     std::vector<juce::Uuid> targetIds, secondIds;
     juce::Uuid shownId = juce::Uuid::null();
     bool refreshing = false;
@@ -3445,16 +3412,14 @@ public:
         crossfadeToggle.onClick = [this]
         {
             const bool on = crossfadeToggle.getToggleState();   // taken first: committing refreshes the toggle from the cue
-            if (crossfadeEditor.hasKeyboardFocus (true))
-                commitCrossfade();
+            crossfadeEditor.commitPending();
             edit (ko ("크로스페이드"), [on] (Cue& c) { c.group.crossfade = on; });
         };
         addAndMakeVisible (crossfadeToggle);
 
         crossfadeEditor.setJustification (juce::Justification::centredRight);
         crossfadeEditor.setSelectAllWhenFocused (true);
-        crossfadeEditor.onReturnKey = [this] { commitCrossfade(); };
-        crossfadeEditor.onFocusLost = [this] { commitCrossfade(); };
+        crossfadeEditor.bind (document, [this] { commitCrossfade(); }, false);
         addAndMakeVisible (crossfadeEditor);
         styleLabel (crossfadeUnit, ko ("초"));
         addAndMakeVisible (crossfadeUnit);
@@ -3470,10 +3435,10 @@ public:
 
     void refresh()
     {
+        switchCueFields (document, shownId, { &crossfadeEditor });
         const juce::ScopedValueSetter<bool> guard (refreshing, true);
         const auto* cue = cues.getSelected();
         const bool enabled = cue != nullptr && cue->isGroup() && editable;
-        shownId = cue != nullptr && cue->isGroup() ? cue->id : juce::Uuid::null();
 
         for (auto* c : std::initializer_list<juce::Component*> { &modeCombo, &loopToggle, &shuffleToggle, &crossfadeToggle })
             c->setEnabled (enabled);
@@ -3481,14 +3446,12 @@ public:
 
         if (cue != nullptr && cue->isGroup())
         {
-            shownId = cue->id;
             modeCombo.setSelectedId ((int) groupPresetOf (cue->group) + 1, juce::dontSendNotification);
             loopToggle.setToggleState (cue->group.loop, juce::dontSendNotification);
             shuffleToggle.setToggleState (cue->group.shuffle, juce::dontSendNotification);
             crossfadeToggle.setToggleState (cue->group.crossfade, juce::dontSendNotification);
 
-            if (! crossfadeEditor.hasKeyboardFocus (true))
-                crossfadeEditor.setText (juce::String (cue->group.crossfadeSeconds, 2), false);
+            crossfadeEditor.showValue (juce::String (cue->group.crossfadeSeconds, 2));
 
             const bool playlist = cue->group.mode == GroupMode::playlist;
 
@@ -3820,7 +3783,7 @@ private:
     void commitCrossfade()
     {
         const double seconds = crossfadeEditor.getText().trim().getDoubleValue();
-        const auto* cue = cues.getSelected();
+        const auto* cue = cues.findById (shownId);
 
         if (cue == nullptr || ! cue->isGroup() || juce::approximatelyEqual (seconds, cue->group.crossfadeSeconds))
             return;
@@ -3833,7 +3796,7 @@ private:
     juce::Label modeLabel, crossfadeUnit;
     juce::ComboBox modeCombo;
     juce::ToggleButton loopToggle, shuffleToggle, crossfadeToggle;
-    juce::TextEditor crossfadeEditor;
+    PropertyTextEditor crossfadeEditor;
     TimelineEditor timeline;
     juce::String groupKeys = ShortcutDisplay::currentKeys (nullptr, CommandIDs::groupSelectedCues);
     juce::Uuid shownId = juce::Uuid::null();

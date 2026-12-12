@@ -55,7 +55,8 @@ public:
     std::function<Decision (const MidiTrigger&)> validateMidi;
     std::function<void (const KeyCaptureSession::Candidate&, Completion)> onSubmit;
     std::function<void()> onFinished;
-    void start (const juce::String& target, bool projectCue = false, std::optional<MidiTrigger> edit = {});
+    enum class Input { either, keyboard, midi };
+    void start (const juce::String& target, bool projectCue = false, std::optional<MidiTrigger> edit = {}, Input allowed = Input::either);
     void relearn();
     void cancel (bool notify = true);
     void detachService() { cancel (false); service = nullptr; }
@@ -88,6 +89,7 @@ private:
     juce::Label status;
     juce::Viewport statusView;
     juce::String target;
+    Input allowedInput = Input::either;
     KeyCaptureSession session;
     juce::Component ruleFields;
     juce::ComboBox source, kind, channel, preset, edge, behavior;

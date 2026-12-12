@@ -118,6 +118,29 @@ public:
             expect (std::get<MidiTrigger> (widget.model().candidate()).number == 73);
             widget.cancel();
         }
+        beginTest ("relearn keeps the input kind for command and cue replacements");
+        {
+            Harness rig;
+            KeyCapture widget (*rig.service, [] { return false; });
+            for (const bool cue : { false, true })
+            {
+                widget.start ("MIDI", cue, note (60));
+                expect (click (widget, ko ("다시 학습")));
+                widget.receive (juce::KeyPress ('A'));
+                expect (! click (widget, ko ("특수 키 선택")) && ! click (widget, ko ("등록")));
+                rig.send (on (62));
+                const auto* midi = std::get_if<MidiTrigger> (&widget.model().candidate());
+                expect (midi != nullptr && midi->number == 62);
+                rig.send (off (62));
+                widget.cancel();
+            }
+            widget.start ("GO", false, {}, KeyCapture::Input::keyboard);
+            widget.relearn();
+            rig.send (on (63)); rig.send (off (63));
+            expect (! click (widget, ko ("등록")));
+            widget.receive (juce::KeyPress ('B'));
+            expect (std::holds_alternative<juce::KeyPress> (widget.model().candidate()));
+        }
         beginTest ("capture owns keyboard and MIDI through release, async conflict confirmation, failed save and retry");
         Harness h;
         expect (h.service->setMidiTriggers ("transport.panicAll", { note (61) }).wasOk());

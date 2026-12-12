@@ -54,6 +54,8 @@ public:
     int getActiveContainer() const noexcept { return active; }
     ContainerInfo getContainerInfo (int index) const;
     bool isActiveCart() const noexcept;
+    /** A cart remembers its cursor, but only a list has a standby cue for GO. */
+    const Cue* getStandbyCue() const noexcept { return isActiveCart() ? nullptr : cues.getPlayhead(); }
     /** Makes another list / cart the active one (its cues move into 'cues'). Not an undo step by itself. */
     void setActiveContainer (int index);
     /** Appends a list or cart (not activated). Returns its index. */
