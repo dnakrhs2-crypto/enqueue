@@ -463,6 +463,12 @@ private:
         if (! require (f.shortcut (Key ('V', 0, 'v')) && ! f.engine.isAuditioning (sound.id), "ordinary preview of the same sound")) return;
         const auto normal = f.peaks();
         if (! require (normal.left > 0 && normal.right > 0, "default patch carries the sound")) return;
+        // The ordinary preview is now on air, and an audition leaves a live run alone (E2-01..03):
+        // stop it before auditioning the same sound again.
+        f.command (CommandIDs::hardStopAll);
+        dispatch();
+        f.peaks();   // the stop takes effect on the audio thread
+        if (! require (! f.engine.isPlaying (sound.id), "ordinary preview stopped")) return;
         const auto stored = doc.settings.auditionPatchId;
         logMessage ("Displayed item " + juce::String (displayed) + ", stored patch " + (stored.isNull() ? "null" : stored.toString())
                     + ", Alt+V peaks " + preview.text() + ", V peaks " + normal.text());
