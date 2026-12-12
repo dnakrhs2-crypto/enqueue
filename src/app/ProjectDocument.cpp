@@ -1,6 +1,7 @@
 #include "app/ProjectDocument.h"
 #include "app/MidiTriggerRules.h"
 #include "app/ShortcutKeyInput.h"
+#include "model/CueNumbering.h"
 
 namespace gocue
 {
@@ -24,7 +25,7 @@ std::vector<juce::Uuid> ProjectDocument::cueIdsOf (int container) const
     if (container < 0 || container >= (int) containers.size())
         return ids;
 
-    const auto& list = container == active ? cues : containers[(size_t) container]->list;
+    const auto& list = listAt (container);
 
     for (const auto& c : list.getAll())
         ids.push_back (c.id);
@@ -45,6 +46,27 @@ bool ProjectDocument::isNumberTaken (const juce::String& number, const juce::Uui
             return true;
 
     return false;
+}
+
+const Cue* ProjectDocument::findCueByNumber (const juce::String& number) const
+{
+    if (number.isNotEmpty())
+        for (int i = 0; i < getNumContainers(); ++i)
+            for (const auto& cue : listAt (i).getAll())
+                if (cue.number == number)
+                    return &cue;
+
+    return nullptr;
+}
+
+juce::String ProjectDocument::nextCueNumber (int insertIndex) const
+{
+    if (! settings.autoNumber)
+        return {};
+
+    // The previous row is local, but the number must be free across the project.
+    return CueNumbering::next (cues.getAll(), insertIndex, settings.numberIncrement,
+                               [this] (const juce::String& number) { return isNumberTaken (number, juce::Uuid::null()); });
 }
 
 bool ProjectDocument::isHotkeyTaken (const juce::String& hotkey, const juce::Uuid& exceptId) const
@@ -302,6 +324,9 @@ void ProjectDocument::newProject()
 
 void ProjectDocument::setCueNumber (const juce::Uuid& id, const juce::String& number)
 {
+    if (isNumberTaken (number, id))
+        return;
+
     perform (juce::String (juce::CharPointer_UTF8 ("\xEB\xB2\x88\xED\x98\xB8")), [this, id, number]   // "번호"
     {
         int index = -1;
@@ -476,7 +501,7 @@ Project ProjectDocument::toProject() const
         list.isCart = c.info.isCart;
         list.cartRows = c.info.cartRows;
         list.cartCols = c.info.cartCols;
-        list.cues = i == active ? cues.getAll() : c.list.getAll();
+        list.cues = listAt (i).getAll();
         project.lists.push_back (std::move (list));
     }
 
@@ -494,15 +519,20 @@ ProjectSnapshot ProjectDocument::makeSnapshot (bool capturePluginStates) const
     ProjectSnapshot snapshot;
     snapshot.project = toProject();
 
-    if (const auto* selected = cues.getSelected())
-        snapshot.selectedId = selected->id;
+    for (int i = 0; i < getNumContainers(); ++i)
+    {
+        const auto& list = listAt (i);
+        auto& cursor = snapshot.cursors[containers[(size_t) i]->info.id];
 
-    for (int i : cues.getSelectedIndices())
-        if (cues.isValidIndex (i))
-            snapshot.selectedIds.push_back (cues.get (i).id);
+        if (const auto* selected = list.getSelected())
+            cursor.primary = selected->id;
 
-    if (const auto* playhead = cues.getPlayhead())
-        snapshot.playheadId = playhead->id;
+        for (int row : list.getSelectedIndices())
+            cursor.selection.insert (list.get (row).id);
+
+        if (const auto* playhead = list.getPlayhead())
+            cursor.playhead = playhead->id;
+    }
 
     if (capturePluginStates && snapshotDecorator)
     {
@@ -517,6 +547,29 @@ void ProjectDocument::restoreSnapshot (const ProjectSnapshot& snapshot)
 {
     const juce::ScopedValueSetter<bool> replacing (replacingModel, true);
     const auto previous = onSnapshotRestored ? toProject() : Project {};
+
+    // Publish each list once, with its final cursors. An interim playhead on row 0 would auto-load it.
+    auto restoreList = [&snapshot] (CueList& dest, const CueContainer& list)
+    {
+        const auto it = snapshot.cursors.find (list.id);
+        if (it == snapshot.cursors.end())
+        {
+            dest.replaceAll (list.cues);
+            return;
+        }
+
+        const auto& cursor = it->second;
+        std::vector<int> rows;
+        int primary = -1, playhead = -1;
+        for (int i = 0; i < (int) list.cues.size(); ++i)
+        {
+            const auto& id = list.cues[(size_t) i].id;
+            if (cursor.selection.count (id) != 0) rows.push_back (i);
+            if (id == cursor.primary) primary = i;
+            if (id == cursor.playhead) playhead = i;
+        }
+        dest.replaceAllWithCursors (list.cues, std::move (rows), primary, playhead);
+    };
 
     // settings are deliberately left alone: they are not part of the undo history
     const bool containersDiffer = (int) snapshot.project.lists.size() != (int) containers.size() || snapshot.project.activeList != active
@@ -537,6 +590,7 @@ void ProjectDocument::restoreSnapshot (const ProjectSnapshot& snapshot)
     {
         const juce::ScopedValueSetter<bool> guard (switching, true);
         containers.clear();
+        active = juce::jlimit (0, juce::jmax (0, (int) snapshot.project.lists.size() - 1), snapshot.project.activeList);
 
         for (const auto& list : snapshot.project.lists)
         {
@@ -546,7 +600,8 @@ void ProjectDocument::restoreSnapshot (const ProjectSnapshot& snapshot)
             c->info.isCart = list.isCart;
             c->info.cartRows = list.cartRows;
             c->info.cartCols = list.cartCols;
-            c->list.replaceAll (list.cues);
+            if ((int) containers.size() != active)
+                restoreList (c->list, list);
             c->list.addListener (this);
             containers.push_back (std::move (c));
         }
@@ -558,30 +613,13 @@ void ProjectDocument::restoreSnapshot (const ProjectSnapshot& snapshot)
             main->info.name = juce::String::fromUTF8 ("\xEB\xA9\x94\xEC\x9D\xB8 \xED\x81\x90 \xEB\xA6\xAC\xEC\x8A\xA4\xED\x8A\xB8");
             main->list.addListener (this);
             containers.push_back (std::move (main));
+            cues.clear();
         }
-
-        active = juce::jlimit (0, (int) containers.size() - 1, snapshot.project.activeList);
-        cues.replaceAll (containers[(size_t) active]->list.getAll());
-        containers[(size_t) active]->list.clear();
+        else
+            restoreList (cues, snapshot.project.lists[(size_t) active]);
     }
 
     masterPlugins = snapshot.project.masterPlugins;
-
-    // selection (all of it), then the playhead: with the lock off they may differ
-    std::vector<int> indices;
-
-    for (const auto& id : snapshot.selectedIds)
-        if (const int index = cues.indexOf (id); index >= 0)
-            indices.push_back (index);
-
-    const int primary = snapshot.selectedId.isNull() ? -1 : cues.indexOf (snapshot.selectedId);
-    const int playhead = snapshot.playheadId.isNull() ? -1 : cues.indexOf (snapshot.playheadId);
-
-    if (indices.empty() && primary >= 0)
-        indices.push_back (primary);
-
-    // both cursors exactly as they were: a multi-selection survives the playhead lock
-    cues.restoreCursors (indices, primary, playhead >= 0 ? playhead : cues.getPlayheadIndex());
 
     dirty = true;
     notify();
@@ -598,7 +636,10 @@ void ProjectDocument::perform (const juce::String& name, const std::function<voi
     history.push (makeSnapshot (options.capturePluginStates), name, options.coalesceKey, clock ? clock() : 0.0);
 
     if (edit)
+    {
+        const juce::ScopedValueSetter<bool> tracking (editingChains, options.capturePluginStates);
         edit();
+    }
 
     notify();
 }

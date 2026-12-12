@@ -21,6 +21,7 @@ public:
         selectionComesIntoView();
         clickDoesNotMoveTheView();
         gridChangeShowsSelection();
+        shrinkGridBelowMinimum();
         resizeKeepsBottom();
         resizeKeepsBrowsedRow();
         resizeAfterScrollBarMove();
@@ -212,6 +213,20 @@ private:
         cart.rows = cart.cols = 15;
         expect (! cart.view.isScrollable(), "40 cues fit a 15 x 15 grid");
         expectEquals (cart.view.getScrollPosition(), 0);
+    }
+
+    void shrinkGridBelowMinimum()
+    {
+        beginTest ("a full 14-row cart starts scrolling on shrink and keeps the selected last button reachable");
+        Cart cart (14, 14, 1);
+        cart.cues.setSelectedIndex (13);
+        expect (! cart.view.isScrollable());
+        cart.view.setSize (width, 97);
+        expect (cart.view.isScrollable() && cart.view.getScrollPosition() > 0);
+        cart.click ({ width / 2, cart.view.getHeight() - gap - 3 });
+        expect (cart.fired == std::vector<int> { 13 });
+        cart.view.setSize (width, height);
+        expect (! cart.view.isScrollable() && cart.view.getScrollPosition() == 0);
     }
 
     void resizeKeepsBottom()

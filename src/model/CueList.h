@@ -63,6 +63,8 @@ public:
     int nextSibling (int index) const noexcept;
     /** False when one of the ancestors is collapsed (the row is hidden in the list view). */
     bool isRowVisible (int index) const noexcept;
+    /** For automatic cursor placement, use the visible group row when a cue is hidden. */
+    int visibleAncestorOrSelf (int index) const noexcept;
     /** The next / previous visible index after 'index' (-1 when there is none). */
     int nextVisible (int index) const noexcept;
     int previousVisible (int index) const noexcept;
@@ -167,6 +169,7 @@ private:
     void setSelectionInternal (std::vector<int> indices, int primaryIndex, bool syncPlayhead);
     void setPlayheadInternal (int index, bool syncSelection);
     void clampCursors();
+    void revealRow (int index);
     /** Nulls parent ids that do not point at a group directly enclosing the cue (keeps the pre-order invariant). */
     void sanitiseTree();
     bool moveIndices (std::vector<int> indices, int to, const juce::Uuid* parentForMoved);

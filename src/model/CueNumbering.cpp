@@ -44,7 +44,8 @@ bool isUnique (const std::vector<Cue>& cues, const juce::String& number, const j
     return true;
 }
 
-juce::String next (const std::vector<Cue>& cues, int insertIndex, double increment)
+juce::String next (const std::vector<Cue>& cues, int insertIndex, double increment,
+                   const std::function<bool (const juce::String&)>& isTaken)
 {
     if (! (increment > 0.0))
         return {};
@@ -76,7 +77,7 @@ juce::String next (const std::vector<Cue>& cues, int insertIndex, double increme
     {
         const auto text = format (candidate);
 
-        if (isUnique (cues, text))
+        if (isTaken ? ! isTaken (text) : isUnique (cues, text))
             return text;
 
         candidate += increment;

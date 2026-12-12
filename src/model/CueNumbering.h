@@ -2,6 +2,7 @@
 
 #include "model/Cue.h"
 
+#include <functional>
 #include <vector>
 
 namespace gocue::CueNumbering
@@ -19,7 +20,8 @@ bool isUnique (const std::vector<Cue>& cues, const juce::String& number, const j
 /** The number for a cue that is being inserted at 'insertIndex' (0..size): the previous cue's number
     + increment when that is numeric, else the largest numeric number in the list + increment, else the
     increment itself. Bumped by the increment until it is unique. Empty when increment <= 0. */
-juce::String next (const std::vector<Cue>& cues, int insertIndex, double increment);
+juce::String next (const std::vector<Cue>& cues, int insertIndex, double increment,
+                   const std::function<bool (const juce::String&)>& isTaken = {});
 
 /** Orders two cue numbers: numerically when both are plain numbers ("2" < "12"), naturally otherwise ("A2" < "A10").
     Negative / zero / positive like strcmp. */

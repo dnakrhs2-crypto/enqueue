@@ -3,7 +3,9 @@
 #include "model/ProjectSerializer.h"
 
 #include <functional>
+#include <map>
 #include <optional>
+#include <set>
 #include <vector>
 
 namespace gocue
@@ -13,11 +15,17 @@ namespace gocue
     Copies are cheap: juce::String (plugin states) is copy-on-write. */
 struct ProjectSnapshot
 {
+    struct Cursors
+    {
+        juce::Uuid primary = juce::Uuid::null();
+        std::set<juce::Uuid> selection;
+        juce::Uuid playhead = juce::Uuid::null();
+    };
+
     Project project;
-    juce::Uuid selectedId = juce::Uuid::null();    // primary selection
-    std::vector<juce::Uuid> selectedIds;           // the whole selection
-    juce::Uuid playheadId = juce::Uuid::null();
+    std::map<juce::Uuid, Cursors> cursors;   // by list / cart id
     bool pluginStatesCaptured = false;   // 'project' carries the live plugin chain states (taken for structural edits)
+    std::set<juce::Uuid> editedChains;   // chain changes during the edit itself, null = master
 };
 
 /** Snapshot-based undo / redo stack. Message thread only. */
@@ -59,6 +67,11 @@ public:
     juce::String getRedoName() const { return redoStack.empty() ? juce::String() : redoStack.back().name; }
     int getUndoDepth() const noexcept { return (int) undoStack.size(); }
     int getRedoDepth() const noexcept { return (int) redoStack.size(); }
+    void recordChainEdit (const juce::Uuid& id)
+    {
+        if (! undoStack.empty() && undoStack.back().snapshot.pluginStatesCaptured)
+            undoStack.back().snapshot.editedChains.insert (id);
+    }
 
     /** Pops the last recorded state. 'makeCurrent' captures the present state for redo; it is told
         whether the step being undone carried plugin states so the redo step matches. */
@@ -72,6 +85,7 @@ public:
 
         Entry redoEntry { makeCurrent (entry.snapshot.pluginStatesCaptured), entry.name, {}, 0.0 };
         redoEntry.snapshot.pluginStatesCaptured = entry.snapshot.pluginStatesCaptured;
+        redoEntry.snapshot.editedChains = entry.snapshot.editedChains;
         redoStack.push_back (std::move (redoEntry));
 
         return std::move (entry.snapshot);
@@ -87,6 +101,7 @@ public:
 
         Entry undoEntry { makeCurrent (entry.snapshot.pluginStatesCaptured), entry.name, {}, 0.0 };
         undoEntry.snapshot.pluginStatesCaptured = entry.snapshot.pluginStatesCaptured;
+        undoEntry.snapshot.editedChains = entry.snapshot.editedChains;
         undoStack.push_back (std::move (undoEntry));
 
         return std::move (entry.snapshot);

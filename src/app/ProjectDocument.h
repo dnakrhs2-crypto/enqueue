@@ -52,6 +52,8 @@ public:
 
     int getNumContainers() const noexcept { return (int) containers.size(); }
     int getActiveContainer() const noexcept { return active; }
+    /** Read a list by container index without switching the operator's tab. */
+    const CueList& listAt (int index) const noexcept { return index == active ? cues : containers[(size_t) index]->list; }
     ContainerInfo getContainerInfo (int index) const;
     bool isActiveCart() const noexcept;
     /** Makes another list / cart the active one (its cues move into 'cues'). Not an undo step by itself. */
@@ -77,6 +79,8 @@ public:
     std::vector<juce::Uuid> cueIdsOf (int container) const;
     /** Project-wide uniqueness: numbers and hotkeys must not repeat across lists / carts. */
     bool isNumberTaken (const juce::String& number, const juce::Uuid& exceptId) const;
+    const Cue* findCueByNumber (const juce::String& number) const;
+    juce::String nextCueNumber (int insertIndex) const;
     bool isHotkeyTaken (const juce::String& hotkey, const juce::Uuid& exceptId) const;
     struct CueMidiTrigger { juce::Uuid id; MidiTrigger trigger; bool armed = true; };
     std::vector<CueMidiTrigger> getMidiTriggers() const;
@@ -138,6 +142,7 @@ public:
     bool undo();
     bool redo();
     ProjectHistory& getHistory() noexcept { return history; }
+    bool isEditingChains() const noexcept { return editingChains; }
 
     /** Adds live state (plugin chain states) to a snapshot; only called for capturePluginStates edits. Set by the app. */
     std::function<void (Project&)> snapshotDecorator;
@@ -190,6 +195,7 @@ private:
     int active = 0;
     bool switching = false;
     bool replacingModel = false;
+    bool editingChains = false;
 
     juce::File file;
     bool dirty = false;

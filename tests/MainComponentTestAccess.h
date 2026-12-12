@@ -12,7 +12,7 @@ struct ReopenLastProjectTestAccess
 {
     static bool saveAs (MainComponent& main, const juce::File& file) { return main.writeProjectToFile (file); }
     static void rememberSession (MainComponent& main, const juce::File& file) { main.rememberLastSessionProject (file); }
-    static bool pendingAutoStart (const MainComponent& main) { return main.pendingStartOnOpenCue.isNotEmpty(); }
+    static bool pendingAutoStart (const MainComponent& main) { return ! main.pendingStartOnOpenCue.isNull(); }
     static ShortcutRouter& keyboard (MainComponent& main) { return *main.shortcutRouter; }
 
     static CueController& controller (MainComponent& main) { return main.controller; }

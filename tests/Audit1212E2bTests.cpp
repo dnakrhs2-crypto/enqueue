@@ -1,4 +1,5 @@
 #include "VolumeCueUiTestSupport.h"
+#include "TestGainPlugin.h"
 #include "ui/GroupModeLabels.h"
 #include "ui/PluginChainComponent.h"
 
@@ -92,6 +93,9 @@ public:
     {
         beginTest ("audit1212 E2b-11: undoing B's duplicate keeps A's VST3 edit");
         pluginUndo();
+
+        beginTest ("Cue and master bypass undo independently of edits to the other insert");
+        bypassUndo();
 
         beginTest ("audit1212 E2b-13: second GO advances a collapsed final playlist to B");
         collapsedPlaylist();
@@ -245,6 +249,28 @@ private:
                             + " -> " + juce::String (value, 2) + ", peak " + juce::String (original, 4)
                             + " -> " + juce::String (adjusted, 4) + " -> " + juce::String (after, 4);
         expect (std::abs (value - editedValue) < 0.001f && std::abs (after - adjusted) < 0.001f, detail);
+    }
+
+    void bypassUndo()
+    {
+        Session f;
+        auto& cue = f.engine.getCueChain (f.addSound ("A").id);
+        auto& master = f.engine.getMasterChain();
+        for (auto* chain : { &cue, &master })
+            chain->addPlugin (std::make_unique<TestGainPlugin> (1.0f));
+
+        for (auto* edited : { &cue, &master })
+        {
+            auto& other = edited == &cue ? master : cue;
+            auto* gain = dynamic_cast<TestGainPlugin*> (other.getSlot (0).plugin.get());
+            expect (gain != nullptr);
+            if (gain == nullptr) return;
+            f.document().perform ("Bypass", [&] { edited->setBypassed (0, true); }, { {}, true });
+            gain->gain = 0.25f;
+            expect (f.document().undo() && ! edited->getSlot (0).bypassed.load() && gain->gain == 0.25f);
+            gain->gain = 0.75f;
+            expect (f.document().redo() && edited->getSlot (0).bypassed.load() && gain->gain == 0.75f);
+        }
     }
 
     void collapsedPlaylist()

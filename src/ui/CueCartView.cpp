@@ -15,7 +15,7 @@ namespace
 CueCartView::CueCartView (CueList& c, juce::AudioFormatManager& f) : cues (c), formats (f)
 {
     setWantsKeyboardFocus (true);
-    scrollBar.setAutoHide (false);   // shown exactly when the cues need more rows than the grid
+    scrollBar.setAutoHide (false);   // shown when the grid or the extra rows extend below the view
     scrollBar.setSingleStepSize (14.0 * Palette::rowHeights[1] / 10.0);   // a wheel over the bar moves as over the buttons
     scrollBar.addListener (this);
     addChildComponent (scrollBar);
@@ -49,7 +49,10 @@ void CueCartView::setGrid (int newRows, int newCols)
 
 void CueCartView::resized()
 {
+    const bool wasScrollable = scrollBar.isVisible();
     updateScrollRange (true);
+    if (! wasScrollable && scrollBar.isVisible())
+        scrollToShow (cues.getSelectedIndex());   // the grid fitted before, so there was no browsed position to preserve
 }
 
 void CueCartView::cueListStructureChanged()
@@ -82,8 +85,8 @@ int CueCartView::totalRows() const
 
 int CueCartView::cellHeight() const
 {
-    // the grid's rows fill the view as before; the rows beyond them have the same height
-    return (getHeight() - 2 * cellGap - cellGap * (rows - 1)) / rows;
+    // Keep at least the compact cue row height. Painting, hit tests and scrolling share this pitch.
+    return juce::jmax (Palette::rowHeights[0], (getHeight() - cellGap * (rows + 1)) / rows);
 }
 
 juce::Rectangle<int> CueCartView::gridArea() const
@@ -100,7 +103,7 @@ void CueCartView::updateScrollRange (bool restoreRowPosition)
 {
     const int cellH = cellHeight();
     const int content = cellGap + totalRows() * (cellH + cellGap);
-    const bool scrolls = cellH > 0 && content > getHeight();
+    const bool scrolls = getHeight() > 0 && content > getHeight();   // no scroll position before the first layout
     const bool atBottom = scrollBar.isVisible() && scrollBar.getCurrentRange().getEnd() >= scrollBar.getMaximumRangeLimit();
     const double position = restoreRowPosition ? (atBottom ? (double) (content - getHeight()) : scrollPositionInRows * (cellH + cellGap))
                                                : scrollBar.getCurrentRangeStart();

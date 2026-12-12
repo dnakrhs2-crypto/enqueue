@@ -421,8 +421,10 @@ private:
         editor->selectAll();
         editor->insertTextAtCaret ("3");
         drainMessages();
+        // A recorded start already needs saving, even before the number edit is committed.
+        const bool recorded = f.controller().isRecording() && f.controller().getNumRecorded() > 0;
         if (! require (editor->getText() == "3" && f.document().cues.get (0).number == "1"
-                       && ! f.document().isDirty(), "number input is still uncommitted")) return nullptr;
+                       && ! f.document().canUndo() && f.document().isDirty() == recorded, "number input is still uncommitted")) return nullptr;
         return editor;
     }
     void expectReordered (Fixture& f, const Project& p)

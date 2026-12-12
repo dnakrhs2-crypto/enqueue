@@ -457,7 +457,7 @@ CueTable::Badge CueTable::badgeFor (int index) const
     // a problem stays visible while the cue waits: a missing file would fail the start the countdown leads to
     if (cue.isAudio() && (cue.fileMissing || cue.file == juce::File()))
         return { ko ("누락 파일"), Palette::missing };
-    if (cue.hasTarget() && (cue.targetId().isNull() || ! targetExists (cue.targetId())))
+    if (cue.hasTarget() && targetOf (cue) == nullptr)
         return { ko ("대상 없음"), Palette::missing };
     if (findWait (cue.id, WaitProgress::Kind::preWait) != nullptr)
         return { ko ("프리웨이트"), Palette::waiting };
@@ -540,7 +540,7 @@ void CueTable::paintCell (juce::Graphics& g, int rowNumber, int columnId, int wi
         const float cy = height * 0.5f;
         const float x = (float) (width - Palette::statusIconSize) * 0.5f + 2.0f;
         const bool broken = (cue.isAudio() && (cue.fileMissing || cue.file == juce::File()))
-                              || (cue.hasTarget() && (cue.targetId().isNull() || ! targetExists (cue.targetId())));
+                              || (cue.hasTarget() && targetOf (cue) == nullptr);
         if (isRunning)
         {
             setColour (stateColour);
@@ -636,9 +636,7 @@ void CueTable::paintCell (juce::Graphics& g, int rowNumber, int columnId, int wi
         }
         else if (cue.isFade())
         {
-            // a fade: a slope; red when the target is missing
-            const bool broken = cue.fade.targetId.isNull() || ! targetExists (cue.fade.targetId);
-            setColour (broken ? Palette::missing : Palette::dimText);
+            setColour (Palette::dimText);   // missing targets already use the warning glyph above
             juce::Path slope;
 
             if (cue.fade.mode == FadeMode::volume)
@@ -666,8 +664,7 @@ void CueTable::paintCell (juce::Graphics& g, int rowNumber, int columnId, int wi
         else if (cue.isDevamp())
         {
             // a devamp: a loop arc with a bar (the loop point)
-            const bool broken = cue.devamp.targetId.isNull() || ! targetExists (cue.devamp.targetId);
-            setColour (broken ? Palette::missing : Palette::dimText);
+            setColour (Palette::dimText);
             juce::Path arc;
             arc.addCentredArc (x + 5.0f, cy, 4.5f, 4.5f, 0.0f, 0.4f, 5.9f, true);
             g.strokePath (arc, juce::PathStrokeType (1.8f));
@@ -675,9 +672,8 @@ void CueTable::paintCell (juce::Graphics& g, int rowNumber, int columnId, int wi
         }
         else if (cue.isControl())
         {
-            // control cues: one small glyph per kind; red when a needed target is missing
-            const bool broken = cue.control.needsTarget() && (cue.control.targetId.isNull() || ! targetExists (cue.control.targetId));
-            setColour (broken ? Palette::missing : Palette::dimText);
+            // control cues: one small glyph per kind
+            setColour (Palette::dimText);
             juce::Path p;
 
             switch (cue.control.kind)
@@ -846,22 +842,21 @@ void CueTable::paintCell (juce::Graphics& g, int rowNumber, int columnId, int wi
                 text = cue.control.kind == ControlKind::wait ? ko ("대기 ") + formatTimeMs (cue.control.seconds) : ko ("메모");
             else if (cue.hasTarget())
             {
+                const auto* targetCue = targetOf (cue);
                 if (cue.isFade() && cue.fade.mode == FadeMode::volume)
                 {
-                    const auto* targetCue = findCue ? findCue (cue.targetId()) : cues.findById (cue.targetId());
                     text = VolumeCue::targetText (targetCue, cue.fade.mainDb);
                     if (targetCue == nullptr) colour = Palette::missing;
                     break;
                 }
-                const int target = cue.targetId().isNull() ? -1 : cues.indexOf (cue.targetId());
-                if (target < 0)
+                if (targetCue == nullptr)
                 {
                     text = ko ("대상 없음");
                     colour = Palette::missing;
                 }
                 else
                 {
-                    const auto& t = cues.get (target);
+                    const auto& t = *targetCue;
                     text = ko ("→ ") + (t.number.isNotEmpty() ? t.number + " " : juce::String()) + t.name;
                 }
             }
@@ -1116,10 +1111,18 @@ void CueTable::syncSelectionFromModel()
         if (const int row = rowOf (i); row >= 0)
             rows.addRange ({ row, row + 1 });
 
+    const int primaryRow = rowOf (cues.getSelectedIndex());
+    if (rows.size() > 1 && primaryRow >= 0 && table.getLastRowSelected() != primaryRow)
+    {
+        // JUCE keeps its last selected row if it survives setSelectedRows. Seed it with the primary.
+        juce::SparseSet<int> primary;
+        primary.addRange ({ primaryRow, primaryRow + 1 });
+        table.setSelectedRows (primary, juce::dontSendNotification);
+    }
     table.setSelectedRows (rows, juce::dontSendNotification);
 
-    if (const int row = rowOf (cues.getSelectedIndex()); row >= 0)
-        table.scrollToEnsureRowIsOnscreen (row);
+    if (primaryRow >= 0)
+        table.scrollToEnsureRowIsOnscreen (primaryRow);
 
     table.repaint();
 }

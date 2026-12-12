@@ -192,12 +192,11 @@ private:
     void findNext (bool includeCurrent);
     void saveCueTemplate();
     void clearCueTemplate();
-    int findCueIndexByNumber (const juce::String& number) const;
     /** After the new-cue template and file info: restores a template plugin chain onto freshly added cues. */
     void restoreChainsForCues (const std::vector<juce::Uuid>& ids);
     void findMissingFiles();
     void showWarnings();
-    int countBrokenCues() const;
+    int countBrokenCues (juce::StringArray* details = nullptr) const;
     void newProject();
     void openProjectViaDialog();
     void saveProject (bool saveAs, std::function<void (bool ok)> then = {});
@@ -231,6 +230,7 @@ private:
     void cueSelectionChanged (int index) override;
     void playheadChanged (int index) override;
     void documentStateChanged() override;
+    void projectReplaced() override { clipboard.cut = false; }
     void shortcutsChanged() override;
 
     AudioEngine& engine;
@@ -265,15 +265,15 @@ private:
     juce::int64 lastLoudnessSubBlockCount = 0;
     double lastLoudnessSubBlockMs = 0.0;
     bool autoStartOnOpenAllowed = true;
-    juce::String pendingStartOnOpenCue;        // "열 때 시작" waiting for the previous project's stop (its chain reset) to settle
+    juce::Uuid pendingStartOnOpenCue = juce::Uuid::null();   // resolved before waiting for the previous stop to settle
     double pendingStartOnOpenDeadlineMs = 0.0;
     void tryPendingStartOnOpen();
     void installEscapePolicy (juce::Component& root);
 
     struct CueClipboard
     {
-        std::vector<Cue> cues;
-        std::vector<std::vector<PluginSlotState>> plugins;   // live chain states, parallel to 'cues'
+        std::vector<Cue> cues;   // includes the live plugin states
+        bool cut = false;        // eligible for one move, within this project
     };
     CueClipboard clipboard;
     juce::String lastSearch;
