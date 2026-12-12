@@ -14,7 +14,9 @@ class PropertyTextEditor final : public juce::TextEditor
 {
 public:
     enum class Format { text, integer, decimal, time };
-    explicit PropertyTextEditor (Format f = Format::text) : format (f) {}
+    // A count such as the cue outputs or the mic inputs passes its minimum: below it, the
+    // clamp to the minimum would drop the settings of every output or input past it.
+    explicit PropertyTextEditor (Format f = Format::text, int minimumInteger = 0) : format (f), minimum (minimumInteger) {}
 
     void bind (ProjectDocument& doc, std::function<void()> commit, bool releaseOnReturn = true)
     {
@@ -62,7 +64,7 @@ private:
     bool completeNumber (juce::String value) const
     {
         if (format == Format::integer)
-            return value.isNotEmpty() && value.containsOnly ("0123456789");
+            return value.isNotEmpty() && value.containsOnly ("0123456789") && value.getIntValue() >= minimum;
 
         if (format == Format::time)
         {
@@ -85,6 +87,7 @@ private:
         TextEditor::focusLost (cause);
     }
     const Format format;
+    const int minimum;
     juce::String syncedText;
 };
 }

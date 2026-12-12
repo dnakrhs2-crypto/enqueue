@@ -3149,7 +3149,7 @@ private:
     CueList& cues;
     AudioEngine& engine;
     juce::Label firstLabel, countLabel, deviceLabel, hint;
-    PropertyTextEditor firstEditor { PropertyTextEditor::Format::integer }, countEditor { PropertyTextEditor::Format::integer };
+    PropertyTextEditor firstEditor { PropertyTextEditor::Format::integer }, countEditor { PropertyTextEditor::Format::integer, 1 };
     juce::Uuid shownId = juce::Uuid::null();
     bool refreshing = false;
     bool editable = true;

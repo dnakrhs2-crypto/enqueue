@@ -23,6 +23,7 @@ juce::Point<int> cell (int column, int row)
 // Let JUCE transfer focus, select the row and deliver the editor's queued focus loss in its own order.
 void click (Component& target, juce::Point<int> point, int button = juce::ModifierKeys::leftButtonModifier, int count = 1)
 {
+    exposeForPointer (target, point.toFloat());
     auto* top = target.getTopLevelComponent();
     const auto position = top->getLocalPoint (&target, point).toFloat();
     static juce::int64 time = 0;

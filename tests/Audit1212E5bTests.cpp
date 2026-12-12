@@ -22,6 +22,7 @@ using Combo = juce::ComboBox;
 // after each event, including between the mouse press and release.
 void pointer (Component& target, Point at, int clicks = 1, std::optional<Point> dragTo = {})
 {
+    exposeForPointer (target, at);
     auto* top = target.getTopLevelComponent();
     static juce::int64 time = 0;
     time = juce::jmax (time + 1000, juce::Time::currentTimeMillis());
@@ -654,6 +655,31 @@ private:
             expect (count->getText() == "8" && doc.patches.front() == before, "keep all eight outputs and their settings");
         }
 
+        beginTest ("Review A1 - output count 0 on patch switch preserves routing and names");
+        {
+            InspectorFixture f;
+            auto& doc = f.document();
+            auto a = AudioPatch::makeDefault ("A");
+            a.numCueOutputs = 10;
+            a.sanitise();
+            a.cueOutputNames.set (9, "Monitor");
+            a.setRouting (9, 0, -9);
+            doc.setPatches ({ a, AudioPatch::makeDefault ("B") });
+            f.engine.setPatches (doc.patches);
+            f.command (CommandIDs::audioPatches);
+            dispatch();
+            auto* dialog = Component::getCurrentlyModalComponent();
+            auto* list = dialog != nullptr ? child<juce::ListBox> (*dialog) : nullptr;
+            auto* count = dialog != nullptr ? labelled<Editor> (*dialog, ko ("큐 출력 개수 (1~128)")) : nullptr;
+            const auto before = doc.patches.front();
+            const int depth = doc.getHistory().getUndoDepth();
+            if (! require (list != nullptr && type (count, "0", false), "leave only the 0 of the ten-output count")) return;
+            pointer (*list, list->getRowPosition (1, true).getCentre().toFloat());
+            pointer (*list, list->getRowPosition (0, true).getCentre().toFloat());
+            expect (count->getText() == "10" && doc.patches.front() == before && doc.getHistory().getUndoDepth() == depth,
+                    "keep all ten outputs and their settings");
+        }
+
         beginTest ("Review A1 - incomplete cue numbers restore the display without an undo step");
         InspectorFixture f;
         auto& doc = f.document();
@@ -697,6 +723,9 @@ private:
         page = f.row (1) ? f.tab (ko ("입력")) : nullptr;
         expect (page != nullptr && reject (labelled<Editor> (*page, ko ("채널 수")), "", false)
                 && cues.get (1).mic.numInputs == 4 && cues.get (1).levels == mic.levels, "blank mic input count");
+        page = f.row (1) ? f.tab (ko ("입력")) : nullptr;
+        expect (page != nullptr && reject (labelled<Editor> (*page, ko ("채널 수")), "0", false)
+                && cues.get (1).mic.numInputs == 4 && cues.get (1).levels == mic.levels, "zero mic input count");
         page = f.row (2) ? f.tab (ko ("동작")) : nullptr;
         expect (page != nullptr && reject (labelled<Editor> (*page, ko ("대기 시간")), "3x", true)
                 && cues.get (2).control.seconds == 7.5, "invalid wait suffix");
