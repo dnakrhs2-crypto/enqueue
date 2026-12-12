@@ -64,6 +64,9 @@ target_sources(EnqueueTests PRIVATE
     MidiMainComponentTests.cpp
     RemoteTests.cpp
     RemoteClient.cpp
+    Audit1212E5aTests.cpp
+    Audit1212E5bTests.cpp
+    Audit1212E13vTests.cpp
     AuditFixUndoTests.cpp
     AuditFix0923EngineTests.cpp
     AuditFix0923CaptureFocusTests.cpp
