@@ -768,15 +768,28 @@ public:
             expectEquals (reopened.key(), f.service().key()); expectEquals (reopened.installId(), server);
         }
         beginTest ("busy ports advance through the ten-port range; unavailable ports are reflected in the panel");
+        // Windows lends these numbers to other programs' outgoing connections, so another program on the PC can
+        // already hold one of them. Such a port is busy for the service as well.
         std::vector<std::unique_ptr<juce::StreamingSocket>> occupied;
         for (int p = 49820; p <= 49829; ++p)
         {
             auto listener = std::make_unique<juce::StreamingSocket>();
-            expect (listener->createListener (p, "127.0.0.1"), juce::String (p));
+            if (! listener->createListener (p, "127.0.0.1"))
+            {
+                logMessage ("Port " + juce::String (p) + " is already held by another program");
+                listener.reset();
+            }
             occupied.push_back (std::move (listener));
         }
         f.service().setEnabled (true); expect (f.service().failedToOpenPort()); expectEquals (f.service().getPort(), 0);
-        occupied[1].reset(); f.service().setEnabled (true); expectEquals (f.service().getPort(), 49821);
+        // Free one of the test's ports after the first: the service walks past the busy ones to reach it.
+        const auto freed = std::find_if (occupied.begin() + 1, occupied.end(), [] (const auto& s) { return s != nullptr; });
+        expect (freed != occupied.end(), "the test holds a port after 49820");
+        if (freed != occupied.end())
+        {
+            const int expected = 49820 + (int) std::distance (occupied.begin(), freed);
+            freed->reset(); f.service().setEnabled (true); expectEquals (f.service().getPort(), expected);
+        }
         f.service().setEnabled (false);
     }
 };
