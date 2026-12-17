@@ -1,7 +1,7 @@
 """Run with python -B tools/test_dvw_download.py; no real credentials or uploads."""
 
 import base64
-from contextlib import contextmanager, ExitStack, redirect_stdout
+from contextlib import contextmanager, ExitStack, redirect_stderr, redirect_stdout
 from datetime import datetime, timezone
 from functools import partial
 import hashlib
@@ -35,12 +35,16 @@ import dvw_download as dvw
 
 REPO = Path(__file__).resolve().parents[1]
 BUILD = {"utc": 1794472800, "commit": "0123456789" * 4}
+TEST_FEED = "http://127.0.0.1:49187/manifest.json"
 
 
-def pair(installer):
+def pair(installer, public_key, *, test=False, enabled=True, feed=dvw.BASE_URL + "manifest.json"):
     sidecar = installer.with_name(installer.name + ".json")
     sidecar.write_text(json.dumps({
         "build": BUILD, "sha256": hashlib.sha256(installer.read_bytes()).hexdigest(),
+        "test": test, "enabled": enabled, "feed": feed,
+        "publicKey": base64.b64encode(public_key.public_bytes(
+            serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)).decode("ascii"),
     }), encoding="utf-8")
     return sidecar
 
@@ -72,7 +76,7 @@ class Payload:
         self.public_key = key.public_key()
         self.key_file.write_bytes(key.private_bytes(
             serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
-        pair(self.installer)
+        pair(self.installer, self.public_key)
         self.output = self.root / "payload"
         self.result = self.cli("--dry-run", "--out", str(self.output))
         if self.result.returncode:
@@ -192,7 +196,7 @@ main().catch(error => { console.error(error); process.exitCode = 1; });
     def test_04_name_override_and_missing_or_empty_password(self):
         small = payload.root / "small.exe"
         small.write_bytes(os.urandom(127))
-        pair(small)
+        pair(small, payload.public_key)
         with patch.object(payload, "installer", small):
             output = payload.root / "named-payload"
             result = payload.cli("--dry-run", "--out", str(output), "--name", "DVW-시험.exe")
@@ -226,7 +230,7 @@ main().catch(error => { console.error(error); process.exitCode = 1; });
 
         small = payload.root / "publish-test.exe"
         small.write_bytes(os.urandom(127))
-        pair(small)
+        pair(small, payload.public_key)
         folders = []
 
         def inspect_payload(folder):
@@ -281,7 +285,7 @@ main().catch(error => { console.error(error); process.exitCode = 1; });
             for failure, reason in [("missing", "짝 파일"), ("hash", "일치하지"), ("key", "서명 키")]:
                 with self.subTest(failure=failure):
                     if failure != "missing":
-                        pair(small)
+                        pair(small, payload.public_key)
                     if failure == "hash":
                         small.write_bytes(os.urandom(100))
                     extra = ["--signing-key", str(payload.root / "absent.pem")] if failure == "key" else []
@@ -291,6 +295,55 @@ main().catch(error => { console.error(error); process.exitCode = 1; });
                     self.assertIn(reason, result.stderr)
                     self.assertNotIn(payload.password, result.stderr)
                     self.assertFalse((target / "manifest.json").exists())
+
+    def assert_publish_rejected(self, reason, public_key=None, **settings):
+        small = payload.root / "reject.exe"
+        small.write_bytes(os.urandom(127))
+        pair(small, public_key or payload.public_key, **settings)
+        with patch.object(dvw, "push_payload") as push, patch.object(dvw, "verify_published") as verify, \
+                redirect_stderr(io.StringIO()) as errors:
+            result = dvw.main(["publish", str(small), "--password-file", str(payload.password_file),
+                               "--signing-key", str(payload.key_file)])
+        push.assert_not_called()
+        verify.assert_not_called()
+        self.assertEqual(result, 1)
+        self.assertEqual(len(errors.getvalue().splitlines()), 1)
+        self.assertIn(reason, errors.getvalue())
+        self.assertNotIn(payload.password, errors.getvalue())
+
+    def test_09_reject_test_installer(self):
+        self.assert_publish_rejected("시험용", test=True)
+
+    def test_10_reject_disabled_updates(self):
+        self.assert_publish_rejected("꺼진", enabled=False)
+
+    def test_11_reject_non_release_feed(self):
+        self.assert_publish_rejected("출시 주소", feed=TEST_FEED)
+
+    def test_12_reject_different_signing_key(self):
+        self.assert_publish_rejected("공개 키", public_key=ec.generate_private_key(ec.SECP256R1()).public_key())
+
+    def test_13_dry_run_accepts_test_installer_and_loopback(self):
+        small = payload.root / "loopback.exe"
+        small.write_bytes(os.urandom(127))
+        pair(small, payload.public_key, test=True, feed=TEST_FEED)
+        output = payload.root / "loopback"
+        with patch.object(payload, "installer", small):
+            result = payload.cli("--dry-run", "--out", str(output))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        manifest = json.loads((output / "manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(set(manifest), set(payload.manifest))
+
+    def test_14_dry_run_rejects_different_signing_key(self):
+        small = payload.root / "wrong-key.exe"
+        small.write_bytes(os.urandom(127))
+        pair(small, ec.generate_private_key(ec.SECP256R1()).public_key(), test=True, feed=TEST_FEED)
+        output = payload.root / "wrong-key"
+        with patch.object(payload, "installer", small):
+            result = payload.cli("--dry-run", "--out", str(output))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("공개 키", result.stderr)
+        self.assertFalse(output.exists())
 
 
 class LocalHandler(SimpleHTTPRequestHandler):

@@ -51,7 +51,7 @@ def b64(data):
     return base64.b64encode(data).decode("ascii")
 
 
-def read_release(installer):
+def read_release(installer, signing_key, *, dry_run):
     try:
         data = json.loads(installer.with_name(installer.name + ".json").read_text(encoding="utf-8-sig"))
         build = data["build"]
@@ -59,9 +59,21 @@ def read_release(installer):
                 or not re.fullmatch("[0-9a-f]{40}", build["commit"])
                 or not re.fullmatch("[0-9a-f]{64}", data["sha256"])):
             raise ValueError
-        return {"utc": build["utc"], "commit": build["commit"]}, data["sha256"]
     except (OSError, ValueError, KeyError, TypeError):
         raise ValueError("설치 파일의 판 정보 짝 파일(.exe.json)이 없거나 올바르지 않습니다.") from None
+
+    if not dry_run:
+        if data.get("test") is not False:
+            raise ValueError("시험용 설치 파일은 게시할 수 없습니다.")
+        if data.get("enabled") is not True:
+            raise ValueError("자동 업데이트가 꺼진 설치 파일은 게시할 수 없습니다.")
+        if data.get("feed") != BASE_URL + "manifest.json":
+            raise ValueError("업데이트 확인 주소가 출시 주소와 다릅니다.")
+    public_key = signing_key.public_key().public_bytes(
+        serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
+    if data.get("publicKey") != b64(public_key):
+        raise ValueError("설치 파일의 공개 키가 서명 개인 키와 일치하지 않습니다.")
+    return {"utc": build["utc"], "commit": build["commit"]}, data["sha256"]
 
 
 def read_signing_key(path):
@@ -84,8 +96,8 @@ def sign_release(key, digest, build):
     return b64(r.to_bytes(32, "big") + s.to_bytes(32, "big"))
 
 
-def encrypt_installer(installer, output, password, signing_key, name=None):
-    build, expected = read_release(installer)
+def encrypt_installer(installer, output, password, signing_key, name=None, *, dry_run=False):
+    build, expected = read_release(installer, signing_key, dry_run=dry_run)
     modified = datetime.fromtimestamp(installer.stat().st_mtime, timezone.utc)
     if name is None:
         stamp = modified.astimezone(KST).strftime("%Y%m%d-%H%M")
@@ -217,7 +229,7 @@ def main(argv=None):
         signing_key = read_signing_key(args.signing_key)
         password = read_password(args.password_file)
         if args.dry_run:
-            manifest = encrypt_installer(args.installer, args.out, password, signing_key, args.name)
+            manifest = encrypt_installer(args.installer, args.out, password, signing_key, args.name, dry_run=True)
             result = "dry-run (not uploaded)"
             verified = True
         else:
