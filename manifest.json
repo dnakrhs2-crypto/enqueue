@@ -1,0 +1,39 @@
+{
+  "format": 1,
+  "name": "DVW-Setup-20261218-0359.exe",
+  "size": 50257746,
+  "sha256": "0602434e46319b8a62de0a57ca014a99e8dc3cd7afaf3f0c837572b5a5d6102b",
+  "date": "2026-12-17T18:59:05Z",
+  "kdf": {
+    "name": "PBKDF2",
+    "hash": "SHA-256",
+    "iterations": 600000,
+    "salt": "MAp9bjjTUDzfbgY2kQloag=="
+  },
+  "check": {
+    "iv": "i1qcWG2VXN98Vv7Q",
+    "ct": "cCVbjm/6oSPes7yc3D0KyeeILFNL2MUnry/rxX3R1Q=="
+  },
+  "parts": [
+    {
+      "path": "parts/cfedf678db3bb15c.bin",
+      "size": 16777232,
+      "iv": "6ElqWIFVKnAvbT/q"
+    },
+    {
+      "path": "parts/a279c8a9a8d41ef5.bin",
+      "size": 16777232,
+      "iv": "ctr66NNswKdQZ/XU"
+    },
+    {
+      "path": "parts/d8efa35cd990f50e.bin",
+      "size": 16703330,
+      "iv": "sd3nvInAE6iyrz2T"
+    }
+  ],
+  "build": {
+    "utc": 1797533921,
+    "commit": "0a00613d7cf30a57b5b41b007a29e4ca2d6f2ceb"
+  },
+  "signature": "X38jT5NaTC+lBmWJyEqjmLKOiGNqcwX2b73F2Gk744//tJrqm9wKKIo6IguZ8jPYmDqVoZtki1Cguwo1s3BJHA=="
+}
