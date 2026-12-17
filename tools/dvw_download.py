@@ -1,6 +1,7 @@
 """Encrypt a DVW installer and publish only the dvw-download branch.
 
-Local check: publish installer.exe --dry-run --out empty-folder --password-file file
+Keep the package-generated installer.exe.json next to installer.exe.
+Local check: publish installer.exe --dry-run --out empty-folder --password-file file --signing-key pem
 """
 
 import argparse
@@ -11,13 +12,16 @@ from http.client import HTTPException
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
 import time
 from urllib.request import Request, urlopen
 
-from cryptography.hazmat.primitives import hashes
+from cryptography.exceptions import UnsupportedAlgorithm
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec, utils
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
 
@@ -26,6 +30,7 @@ PART_SIZE = 16 * 1024 * 1024
 ITERATIONS = 600_000
 CHECK_TEXT = b"DVW-DOWNLOAD-V1"
 PASSWORD_FILE = Path(r"C:\Users\claude\SDKs\gocue_release\dvw_download_password.txt")
+SIGNING_KEY = PASSWORD_FILE.with_name("dvw_update_signing_key.pem")
 REPOSITORY = "https://github.com/dnakrhs2-crypto/enqueue.git"
 BASE_URL = "https://raw.githubusercontent.com/dnakrhs2-crypto/enqueue/dvw-download/"
 KST = timezone(timedelta(hours=9))
@@ -36,9 +41,9 @@ def read_password(path):
         password = path.read_text(encoding="utf-8").strip()
     except (OSError, UnicodeError):
         # A decoding error can include password bytes; never print that exception.
-        raise ValueError("Cannot read the UTF-8 password file.") from None
+        raise ValueError("UTF-8 다운로드 비밀번호 파일을 읽을 수 없습니다.") from None
     if not password:
-        raise ValueError("The password file is empty.")
+        raise ValueError("다운로드 비밀번호 파일이 비어 있습니다.")
     return password
 
 
@@ -46,7 +51,41 @@ def b64(data):
     return base64.b64encode(data).decode("ascii")
 
 
-def encrypt_installer(installer, output, password, name=None):
+def read_release(installer):
+    try:
+        data = json.loads(installer.with_name(installer.name + ".json").read_text(encoding="utf-8-sig"))
+        build = data["build"]
+        if (type(build["utc"]) is not int or not 0 < build["utc"] < 2**63
+                or not re.fullmatch("[0-9a-f]{40}", build["commit"])
+                or not re.fullmatch("[0-9a-f]{64}", data["sha256"])):
+            raise ValueError
+        return {"utc": build["utc"], "commit": build["commit"]}, data["sha256"]
+    except (OSError, ValueError, KeyError, TypeError):
+        raise ValueError("설치 파일의 판 정보 짝 파일(.exe.json)이 없거나 올바르지 않습니다.") from None
+
+
+def read_signing_key(path):
+    try:
+        pem = path.read_bytes().strip()
+        if not pem.startswith(b"-----BEGIN PRIVATE KEY-----"):
+            raise ValueError
+        key = serialization.load_pem_private_key(pem, password=None)
+        if not isinstance(key, ec.EllipticCurvePrivateKey) or not isinstance(key.curve, ec.SECP256R1):
+            raise ValueError
+        return key
+    except (OSError, ValueError, TypeError, UnsupportedAlgorithm):
+        raise ValueError("업데이트 서명 키가 없거나 올바르지 않습니다. 암호 없는 P-256 PKCS#8 PEM이 필요합니다.") from None
+
+
+def sign_release(key, digest, build):
+    # LF including the final line, lowercase hex. CNG consumes fixed-width r || s.
+    message = f"DVW-UPDATE-V1\n{digest}\n{build['utc']}\n{build['commit']}\n".encode("ascii")
+    r, s = utils.decode_dss_signature(key.sign(message, ec.ECDSA(hashes.SHA256())))
+    return b64(r.to_bytes(32, "big") + s.to_bytes(32, "big"))
+
+
+def encrypt_installer(installer, output, password, signing_key, name=None):
+    build, expected = read_release(installer)
     modified = datetime.fromtimestamp(installer.stat().st_mtime, timezone.utc)
     if name is None:
         stamp = modified.astimezone(KST).strftime("%Y%m%d-%H%M")
@@ -99,6 +138,10 @@ def encrypt_installer(installer, output, password, name=None):
                 part.write(ciphertext)
             manifest["parts"].append({"path": path, "size": len(ciphertext), "iv": b64(iv)})
     manifest["sha256"] = digest.hexdigest()
+    if manifest["sha256"] != expected:
+        raise ValueError("설치 파일의 SHA-256이 판 정보 짝 파일과 일치하지 않습니다.")
+    manifest["build"] = build
+    manifest["signature"] = sign_release(signing_key, manifest["sha256"], build)
     (output / "manifest.json").write_text(
         json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )
@@ -163,6 +206,7 @@ def main(argv=None):
     publish.add_argument("installer", type=Path)
     publish.add_argument("--name")
     publish.add_argument("--password-file", type=Path, default=PASSWORD_FILE)
+    publish.add_argument("--signing-key", type=Path, default=SIGNING_KEY)
     publish.add_argument("--dry-run", action="store_true")
     publish.add_argument("--out", type=Path, help="Empty output directory for --dry-run")
     args = parser.parse_args(argv)
@@ -170,15 +214,16 @@ def main(argv=None):
         parser.error("--dry-run and --out must be used together")
 
     try:
+        signing_key = read_signing_key(args.signing_key)
         password = read_password(args.password_file)
         if args.dry_run:
-            manifest = encrypt_installer(args.installer, args.out, password, args.name)
+            manifest = encrypt_installer(args.installer, args.out, password, signing_key, args.name)
             result = "dry-run (not uploaded)"
             verified = True
         else:
             with tempfile.TemporaryDirectory(prefix="dvw-download-") as directory:
                 folder = Path(directory)
-                manifest = encrypt_installer(args.installer, folder, password, args.name)
+                manifest = encrypt_installer(args.installer, folder, password, signing_key, args.name)
                 push_payload(folder)
                 verified = verify_published(manifest)
                 result = "passed" if verified else "FAILED after push"

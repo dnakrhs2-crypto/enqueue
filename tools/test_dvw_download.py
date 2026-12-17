@@ -22,8 +22,9 @@ import unittest
 from unittest.mock import patch
 from urllib.parse import urlsplit
 
-from cryptography.exceptions import InvalidTag
-from cryptography.hazmat.primitives import hashes
+from cryptography.exceptions import InvalidSignature, InvalidTag
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec, utils
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
 from playwright.sync_api import expect, sync_playwright
@@ -33,6 +34,15 @@ import dvw_download as dvw
 
 
 REPO = Path(__file__).resolve().parents[1]
+BUILD = {"utc": 1794472800, "commit": "0123456789" * 4}
+
+
+def pair(installer):
+    sidecar = installer.with_name(installer.name + ".json")
+    sidecar.write_text(json.dumps({
+        "build": BUILD, "sha256": hashlib.sha256(installer.read_bytes()).hexdigest(),
+    }), encoding="utf-8")
+    return sidecar
 
 
 def run_process(arguments):
@@ -57,6 +67,12 @@ class Payload:
         self.password = "시험-" + secrets.token_urlsafe(24)
         self.password_file = self.root / "password.txt"
         self.password_file.write_text("  " + self.password + " \n", encoding="utf-8")
+        self.key_file = self.root / "signing.pem"
+        key = ec.generate_private_key(ec.SECP256R1())
+        self.public_key = key.public_key()
+        self.key_file.write_bytes(key.private_bytes(
+            serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+        pair(self.installer)
         self.output = self.root / "payload"
         self.result = self.cli("--dry-run", "--out", str(self.output))
         if self.result.returncode:
@@ -66,7 +82,8 @@ class Payload:
     def cli(self, *arguments):
         return run_process([
             sys.executable, "-B", str(REPO / "tools/dvw_download.py"), "publish",
-            str(self.installer), "--password-file", str(self.password_file), *arguments,
+            str(self.installer), "--password-file", str(self.password_file),
+            "--signing-key", str(self.key_file), *arguments,
         ])
 
     def cipher(self, password):
@@ -86,7 +103,8 @@ def setUpModule():
 class PayloadTests(unittest.TestCase):
     def test_01_dry_run_and_python_round_trip(self):
         manifest = payload.manifest
-        self.assertEqual(set(manifest), {"format", "name", "size", "sha256", "date", "kdf", "check", "parts"})
+        self.assertEqual(set(manifest), {"format", "name", "size", "sha256", "date", "kdf", "check", "parts",
+                                        "build", "signature"})
         self.assertEqual(manifest["format"], 1)
         self.assertEqual(manifest["name"], "DVW-Setup-20261112-1740.exe")
         self.assertEqual(manifest["date"], "2026-11-12T08:40:00Z")
@@ -174,6 +192,7 @@ main().catch(error => { console.error(error); process.exitCode = 1; });
     def test_04_name_override_and_missing_or_empty_password(self):
         small = payload.root / "small.exe"
         small.write_bytes(os.urandom(127))
+        pair(small)
         with patch.object(payload, "installer", small):
             output = payload.root / "named-payload"
             result = payload.cli("--dry-run", "--out", str(output), "--name", "DVW-시험.exe")
@@ -207,6 +226,7 @@ main().catch(error => { console.error(error); process.exitCode = 1; });
 
         small = payload.root / "publish-test.exe"
         small.write_bytes(os.urandom(127))
+        pair(small)
         folders = []
 
         def inspect_payload(folder):
@@ -217,7 +237,8 @@ main().catch(error => { console.error(error); process.exitCode = 1; });
         for verified in (True, False):
             with self.subTest(verified=verified), patch.object(dvw, "push_payload", side_effect=inspect_payload), \
                     patch.object(dvw, "verify_published", return_value=verified), redirect_stdout(io.StringIO()) as output:
-                result = dvw.main(["publish", str(small), "--password-file", str(payload.password_file)])
+                result = dvw.main(["publish", str(small), "--password-file", str(payload.password_file),
+                                   "--signing-key", str(payload.key_file)])
                 self.assertEqual(result, 0 if verified else 1)
                 self.assertIn("verification: " + ("passed" if verified else "FAILED after push"), output.getvalue())
                 self.assertNotIn(payload.password, output.getvalue())
@@ -238,6 +259,38 @@ main().catch(error => { console.error(error); process.exitCode = 1; });
         for call in fetch.call_args_list:
             self.assertTrue(call.args[0].full_url.startswith(dvw.BASE_URL))
             self.assertRegex(call.args[0].full_url, r"\?t=\d+$")
+
+
+    def test_07_signature_binds_hash_and_build(self):
+        self.assertEqual(payload.manifest["build"], BUILD)
+        raw = base64.b64decode(payload.manifest["signature"], validate=True)
+        self.assertEqual(len(raw), 64)
+        signature = utils.encode_dss_signature(int.from_bytes(raw[:32], "big"), int.from_bytes(raw[32:], "big"))
+        message = f"DVW-UPDATE-V1\n{payload.sha256}\n1794472800\n{'0123456789' * 4}\n".encode()
+        payload.public_key.verify(signature, message, ec.ECDSA(hashes.SHA256()))
+        for line in (1, 2, 3):
+            changed = message.split(b"\n")
+            changed[line] += b"0"
+            with self.assertRaises(InvalidSignature):
+                payload.public_key.verify(signature, b"\n".join(changed), ec.ECDSA(hashes.SHA256()))
+
+    def test_08_reject_missing_pair_wrong_hash_and_missing_key(self):
+        small = payload.root / "mismatch.exe"
+        small.write_bytes(os.urandom(100))
+        with patch.object(payload, "installer", small):
+            for failure, reason in [("missing", "짝 파일"), ("hash", "일치하지"), ("key", "서명 키")]:
+                with self.subTest(failure=failure):
+                    if failure != "missing":
+                        pair(small)
+                    if failure == "hash":
+                        small.write_bytes(os.urandom(100))
+                    extra = ["--signing-key", str(payload.root / "absent.pem")] if failure == "key" else []
+                    target = payload.root / ("rejected-" + failure)
+                    result = payload.cli("--dry-run", "--out", str(target), *extra)
+                    self.assertEqual(result.returncode, 1)
+                    self.assertIn(reason, result.stderr)
+                    self.assertNotIn(payload.password, result.stderr)
+                    self.assertFalse((target / "manifest.json").exists())
 
 
 class LocalHandler(SimpleHTTPRequestHandler):
