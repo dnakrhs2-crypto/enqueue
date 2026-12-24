@@ -1,0 +1,39 @@
+{
+  "format": 1,
+  "name": "DVW-Setup-20261224-2315.exe",
+  "size": 50258716,
+  "sha256": "a48cf6dcdb6f61131023cd94998017ee0caad7c513173ed70552990ff836a8b5",
+  "date": "2026-12-24T14:15:19Z",
+  "kdf": {
+    "name": "PBKDF2",
+    "hash": "SHA-256",
+    "iterations": 600000,
+    "salt": "RvmqAPu76SJVhSHinIr/kw=="
+  },
+  "check": {
+    "iv": "2sGypG83A7Ond0+6",
+    "ct": "S+qMNq2H3eGmNx/NY1Wp3f4r4/UpcqsjPctiQih1Ww=="
+  },
+  "parts": [
+    {
+      "path": "parts/210981e6935c0462.bin",
+      "size": 16777232,
+      "iv": "7SV0h8hFsylLasP3"
+    },
+    {
+      "path": "parts/df0cddfad6b3d0df.bin",
+      "size": 16777232,
+      "iv": "4McXNorw+rOYVU98"
+    },
+    {
+      "path": "parts/e8ee05876a12c709.bin",
+      "size": 16704300,
+      "iv": "0D+RMEjpnEyfnXZN"
+    }
+  ],
+  "build": {
+    "utc": 1798121679,
+    "commit": "249d294d207ee4c5a906f462f20d5af155ee23d1"
+  },
+  "signature": "C4pPQCOfPT56xVUjCMYioZMCFEWCja4CFNNjmuTER+tJw9Ljd/p6cp1KWIxoZ2bPo/ISPmuRoIptGbJ15A1Maw=="
+}
