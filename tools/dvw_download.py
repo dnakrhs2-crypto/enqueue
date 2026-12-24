@@ -179,7 +179,9 @@ def push_payload(folder):
     git("push", "--force", REPOSITORY, "HEAD:refs/heads/dvw-download")
 
 
-def verify_published(manifest, timeout=180):
+# GitHub keeps serving a manifest for 5 minutes after anyone (DVW's own update check
+# included) last fetched it, whatever the query string says; wait longer than that.
+def verify_published(manifest, timeout=420):
     deadline = time.monotonic() + timeout
 
     def fetch(path, limit=None):
