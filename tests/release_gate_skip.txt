@@ -26,11 +26,16 @@ Live loop toggle
 LiveMix Collab PLC
 LiveMix Collab PLC bursts
 LiveMix Collab PLC recovery
+LiveMix Collab Studio raw takes
 LiveMix Collab UDP
 LiveMix Collab clock
 LiveMix Collab engine
 LiveMix Collab playout
 LiveMix Collab protocol
+LiveMix Collab raw playout
+LiveMix Collab raw protocol
+LiveMix Collab raw subscriptions
+LiveMix Collab recording clock
 LiveMix Collab room v2
 LiveMix Collab roster
 LiveMix Collab sender and rates
@@ -48,6 +53,8 @@ LiveMix WebGuest signaling
 LiveMix WebGuest transport
 LiveMix backup path
 LiveMix bundled plugins
+LiveMix chain recall and mono meter
+LiveMix channel add lock
 LiveMix control dispatcher
 LiveMix control protocol
 LiveMix control server
