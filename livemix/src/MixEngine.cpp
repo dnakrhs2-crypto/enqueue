@@ -439,6 +439,15 @@ MixDevice MixEngine::getOpenDevice() const
     return {};
 }
 
+bool MixEngine::takeDriverBufferChange()
+{
+    const auto open = getOpenDevice();
+    if (! open.isAsio() || open.input != openedDevice.input || open.bufferSize == openedDevice.bufferSize)
+        return false;
+    openedDevice.bufferSize = recoverDevice.bufferSize = open.bufferSize;
+    return true;
+}
+
 #if JUCE_WINDOWS && JUCE_WASAPI
 MixEngine::DeviceFormat MixEngine::describeDeviceFormat (DeviceFormat::Kind kind, const juce::WasapiFormatInfo& input,
                                                         const juce::WasapiFormatInfo& output, const juce::String& choice, int asioBits)

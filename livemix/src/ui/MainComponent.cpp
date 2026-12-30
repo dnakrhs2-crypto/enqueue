@@ -1077,6 +1077,20 @@ void MainComponent::deviceChanged()
     // any change of the device manager (a pick, a fallback, a hot-plug): names, pickers, the saved state - not the
     // session, which keeps asking for the device it was saved with until the operator picks another one
     if (engine.isDeviceRunning()) settings.setLastDevice (engine.getOpenDevice());
+
+    // but a buffer chosen in the ASIO driver's own window is the operator's pick for the session's device as well: left
+    // out of the session, the next start put the old one back (12/30: a TOPPING back at 32 samples at every restart)
+    if (engine.takeDriverBufferChange())
+    {
+        const auto open = engine.getOpenDevice();
+        auto device = document.getSession().device;
+        if (device.isAsio() && device.input == open.input)
+        {
+            device.bufferSize = open.bufferSize;
+            document.setDeviceInfo (device);
+        }
+    }
+
     updateDeviceNames();
     rebuildCards();
 }

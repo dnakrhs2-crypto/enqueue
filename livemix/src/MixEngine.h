@@ -63,6 +63,10 @@ public:
     MixDevice getOpenDevice() const;
     /** Message thread: how many times openDevice() ran - a device change the app asked for, unlike a driver reset. */
     int getOpenCount() const noexcept { return openCount; }
+    /** Message thread, after a device change: true once when the driver of the open ASIO device moved it to another
+        buffer - chosen in the driver's own window, or by another program - since the app opened it. The device then
+        comes back at that size too (recoverStoppedDevice). What the app opened itself is never one. */
+    bool takeDriverBufferChange();
     struct DeviceFormat
     {
         enum class Kind { none, asio, windowsShared, windowsExclusive };
@@ -342,7 +346,8 @@ private:
     std::atomic<bool> monitorRestartRequested { false }; // an input restart while the monitor is unpublished
     MixDevice openedDevice;
     int openCount = 0;   // openDevice() calls (message thread)
-    // The device last opened on purpose, brought back when it stops on its own and leaves no device open: an
+    // The device last opened on purpose (at the buffer its driver moved it to since, takeDriverBufferChange), brought
+    // back when it stops on its own and leaves no device open: an
     // interface that drops off USB for a second comes back by itself, but JUCE's ASIO reset reopens it once, before it
     // is back, and then gives up (the bar's "no audio device" until the operator picks it again). Message thread.
     MixDevice recoverDevice;

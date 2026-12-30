@@ -171,6 +171,23 @@ namespace
                 if (r->playing && r->output.isNotEmpty()) return r;
             return {};
         }
+        // JUCE's ASIO reset, run because the driver asked for one: its buffer was changed in its own window (or by another
+        // program). The open device is closed, opened again at that buffer and started, and the manager is told.
+        void resetByDriver (int buffer)
+        {
+            for (auto& record : records)
+            {
+                if (! record->playing) continue;
+                auto* const device = record->device;
+                auto* const callback = record->callback;
+                const auto ins = record->inputs, outs = record->outputs;
+                device->close();
+                device->open (ins, outs, record->rate, buffer);
+                device->start (callback);
+                break;
+            }
+            callDeviceChangeListeners();
+        }
         std::vector<std::shared_ptr<MixDeviceRecord>> records;
         juce::StringArray asioNames { "Good", "Broken" };   // registry order: the first is what a switch to ASIO tries
         juce::Array<double> rates { 48000.0, 44100.0 };
@@ -208,6 +225,15 @@ namespace
         friend Type member (ShowAppSettings);
     };
     template struct MixPrivateMethod<ShowAppSettings, &MainComponent::showSettingsDialog>;
+
+    struct AppListener : juce::ChangeListener   // as Main.cpp wires it: the device manager's changes reach the window
+    {
+        AppListener (MixEngine& e, MainComponent& m) : engine (e), window (m) { engine.getDeviceManager().addChangeListener (this); }
+        ~AppListener() override { engine.getDeviceManager().removeChangeListener (this); }
+        void changeListenerCallback (juce::ChangeBroadcaster*) override { window.deviceChanged(); }
+        MixEngine& engine;
+        MainComponent& window;
+    };
     void removeRealMixDeviceTypes (MixEngine& engine)
     {
         auto& manager = engine.getDeviceManager();
@@ -4085,13 +4111,7 @@ public:
                     if (auto* found = findRepick (*child)) return found;
                 return nullptr;
             };
-            struct AppListener : juce::ChangeListener   // as Main.cpp wires it: the device manager's changes reach the window
-            {
-                explicit AppListener (MainComponent& m) : window (m) {}
-                void changeListenerCallback (juce::ChangeBroadcaster*) override { window.deviceChanged(); }
-                MainComponent& window;
-            } listener { main };
-            engine.getDeviceManager().addChangeListener (&listener);
+            const AppListener listener (engine, main);
             auto* topBox = findRepick (main);
             expect (topBox != nullptr, "the top bar's device box");
             if (topBox != nullptr)
@@ -4108,7 +4128,74 @@ public:
                 expect (engine.isDeviceRunning());
                 expectEquals (topBox->getText(), juce::String ("Good"));
             }
-            engine.getDeviceManager().removeChangeListener (&listener);
+        }
+
+        // 12/30: a user's TOPPING went back to 32 samples at every restart. The buffer had been changed in the driver's own
+        // window: the app's settings followed it, the session did not, and the next start put the session's old one back.
+        beginTest ("a buffer changed in the ASIO driver's own window is kept: in the session, and by a device that comes back");
+        {
+            MixEngine engine;
+            removeRealMixDeviceTypes (engine);
+            auto fake = std::make_unique<MixFakeType> ("ASIO");
+            auto* asio = fake.get();
+            engine.getDeviceManager().addAudioDeviceType (std::move (fake));
+            expect (engine.openDevice ({ "ASIO", "Good", "Good", 512, 48000.0 }).isEmpty());
+            LiveMixSettings settings (directory);
+            MixDocument document (engine);
+            const auto file = directory.getChildFile ("driver-buffer.livemix");
+            expect (document.save (file).wasOk());
+            MainComponent main (document, settings);
+            main.setSize (1200, 800);
+            const AppListener listener (engine, main);
+            dispatchFor (50);   // the opening above, told: nothing changed since
+            expect (! document.isDirty());
+
+            asio->resetByDriver (128);
+            dispatchFor (50);
+            expectEquals (engine.getOpenDevice().bufferSize, 128);
+            expect (main.saveIfDirty());   // what quitting and a Windows restart do
+            MixSession saved;
+            expect (MixSession::load (file, saved, nullptr).wasOk());
+            expectEquals (saved.device.input, juce::String ("Good"));
+            expectEquals (saved.device.bufferSize, 128, "the buffer the next start opens");
+
+            // off USB for a second (the 12/10 drop): back as it ran, so the session still has it
+            if (auto* device = engine.getDeviceManager().getCurrentAudioDevice()) device->close();
+            (engine.*member (PollMonitorMaintenance {})) ();
+            engine.*member (RecoverDue {}) = 1.0;
+            (engine.*member (PollMonitorMaintenance {})) ();
+            dispatchFor (50);
+            expect (engine.isDeviceRunning());
+            expectEquals (engine.getOpenDevice().bufferSize, 128, "the buffer it comes back at");
+            expectEquals (document.getSession().device.bufferSize, 128);
+        }
+
+        beginTest ("the session keeps its own buffer when the app opened the device, and when the driver of another device changed it");
+        {
+            MixEngine engine;
+            removeRealMixDeviceTypes (engine);
+            auto fake = std::make_unique<MixFakeType> ("ASIO");
+            auto* asio = fake.get();
+            engine.getDeviceManager().addAudioDeviceType (std::move (fake));
+            LiveMixSettings settings (directory);
+            MixDocument document (engine);
+            MainComponent main (document, settings);
+            main.setSize (1200, 800);
+            const AppListener listener (engine, main);
+
+            // a session double-clicked at launch: the last device is open and told late, the session's not opened yet
+            expect (engine.openDevice ({ "ASIO", "Good", "Good", 512, 48000.0 }).isEmpty());
+            document.setDeviceInfo ({ "ASIO", "Good", "Good", 256, 48000.0 });
+            dispatchFor (50);
+            expectEquals (document.getSession().device.bufferSize, 256);
+
+            // saved with an interface that is not connected now, another one runs
+            document.setDeviceInfo ({ "ASIO", "Unplugged Interface", "Unplugged Interface", 256, 48000.0 });
+            asio->resetByDriver (128);
+            dispatchFor (50);
+            expectEquals (engine.getOpenDevice().bufferSize, 128);
+            expectEquals (document.getSession().device.input, juce::String ("Unplugged Interface"));
+            expectEquals (document.getSession().device.bufferSize, 256);
         }
 
         beginTest ("switching to ASIO: while choosing, a device changed elsewhere is shown and the choice stays; an ASIO one ends it");
