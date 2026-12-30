@@ -106,6 +106,10 @@ public:
         away instead of opening wide and being trimmed (an exclusive-mode device may refuse the wide request). A state
         without a type is judged by the type that lists its output device. */
     std::unique_ptr<juce::XmlElement> normaliseDeviceState (const juce::XmlElement* saved);
+    /** The device state to save for the next start: JUCE's, at the buffer the saved ASIO device last ran at. JUCE's own
+        keeps the size the app opened it with, so a buffer chosen in the driver's window was gone at the next start.
+        Message thread: after every device change and at shutdown. */
+    std::unique_ptr<juce::XmlElement> createDeviceState();
     /** What the running device may carry: channels at or beyond this index are silenced in the callback. */
     int getOutputChannelLimit() const noexcept { return outputChannelLimit.load (std::memory_order_relaxed); }
     static constexpr int maxDeviceInputs = 32;
@@ -394,6 +398,8 @@ private:
     juce::String lastPolicyType;                                // device type seen by the last enforceOutputLimit(): a switch that lost its device gets a stereo retry
     /** Opens the current type's device (the setup's, else the type's default) with outputs 1-2 only. */
     juce::String openStereoDefault();
+    juce::String bufferDevice;                                  // message thread: the ASIO device last seen open...
+    int bufferRunning = 0;                                      // ...and the buffer it ran at (createDeviceState)
     bool formatPrepared = false;                                // prepare() ran once: a restart at the same format keeps the players' state
     double previousSampleRate = 0.0;
     int previousBlockSize = 0;

@@ -85,6 +85,26 @@ std::unique_ptr<juce::XmlElement> AudioEngine::normaliseDeviceState (const juce:
     return xml;
 }
 
+std::unique_ptr<juce::XmlElement> AudioEngine::createDeviceState()
+{
+    auto* device = deviceManager.getCurrentAudioDevice();
+
+    // only while it is open: JUCE guesses a size for a device that was switched off or lost, so the last one stays
+    if (device != nullptr && device->isOpen() && typeAllowsMultichannel (device->getTypeName()))
+    {
+        bufferDevice = device->getName();
+        bufferRunning = device->getCurrentBufferSizeSamples();
+    }
+
+    auto xml = deviceManager.createStateXml();
+
+    if (xml != nullptr && bufferRunning > 0 && typeAllowsMultichannel (xml->getStringAttribute ("deviceType"))
+        && xml->getStringAttribute ("audioOutputDeviceName") == bufferDevice)
+        xml->setAttribute ("audioDeviceBufferSize", bufferRunning);
+
+    return xml;
+}
+
 bool AudioEngine::currentTypeAllowsMultichannel() const
 {
     if (auto* type = deviceManager.getCurrentDeviceTypeObject())

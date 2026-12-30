@@ -288,7 +288,7 @@ private:
         if (engine == nullptr || settings == nullptr)
             return;
 
-        if (const auto xml = engine->getDeviceManager().createStateXml())
+        if (const auto xml = engine->createDeviceState())
             settings->setAudioDeviceState (xml.get());
     }
 

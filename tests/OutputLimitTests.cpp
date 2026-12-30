@@ -29,10 +29,10 @@ public:
 
     juce::StringArray getInputChannelNames() override            { return {}; }
     juce::Array<double> getAvailableSampleRates() override        { return { 48000.0 }; }
-    juce::Array<int> getAvailableBufferSizes() override           { return { 512 }; }
+    juce::Array<int> getAvailableBufferSizes() override           { return { 32, 128, 512 }; }
     int getDefaultBufferSize() override                           { return 512; }
 
-    juce::String open (const juce::BigInteger&, const juce::BigInteger& outputChannels, double, int) override
+    juce::String open (const juce::BigInteger&, const juce::BigInteger& outputChannels, double, int bufferSizeSamples) override
     {
         auto requested = outputChannels;
         requested.setRange (outputs, 256, false);   // only the channels this device has
@@ -45,6 +45,7 @@ public:
             return "the device does not support " + juce::String (count) + " channels";
 
         activeOutputs = requested;
+        buffer = bufferSizeSamples;
         opened = true;
         return {};
     }
@@ -70,7 +71,7 @@ public:
 
     bool isPlaying() override                                     { return callback != nullptr; }
     juce::String getLastError() override                          { return {}; }
-    int getCurrentBufferSizeSamples() override                    { return 512; }
+    int getCurrentBufferSizeSamples() override                    { return buffer; }
     double getCurrentSampleRate() override                        { return 48000.0; }
     int getCurrentBitDepth() override                             { return 32; }
     juce::BigInteger getActiveOutputChannels() const override     { return activeOutputs; }
@@ -82,6 +83,7 @@ public:
     int rejectAbove;
     std::vector<int>* openHistory;
     juce::BigInteger activeOutputs;
+    int buffer = 512;
     bool opened = false;
     juce::AudioIODeviceCallback* callback = nullptr;
 };
@@ -109,6 +111,14 @@ public:
             return nullptr;
 
         return new FakeDevice (deviceName(), getTypeName(), outputs, rejectAbove, &openHistory);
+    }
+
+    /** Another buffer chosen in the driver's own window: JUCE reopens the device by itself on the driver's request and
+        tells its listeners - nothing the app asked for. */
+    void moveBuffer (FakeDevice& device, int samples)
+    {
+        device.buffer = samples;
+        callDeviceChangeListeners();
     }
 
     juce::String deviceName() const                               { return "Fake " + getTypeName(); }
@@ -141,14 +151,27 @@ public:
             && device->getActiveOutputChannels()[0] && device->getActiveOutputChannels()[1];
     }
 
-    static std::unique_ptr<juce::XmlElement> savedState (const juce::String& type, const juce::String& device, const juce::String& outBits)
+    static int runningBuffer (AudioEngine& engine)
+    {
+        auto* device = currentFake (engine);
+        return device != nullptr && device->isOpen() ? device->getCurrentBufferSizeSamples() : -1;
+    }
+
+    /** The buffer the next start would open with: what the app writes into its settings on every device change. */
+    static int bufferToSave (AudioEngine& engine)
+    {
+        const auto xml = engine.createDeviceState();
+        return xml != nullptr ? xml->getIntAttribute ("audioDeviceBufferSize") : -1;
+    }
+
+    static std::unique_ptr<juce::XmlElement> savedState (const juce::String& type, const juce::String& device, const juce::String& outBits, int buffer = 512)
     {
         auto xml = std::make_unique<juce::XmlElement> ("DEVICESETUP");
         xml->setAttribute ("deviceType", type);
         xml->setAttribute ("audioOutputDeviceName", device);
         xml->setAttribute ("audioInputDeviceName", "");
         xml->setAttribute ("audioDeviceRate", 48000.0);
-        xml->setAttribute ("audioDeviceBufferSize", 512);
+        xml->setAttribute ("audioDeviceBufferSize", buffer);
 
         if (outBits.isNotEmpty())
             xml->setAttribute ("audioDeviceOutChans", outBits);
@@ -565,6 +588,80 @@ public:
                 expect (firstPairOnly (engine));
                 expectEquals (history (opens), juce::String ("2"));
             }
+        }
+
+        beginTest ("a buffer chosen in the ASIO driver's own window is saved: the next start opens with it");
+        {
+            std::unique_ptr<juce::XmlElement> saved;
+
+            {
+                AudioEngine engine;
+                auto type = std::make_unique<FakeType> ("ASIO", 2);
+                auto* driver = type.get();
+                engine.getDeviceManager().addAudioDeviceType (std::move (type));
+                expect (engine.initialise (savedState ("ASIO", "Fake ASIO", "11", 32).get()).isEmpty());
+                expectEquals (runningBuffer (engine), 32);
+                expectEquals (bufferToSave (engine), 32);
+
+                driver->moveBuffer (*currentFake (engine), 128);
+                expectEquals (bufferToSave (engine), 128);
+
+                currentFake (engine)->close();                 // the interface is switched off before the app closes
+                currentFake (engine)->buffer = 1024;           // JUCE's guess for a driver that no longer answers
+                saved = engine.createDeviceState();
+            }
+
+            expect (saved != nullptr);
+
+            if (saved != nullptr)
+            {
+                expectEquals (saved->getStringAttribute ("audioOutputDeviceName"), juce::String ("Fake ASIO"));
+                expectEquals (saved->getStringAttribute ("audioDeviceOutChans"), juce::String ("11"));   // nothing else moves
+
+                AudioEngine engine;
+                engine.getDeviceManager().addAudioDeviceType (std::make_unique<FakeType> ("ASIO", 2));
+                expect (engine.initialise (saved.get()).isEmpty());
+                expectEquals (runningBuffer (engine), 128);
+            }
+        }
+
+        beginTest ("a buffer picked in the app is saved as before, also after the driver moved it");
+        {
+            AudioEngine engine;
+            auto type = std::make_unique<FakeType> ("ASIO", 2);
+            auto* driver = type.get();
+            engine.getDeviceManager().addAudioDeviceType (std::move (type));
+            expect (engine.initialise (savedState ("ASIO", "Fake ASIO", "11", 32).get()).isEmpty());
+            driver->moveBuffer (*currentFake (engine), 128);
+            expectEquals (bufferToSave (engine), 128);
+
+            auto setup = engine.getDeviceManager().getAudioDeviceSetup();
+            setup.bufferSize = 512;
+            expect (engine.getDeviceManager().setAudioDeviceSetup (setup, true).isEmpty());
+            expectEquals (runningBuffer (engine), 512);
+            expectEquals (bufferToSave (engine), 512);
+        }
+
+        beginTest ("the driver of a stand-in device never touches the saved device's buffer; Windows Audio keeps its pick");
+        {
+            AudioEngine engine;
+            auto type = std::make_unique<FakeType> ("ASIO", 2);
+            auto* driver = type.get();
+            engine.getDeviceManager().addAudioDeviceType (std::move (type));
+            engine.initialise (savedState ("ASIO", "Unplugged ASIO", "11", 32).get());
+            expect (currentFake (engine) != nullptr);          // the saved interface is away: the default one opened instead
+            driver->moveBuffer (*currentFake (engine), 128);
+            const auto saved = engine.createDeviceState();
+            expect (saved != nullptr && saved->getStringAttribute ("audioOutputDeviceName") == "Unplugged ASIO");
+            expectEquals (bufferToSave (engine), 32);
+
+            AudioEngine windows;
+            auto shared = std::make_unique<FakeType> ("Windows Audio", 2);
+            auto* mixer = shared.get();
+            windows.getDeviceManager().addAudioDeviceType (std::move (shared));
+            expect (windows.initialise (savedState ("Windows Audio", "Fake Windows Audio", "11", 512).get()).isEmpty());
+            mixer->moveBuffer (*currentFake (windows), 128);
+            expectEquals (bufferToSave (windows), 512);
         }
 
         beginTest ("a plain stereo Windows Audio device is left alone");
