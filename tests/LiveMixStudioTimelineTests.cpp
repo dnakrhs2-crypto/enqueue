@@ -165,11 +165,10 @@ juce::String fileNameIn (HWND dialog)
 /** The name the open dialog shows picked, then its 열기 (Enter). */
 bool acceptDialog (const juce::String& title, juce::String& picked)
 {
-    int tries = 0;
     return withDialog (title, [&] (HWND dialog)
     {
         picked = fileNameIn (dialog);
-        if (picked.isEmpty() && ++tries < 40) return false;
+        if (picked.isEmpty()) return false;   // the box is filled a moment after the dialog shows; an OK before that is lost (a busy PC)
         return PostMessageW (dialog, WM_COMMAND, IDOK, 0) != FALSE;
     });
 }

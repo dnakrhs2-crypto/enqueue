@@ -82,7 +82,6 @@ bool pumpUntil (const std::function<bool()>& done)
 bool acceptDialog (const juce::String& title, juce::String& picked)
 {
     bool acted = false;
-    int tries = 0;
     return pumpUntil ([&]
     {
         if (! acted)
@@ -106,7 +105,7 @@ bool acceptDialog (const juce::String& title, juce::String& picked)
                     wchar_t text[512] {};
                     if (edit != nullptr) GetWindowTextW (edit, text, 512);
                     picked = juce::String (text);
-                    if (picked.isNotEmpty() || ++tries >= 40)
+                    if (picked.isNotEmpty())   // the box is filled a moment after the dialog shows; an OK before that is lost (a busy PC)
                         acted = PostMessageW (dialog, WM_COMMAND, IDOK, 0) != FALSE;
                 }
             }
