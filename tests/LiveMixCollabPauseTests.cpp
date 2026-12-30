@@ -412,8 +412,8 @@ private:
             }
             if (! recovery && device < end && device > stop + duration + rate / 25 && device < stop + rate * 9 / 10)
                 frozen &= rawStats.trackingPpm == 0;
-            // The device is simulated, the take writer runs on a real thread.
-            if (device / (rate / 2) != (device + n) / (rate / 2)) juce::Thread::sleep (8);
+            if (device / (rate / 2) != (device + n) / (rate / 2))
+                st::StudioEngineTestAccess::waitForTakeWriter (mix.getStudio(), rate);
             device += n;
         }
         const auto q = controller.getTakeQuality (id);

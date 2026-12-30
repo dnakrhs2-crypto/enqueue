@@ -1,5 +1,6 @@
 #include "LiveMixCollabTestHelpers.h"
 #include "LiveMixSettings.h"
+#include "LiveMixStudioEngineTestAccess.h"
 #include "MixDocument.h"
 #include "livemix017/r5/RecorderChecks.h"
 #include "studio/StudioAudio.h"
@@ -218,6 +219,8 @@ private:
                 target = std::max (target, audio.getStats().targetMs);
                 if (now < 3 || ! initialTarget) initialTarget = audio.getStats().targetMs;
                 if (! mix.getStudio().isRecording()) break;
+                if (device / (rate / 2) != (device + count) / (rate / 2))
+                    st::StudioEngineTestAccess::waitForTakeWriter (mix.getStudio(), rate);
             }
             device += count;
         }

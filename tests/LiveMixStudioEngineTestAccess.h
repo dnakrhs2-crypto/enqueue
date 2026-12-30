@@ -1,5 +1,6 @@
 #pragma once
 #include "MixDocument.h"
+#include "livemix017/r5/RecorderChecks.h"
 #include <type_traits>
 
 namespace gocue::livemix::studio
@@ -20,6 +21,16 @@ struct StudioEngineTestAccess
         engine.renderPlaybackChunk (playback, n);
         engine.capturePartnerRaw (raw);
         engine.commitChunk (n);
+    }
+    // A simulated device renders minutes in seconds, but the take writer is a real thread behind a four second
+    // queue and holds back the partner's last second. Call this every half second of simulated audio: it waits
+    // until the files are at most two seconds behind, so a busy PC cannot fill the queue and end the take.
+    static void waitForTakeWriter (StudioEngine& engine, double rate)
+    {
+        std::vector<float> low, high;
+        for (const auto& take : engine.takesInProgress())
+            if (const auto due = take.second.length - (int) (2 * rate); due > 0)
+                recording::checks::waitFor ([&] { return engine.getPeaks().get (take.second.file, due - 1, 1, 1, 0, low, high); });
     }
     static void removeNullChannel (StudioEngine& e) { e.stopIfRecordingChannel (juce::Uuid::null()); }
 };
