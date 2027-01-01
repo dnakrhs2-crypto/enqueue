@@ -10,12 +10,20 @@
 
 namespace gocue::livemix
 {
+#if JUCE_MAC
+namespace AudioBackends { struct CoreAudioEndpoint; }
+#endif
 /** One producer (the graph) and one consumer (the output device). All storage and filter coefficients are
     prepared before either callback runs. start/stop require the producer to have been detached first. */
 class MonitorOutput : private juce::AudioIODeviceCallback
 {
 public:
-    MonitorOutput() = default;
+    explicit MonitorOutput ([[maybe_unused]] const MonitorOutput* previous = nullptr)
+    {
+       #if JUCE_MAC
+        if (previous != nullptr) automatic = previous->automatic;
+       #endif
+    }
     ~MonitorOutput() override;
     juce::String start (juce::AudioIODeviceType& type, const juce::String& outputName,
                         double inputRate, int inputPeriod, int preferredOutputPeriod = 0, double preferredOutputRate = 0.0);
@@ -32,6 +40,12 @@ public:
     std::uint64_t getOverruns() const noexcept { return overruns.load (std::memory_order_relaxed); }
     double getOutputSampleRate() const noexcept { return outputRate; }
     int getOutputPeriod() const noexcept { return outputPeriod; }
+   #if JUCE_MAC
+    bool needsClockUpdate (const AudioBackends::CoreAudioEndpoint&) const;
+    int getRequestedPeriod() const noexcept { return automatic.requested; }
+    /** Message thread only, with the producer detached. Keep the device open at the period it actually took. */
+    bool updateClock (const AudioBackends::CoreAudioEndpoint&);
+   #endif
     bool isRunning() const noexcept { return running.load (std::memory_order_acquire); }
     /** Message thread only, for the format shown by the UI. */
     juce::AudioIODevice* getDevice() const noexcept { return device.get(); }
@@ -61,6 +75,9 @@ private:
     void audioDeviceError (const juce::String&) override { requestRestart(); }
 
     std::unique_ptr<juce::AudioIODevice> device;
+   #if JUCE_MAC
+    struct { juce::String name; int requested = 0, limit = 0; } automatic;
+   #endif
     std::vector<float> fifo, outputScratch;
     std::vector<double> asrcStorage; // double alignment required by the shared C module
     lm_asrc* asrc = nullptr;

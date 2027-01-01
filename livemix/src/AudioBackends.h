@@ -17,7 +17,9 @@ struct CoreAudioEndpoint
     juce::uint32 id = 0;
     int channels = 0, bits = 0;
     bool floatingPoint = false;
-    double rate = 0;
+    double rate = 0; // physical stream format for display
+    double nominalRate = 0; // clock of the device I/O callback
+    int bufferFrames = 0, outputLatency = 0;
     void refreshFormat (bool input);
 };
 juce::Array<CoreAudioEndpoint> coreAudioEndpoints (bool input);

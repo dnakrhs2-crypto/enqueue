@@ -48,9 +48,30 @@ void CoreAudioEndpoint::refreshFormat (bool input)
     bits = 0;
     floatingPoint = false;
     rate = 0;
+    nominalRate = 0;
+    bufferFrames = outputLatency = 0;
     if (id == 0) return;
     const auto scope = input ? kAudioDevicePropertyScopeInput : kAudioDevicePropertyScopeOutput;
-    for (const auto stream : readList<AudioStreamID> (id, kAudioDevicePropertyStreams, scope))
+    const auto streams = readList<AudioStreamID> (id, kAudioDevicePropertyStreams, scope);
+    readProperty (id, kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal,
+                  &nominalRate, sizeof (nominalRate));
+    if (! input)
+    {
+        // JUCE's cached output latency includes one buffer, which may still
+        // have been the old size when reopen() sampled the device.
+        UInt32 frames = 0, latency = 0, safety = 0, streamLatency = 0;
+        if (readProperty (id, kAudioDevicePropertyBufferFrameSize, kAudioObjectPropertyScopeGlobal,
+                          &frames, sizeof (frames)) && frames > 0)
+        {
+            readProperty (id, kAudioDevicePropertyLatency, scope, &latency, sizeof (latency));
+            readProperty (id, kAudioDevicePropertySafetyOffset, scope, &safety, sizeof (safety));
+            if (! streams.empty())
+                readProperty (streams.front(), kAudioStreamPropertyLatency, scope, &streamLatency, sizeof (streamLatency));
+            bufferFrames = (int) frames;
+            outputLatency = (int) (latency + safety + frames + streamLatency);
+        }
+    }
+    for (const auto stream : streams)
     {
         AudioStreamBasicDescription format {};
         if (readProperty (stream, kAudioStreamPropertyPhysicalFormat, kAudioObjectPropertyScopeGlobal,
@@ -62,8 +83,7 @@ void CoreAudioEndpoint::refreshFormat (bool input)
             break;
         }
     }
-    if (rate <= 0.0)
-        readProperty (id, kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal, &rate, sizeof (rate));
+    if (rate <= 0.0) rate = nominalRate;
 }
 
 juce::Array<CoreAudioEndpoint> coreAudioEndpoints (bool input)
