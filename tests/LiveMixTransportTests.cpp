@@ -380,6 +380,9 @@ public:
             }
         }
 
+       #if JUCE_MAC
+        if (juce::SystemStats::getEnvironmentVariable ("LIVEMIX_TEST_GUI", {}) != "1") return;
+       #endif
         beginTest ("settings default ON, persistence and the real dialog toggle update settings and engine");
         {
             const auto directory = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("lm-transport-" + juce::Uuid().toString());

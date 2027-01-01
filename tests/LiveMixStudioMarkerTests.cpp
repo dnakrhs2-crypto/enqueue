@@ -191,7 +191,7 @@ struct Rig
     {
         settings.setRecordingOptions ({ recording::Format::wav, 320, temp.path.getFullPathName().toStdString() });
         doc.applyToEngine();
-        mix.prepare (48000, block);
+        mix.prepare (48000, block, juce::BigInteger (3));
         c.windowOpened();
         if (c.saveAs (temp.path.getChildFile ("Show.lmrec")).failed()) throw std::runtime_error ("test session");
     }
@@ -252,7 +252,7 @@ void StudioMarkerTests::controller()
     expect (c.writeMarkerTimeline (text).wasOk() && text.loadFileAsString() == c.getMarkerTimeline() && c.isDirty());
 
     beginTest ("markers follow the edit cursor in seconds when the device rate changes before the first take");
-    r.mix.prepare (96000, block);
+    r.mix.prepare (96000, block, juce::BigInteger (3));
     expect (c.getPlayhead() == 96000 && markers.front().position == 96000);
     expectEquals (c.getMarkerTimeline(), juce::String ("00:01 : New\r\n"));
     c.setReturnToStart (true);

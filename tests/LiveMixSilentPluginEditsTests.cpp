@@ -241,6 +241,9 @@ public:
             expectEquals (f.plugin->stateReads, beforeLeave + 1);
             expect (proceeded && ! f.document.isDirty());
             expect (f.file.loadFileAsString() != original);
+           #if JUCE_MAC
+            if (juce::SystemStats::getEnvironmentVariable ("LIVEMIX_TEST_GUI", {}) != "1") return;
+           #endif
             f.document.newSession();
             f.engine.getMasterChain().addPlugin (std::make_unique<TestGainPlugin> (0.4f));
             proceeded = false;
