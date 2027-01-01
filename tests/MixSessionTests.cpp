@@ -347,6 +347,34 @@ public:
             expectEquals (loaded.channels.front().chain.front().stateBase64, slot.stateBase64);
         }
 
+       #if JUCE_MAC
+        beginTest ("a Mac VST3 session lets Windows resolve the insert and reopens locally with the original description");
+        {
+            MixSession session;
+            session.addChannel();
+            PluginSlotState slot;
+            slot.name = "EQ";
+            slot.uniqueId = 42;
+            slot.fileOrIdentifier = "/Library/Audio/Plug-Ins/VST3/A & B/EQ.vst3";
+            slot.descriptionXml = R"(<PLUGIN name="EQ" format="VST3" file="/Library/Audio/Plug-Ins/VST3/A &amp; B/EQ.vst3" uniqueId="2a"/>)";
+            slot.stateBase64 = "AAEC";
+            session.channels.front().chain.push_back (slot);
+
+            const auto json = session.toJson();
+            const auto saved = juce::JSON::parse (json)["channels"][0]["chain"][0];
+            expectEquals (saved["fileOrIdentifier"].toString(), slot.fileOrIdentifier);
+            expectEquals (saved["description"].toString(), juce::String (R"(<PLUGIN name="EQ" format="VST3" file="" uniqueId="2a"/>)"));
+
+            MixSession loaded;
+            expect (MixSession::fromJson (json, loaded).wasOk());
+            const auto& restored = loaded.channels.front().chain.front();
+            expectEquals (restored.descriptionXml, slot.descriptionXml);
+            expectEquals (restored.fileOrIdentifier, slot.fileOrIdentifier);
+            expect (restored.slotId == slot.slotId && restored.stateBase64 == slot.stateBase64);
+            expectEquals (loaded.toJson(), json);
+        }
+       #endif
+
         beginTest ("device defaults and ASIO sanitisation retain one device for both directions");
         {
             MixSession session;

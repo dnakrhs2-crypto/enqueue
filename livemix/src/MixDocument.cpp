@@ -837,7 +837,11 @@ namespace
                 || ! juce::File::isAbsolutePath (saved.fileOrIdentifier))
                 return false;
             const juce::File savedModule (saved.fileOrIdentifier);
+           #if JUCE_MAC
+            if (! savedModule.isDirectory() || ! savedModule.hasFileExtension (".vst3")) return false;
+           #else
             if (! savedModule.existsAsFile()) return false;
+           #endif
             const auto key = PluginHost::keyFor (description);
             for (const auto& type : known)
                 if (PluginHost::keyFor (type) == key && host.isBundledPluginFile (type.fileOrIdentifier))
