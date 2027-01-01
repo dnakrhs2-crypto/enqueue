@@ -1,6 +1,9 @@
 #include "Localisation.h"
 #include "MonitorOutput.h"
 #include "MixModel.h"
+#if JUCE_MAC
+#include "AudioBackends.h"
+#endif
 
 #include <algorithm>
 #include <cmath>
@@ -53,13 +56,19 @@ juce::String MonitorOutput::start (juce::AudioIODeviceType& type, const juce::St
     const int wantedPeriod = preferredOutputPeriod > 0 ? preferredOutputPeriod : producerPeriod;
     const int originalPeriod = sizes.contains (wantedPeriod) ? wantedPeriod : device->getDefaultBufferSize();
     int period = originalPeriod;
+    int limit = originalPeriod;
     if (automaticPeriod)
     {
+       #if JUCE_MAC
+        // Only our own previous automatic reduction can be undone, up to the pre-adjustment size.
+        if (automatic.name == outputName && automatic.requested == preferredOutputPeriod)
+            limit = automatic.limit;
+       #endif
         // Match callback durations, including 44.1/48 kHz pairs. Never lengthen
         // an already shorter output period to match a larger input buffer.
         const double targetFrames = producerPeriod * rate / producerRate;
         for (const int size : sizes)
-            if (size > 0 && size <= originalPeriod
+            if (size > 0 && size <= limit
                 && std::abs (size - targetFrames) < std::abs (period - targetFrames))
                 period = size;
     }
@@ -86,8 +95,40 @@ juce::String MonitorOutput::start (juce::AudioIODeviceType& type, const juce::St
     if (startError.isNotEmpty()) return fail (startError);
     if (! device->isPlaying() || ! isRunning())
         return fail (tr ("모니터 장치를 시작하지 못했습니다."));
+   #if JUCE_MAC
+    // CoreAudio's reopen() deliberately reports the requested values, even after a successful start.
+    if (coreAudio && ! updateClock (AudioBackends::coreAudioEndpoint (outputName, false)))
+        return fail (tr ("모니터 장치를 시작하지 못했습니다."));
+    if (automaticPeriod) automatic = { outputName, period, limit };
+    else if (period != automatic.requested || automatic.name != outputName) automatic = {};
+   #endif
     return {};
 }
+
+#if JUCE_MAC
+bool MonitorOutput::needsClockUpdate (const AudioBackends::CoreAudioEndpoint& output) const
+{
+    return output.bufferFrames > 0 && output.nominalRate > 0.0
+        && (output.bufferFrames != outputPeriod || ! juce::approximatelyEqual (output.nominalRate, outputRate)
+            || ! juce::approximatelyEqual (latencyMs, 1000.0 * output.outputLatency / outputRate + getTargetMs()));
+}
+
+bool MonitorOutput::updateClock (const AudioBackends::CoreAudioEndpoint& output)
+{
+    if (! needsClockUpdate (output)) return true;
+    if (output.bufferFrames == outputPeriod && juce::approximatelyEqual (output.nominalRate, outputRate))
+        latencyMs = 1000.0 * output.outputLatency / outputRate + getTargetMs();
+    else
+    {
+        // CoreAudio stop() detaches and joins just the callback. Do not close/open the device
+        // or write the rejected size again. Both FIFO users are now detached.
+        device->stop();
+        prepare (inputRate, inputPeriod, output.nominalRate, output.bufferFrames, output.outputLatency);
+        device->start (this);
+    }
+    return device->isPlaying() && isRunning() && device->getLastError().isEmpty();
+}
+#endif
 
 void MonitorOutput::stop()
 {
@@ -291,6 +332,14 @@ void MonitorOutput::audioDeviceAboutToStart (juce::AudioIODevice* starting)
     // A driver format change requires a message-thread restart to rebuild the filter and storage.
     restartOutputRate.store (starting->getCurrentSampleRate(), std::memory_order_relaxed);
     restartOutputPeriod.store (starting->getCurrentBufferSizeSamples(), std::memory_order_relaxed);
+   #if JUCE_MAC
+    // Reattaching after a HAL read can still announce the original request.
+    if (starting->getTypeName() == "CoreAudio" && starting->isOpen())
+    {
+        running.store (! needsRestart(), std::memory_order_release);
+        return;
+    }
+   #endif
     if (! starting->isOpen() || starting->getCurrentSampleRate() != outputRate
         || starting->getCurrentBufferSizeSamples() != outputPeriod)
         requestRestart();

@@ -382,7 +382,7 @@ juce::String MixEngine::openDevice (const MixDevice& requested)
         if (missingOutput) return {};
         if (split)
         {
-            auto replacement = std::make_unique<MonitorOutput>();
+            auto replacement = std::make_unique<MonitorOutput> (monitor.get());
             const auto error = replacement->start (*type, wanted.output, previousInfo.sampleRate, previousInfo.bufferSize);
             if (error.isNotEmpty()) return error;
             monitor = std::move (replacement);
@@ -433,7 +433,7 @@ juce::String MixEngine::openDevice (const MixDevice& requested)
     if (error.isEmpty() && split)
     {
         auto* input = deviceManager.getCurrentAudioDevice();
-        monitor = std::make_unique<MonitorOutput>();
+        monitor = std::make_unique<MonitorOutput> (previousMonitor.get());
         if (! missingOutput)
         {
             auto outputError = monitor->start (*type, wanted.output, input->getCurrentSampleRate(), input->getCurrentBufferSizeSamples());
@@ -608,7 +608,12 @@ MixEngine::DeviceFormat MixEngine::getDeviceFormat() const
             update (*inputDevice, result.inputBits, result.inputDeviceRate, result.inputStreamRate);
         auto* output = isSplitMonitor() ? (monitor != nullptr ? monitor->getDevice() : nullptr) : inputDevice;
         if (output != nullptr && output->isOpen() && ! output->getActiveOutputChannels().isZero())
+        {
             update (*output, result.outputBits, result.outputDeviceRate, result.outputStreamRate);
+           #if JUCE_MAC
+            if (isSplitMonitor()) result.outputStreamRate = monitor->getOutputSampleRate();
+           #endif
+        }
         return result;
     }
     if (type.containsIgnoreCase ("ASIO"))
@@ -780,22 +785,53 @@ void MixEngine::timerCallback()
     // Consume only requests made before this attempt; input restarts during close/open must survive it.
     const bool inputRestart = monitorRestartRequested.exchange (false, std::memory_order_acq_rel);
     const auto retry = monitorRetryMs > 0 && juce::Time::getMillisecondCounterHiRes() >= monitorRetryMs;
-    if (! monitor->needsRestart() && ! inputRestart && ! retry) return;
+    const bool restart = monitor->needsRestart() || inputRestart || retry;
+   #if JUCE_MAC
+    // Some devices publish the new clock only after start. Keep using the last HAL snapshot
+    // until the next format refresh. A clock correction never reopens the input or the output.
+    if (! restart && (! monitor->isRunning() || ! monitor->needsClockUpdate (coreAudioOutput))) return;
+   #else
+    if (! restart) return;
+   #endif
 
     // Leave input DSP and OBS running throughout output close/open/start. A callback holding the old
     // pointer finishes normally; new callbacks skip monitor delivery until the replacement is ready.
     publishedMonitor.store (nullptr);
     if (monitorReaders.load() != 0)
     {
-        monitorRestartRequested.store (true, std::memory_order_release);
+        if (restart) monitorRestartRequested.store (true, std::memory_order_release);
+        else publishedMonitor.store (monitor.get());
         return; // retry on the next timer tick, never wait for the graph
     }
+   #if JUCE_MAC
+    if (! restart)
+    {
+        if (! monitor->updateClock (coreAudioOutput))
+        {
+            monitor->stop();
+            monitorRetryMs = juce::Time::getMillisecondCounterHiRes() + 1000.0;
+        }
+        publishCoreAudioMonitor();
+        return;
+    }
+   #endif
+    int period = 0;
+   #if JUCE_MAC
+    // JUCE can stop the output itself when its delayed hardware query catches up.
+    // Don't ask for the same rejected size while the producer is unchanged.
+    if (! retry && openedDevice.isCoreAudio() && input->getCurrentBufferSizeSamples() == monitor->getInputPeriod()
+        && juce::approximatelyEqual (input->getCurrentSampleRate(), monitor->getInputSampleRate()))
+    {
+        coreAudioOutput.refreshFormat (false);
+        const int actual = coreAudioOutput.bufferFrames > 0 ? coreAudioOutput.bufferFrames : monitor->getOutputPeriod();
+        if (actual != monitor->getRequestedPeriod()) period = actual;
+    }
+   #endif
     monitor->stop(); // join the output callback before reading its last announced format
-    // CoreAudio chooses again against the live clocks and current input period,
-    // including after a driver restart or wake. A rollback uses explicit values.
+    // Reconnection and input changes select by duration again. Rollback uses explicit values.
     const auto rate = openedDevice.isCoreAudio() ? 0.0 : monitor->getRestartOutputRate();
-    const auto period = openedDevice.isCoreAudio() ? 0 : monitor->getRestartOutputPeriod();
-    monitor = std::make_unique<MonitorOutput>();
+    if (! openedDevice.isCoreAudio()) period = monitor->getRestartOutputPeriod();
+    monitor = std::make_unique<MonitorOutput> (monitor.get());
     const auto error = monitor->start (*type, openedDevice.output, input->getCurrentSampleRate(), input->getCurrentBufferSizeSamples(), period, rate);
     if (openedDevice.isCoreAudio())
     {
