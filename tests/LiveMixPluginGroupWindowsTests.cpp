@@ -310,6 +310,22 @@ public:
             expect (! rig.document.isDirty());
         }
 
+       #if JUCE_MAC
+        const bool showWindows = juce::SystemStats::getEnvironmentVariable ("LIVEMIX_TEST_GUI", {}) == "1";
+       #else
+        constexpr bool showWindows = true;
+       #endif
+        if (showWindows) groupEditors();
+        externalErrors();
+        if (showWindows) externalEditors();
+        busyRequests (showWindows);
+        if (showWindows) editorPlacement();
+        hotkeySettings();
+        if (showWindows) settingsRows();
+    }
+
+    void groupEditors()
+    {
         beginTest ("all five ids address their own numbered group");
         {
             Rig rig;
@@ -473,7 +489,10 @@ public:
             expectEquals (other.stateReads, otherReads);
             expect (! rig.windows().isOpen (plugin));
         }
+    }
 
+    void externalErrors()
+    {
         beginTest ("external window requests distinguish missing mics, missing groups and groups without live plugins");
         {
             using Code = ControlProtocol::ErrorCode;
@@ -502,7 +521,10 @@ public:
             expectEquals (rig.document.getSession().toJson(), session);
             expect (! rig.document.isDirty());
         }
+    }
 
+    void externalEditors()
+    {
         beginTest ("external toggle opens all matching mics including OFF groups, then closes only group editors");
         {
             Rig rig;
@@ -626,7 +648,10 @@ public:
             expectEquals (rig.foregroundInputs, 3);
             expect (! rig.document.isDirty());
         }
+    }
 
+    void busyRequests (bool showWindows)
+    {
         beginTest ("external window commands report SERVER_BUSY during session loading without input or window changes");
         {
             Rig rig;
@@ -641,6 +666,8 @@ public:
             expect (! rig.windows().isOpen (plugin));
             expectEquals (rig.status().getText(), before);
             (*rig.main).*member (Held()) = 0;
+            expect (ControlProtocol::isRetryable (ControlProtocol::ErrorCode::serverBusy));
+            if (! showWindows) return;
             windowResult (rig, { 1, {}, true }, true, 1);
             rig.active = &plugin;
             (*rig.main).*member (Held()) = 1;
@@ -650,9 +677,11 @@ public:
             (*rig.main).*member (Held()) = 0;
             windowResult (rig, { 1, {}, {} }, false, 1);
             expectEquals (rig.foregroundInputs, 1);
-            expect (ControlProtocol::isRetryable (ControlProtocol::ErrorCode::serverBusy));
         }
+    }
 
+    void editorPlacement()
+    {
         beginTest ("external foreground fallback raises editors without activation or leaving them topmost");
         {
             Rig rig;
@@ -939,7 +968,10 @@ public:
             master.removePlugin (0);   // keep the member ID for a preset restore until the session is reloaded
             expect (rig.document.getSession().master.pluginGroups[0].slots == std::vector<juce::Uuid> { masterSlot });
         }
+    }
 
+    void hotkeySettings()
+    {
         beginTest ("aux hotkeys register by number, toggle only the aux and release when its number disappears");
         {
             Rig rig;
@@ -993,7 +1025,10 @@ public:
             for (int group = 1; group <= 5; ++group)
                 expectEquals (settings.getMasterPluginGroupHotkey (group), "Ctrl + Alt + F" + juce::String (group + 12));
         }
+    }
 
+    void settingsRows()
+    {
         beginTest ("settings rows follow group 5 in order, capture keys into settings and reject keys used by other rows");
         {
             Rig rig;

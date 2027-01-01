@@ -25,7 +25,12 @@
 #include <array>
 #include <cmath>
 #include <vector>
-#include <windows.h>
+#if JUCE_MAC
+ #include "LiveMixCollabPlatform.h"
+#else
+ #include <windows.h>
+#endif
+#include "LiveMixObsTestMapping.h"
 
 namespace gocue::tests
 {
@@ -75,7 +80,9 @@ namespace
         int getDefaultBufferSize() override { return 256; }
         juce::String open (const juce::BigInteger& ins, const juce::BigInteger& outs, double sr, int bs) override
         {
+           #if JUCE_WINDOWS
             juce::getWasapiExclusivePreferredFormat (record->openedBits, record->openedFloat);
+           #endif
             close();
             if (record->onOutputLifecycle) record->onOutputLifecycle();
             if (record->input == "Broken" || record->output == "Broken" || bs == 1024
@@ -150,7 +157,9 @@ namespace
         juce::AudioIODevice* createDevice (const juce::String& output, const juce::String& input) override
         {
             auto r = std::make_shared<MixDeviceRecord>();
+           #if JUCE_WINDOWS
             juce::getWasapiExclusivePreferredFormat (r->createdBits, r->createdFloat);
+           #endif
             r->input = input;
             r->output = output;
             r->asioOutputs = asioOutputs;
@@ -251,6 +260,7 @@ namespace
             manager.removeAudioDeviceType (manager.getAvailableDeviceTypes().getLast());
     }
 
+   #if JUCE_WINDOWS
     struct ScopedWasapiPreference
     {
         ScopedWasapiPreference() { juce::getWasapiExclusivePreferredFormat (bits, isFloat); }
@@ -258,6 +268,7 @@ namespace
         int bits = 0;
         bool isFloat = false;
     };
+   #endif
 }
 
 /** The LiveMix graph rendered offline with DC inputs: routing, sends, the ON/OFF ramp, meters. */
@@ -694,7 +705,7 @@ public:
                 enable (true);
 
                 expect (chain->getSlot (0).plugin.get() == instance);
-                expectEquals (references(), before);
+                expectEquals<juce::int64> (references(), before);
                 expectEquals (chain->getLatencySamples(), 768);
                 expect (chain->getSlot (0).faulted.load() == fails);
                 expectEquals (chain->takeNewFaults().size(), fails ? 1 : 0);
@@ -1434,8 +1445,10 @@ public:
 
     void runDeviceTests()
     {
+       #if JUCE_WINDOWS
         runBitDepthChoiceTests();
         runDeviceFormatTests();
+       #endif
         beginTest ("input-only rendering still advances channel/master meters and loudness");
         {
             MixEngine engine;
@@ -1599,12 +1612,16 @@ public:
                 const auto deadline = juce::Time::getMillisecondCounterHiRes() + 1500.0;
                 while (! engine.isMonitorRunning() && juce::Time::getMillisecondCounterHiRes() < deadline)
                 {
+                   #if JUCE_MAC
+                    collabtest::dispatchMessages (100);
+                   #else
                     MSG message;
                     while (PeekMessageW (&message, nullptr, 0, 0, PM_REMOVE))
                     {
                         TranslateMessage (&message);
                         DispatchMessageW (&message);
                     }
+                   #endif
                     juce::Thread::sleep (2);
                 }
                 expect (engine.isMonitorRunning());
@@ -1704,12 +1721,16 @@ public:
                     const auto deadline = juce::Time::getMillisecondCounterHiRes() + 500.0;
                     while (juce::Time::getMillisecondCounterHiRes() < deadline)
                     {
+                       #if JUCE_MAC
+                        collabtest::dispatchMessages (100);
+                       #else
                         MSG message;
                         while (PeekMessageW (&message, nullptr, 0, 0, PM_REMOVE))
                         {
                             TranslateMessage (&message);
                             DispatchMessageW (&message);
                         }
+                       #endif
                         for (auto* child : main.getChildren())
                             if (auto* label = dynamic_cast<juce::Label*> (child))
                                 stoppedStatus |= label->getText() == ko ("모니터 출력 멈춤 - 설정에서 출력 장치를 확인하세요");
@@ -1795,6 +1816,16 @@ public:
             expectWithinAbsoluteError (io.last (windows ? 4 : 0), 0.0f, 1.0e-6f);
         }
 
+       #if JUCE_MAC
+        // Even a mock called CoreAudio reaches the process microphone permission check.
+        if (juce::SystemStats::getEnvironmentVariable ("LIVEMIX_TEST_MIC_PERMISSION", {}) == "1")
+       #endif
+            runCoreAudioDeviceTests();
+        runDevicePreferences();
+    }
+
+    void runCoreAudioDeviceTests()
+    {
         beginTest ("CoreAudio starts offline, selects system defaults and preserves independent output pairs");
         {
             MixEngine engine;
@@ -1912,7 +1943,10 @@ public:
             expectEquals (restored.bufferSize, saved.bufferSize);
             expectEquals (restored.sampleRate, saved.sampleRate);
         }
+    }
 
+    void runDevicePreferences()
+    {
         beginTest ("startup fallback, type ordering and buffer rollback use only the fake device manager");
         {
             MixEngine engine;
@@ -1992,6 +2026,7 @@ public:
         }
     }
 
+   #if JUCE_WINDOWS
     void runBitDepthChoiceTests()
     {
         const ScopedWasapiPreference preference;
@@ -2258,6 +2293,8 @@ public:
         }
     }
 
+   #endif
+
     void runPanTests()
     {
         beginTest ("mono constant-power pan keeps centre at unity on both sides; stereo balance leaves the favoured side untouched");
@@ -2441,12 +2478,16 @@ public:
 
     static void dispatchMessages()
     {
+       #if JUCE_MAC
+        collabtest::dispatchMessages (100);
+       #else
         MSG message;
         while (PeekMessageW (&message, nullptr, 0, 0, PM_REMOVE))
         {
             TranslateMessage (&message);
             DispatchMessageW (&message);
         }
+       #endif
     }
 
     static juce::Button* button (juce::Component& component, const juce::String& text)
@@ -2623,12 +2664,10 @@ public:
             engine.getObsSender().setEnabled (true);
             struct Ring
             {
-                HANDLE handle = nullptr;
-                lm_obs_ring_header* header = nullptr;
-                ~Ring() { if (header != nullptr) UnmapViewOfFile (header); if (handle != nullptr) CloseHandle (handle); }
-            } ring;
-            ring.handle = OpenFileMappingW (FILE_MAP_READ, FALSE, mapping.toWideCharPointer());
-            if (ring.handle != nullptr) ring.header = static_cast<lm_obs_ring_header*> (MapViewOfFile (ring.handle, FILE_MAP_READ, 0, 0, 0));
+                explicit Ring (const juce::String& name) : view (name) {}
+                ObsTestMapping view;
+                const lm_obs_ring_header* header = static_cast<const lm_obs_ring_header*> (view.data);
+            } ring (mapping);
             expect (ring.header != nullptr);
             if (ring.header == nullptr) return;
             std::array<float, 1024> samples;
@@ -2782,6 +2821,7 @@ public:
 };
 static LiveMixRound9Tests liveMixRound9Tests;
 
+#if JUCE_WINDOWS
 class LiveMixDeviceUiTests : public juce::UnitTest
 {
 public:
@@ -4625,6 +4665,7 @@ public:
     }
 };
 static LiveMixDeviceUiTests liveMixDeviceUiTests;
+#endif
 
 class StudioInputPickerTests final : public juce::UnitTest
 {

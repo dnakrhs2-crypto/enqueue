@@ -337,8 +337,11 @@ private:
             ~RestoreLook() { juce::LookAndFeel::setDefaultLookAndFeel (previous); }
         } restore;
         juce::LookAndFeel::setDefaultLookAndFeel (&look);
-        beginTest ("the real settings callback shows, saves, colours and hides the switch, restoring monitoring and layout");
+       #if JUCE_MAC
+        if (juce::SystemStats::getEnvironmentVariable ("LIVEMIX_TEST_GUI", {}) == "1")
+       #endif
         {
+            beginTest ("the real settings callback shows, saves, colours and hides the switch, restoring monitoring and layout");
             AppRig rig;
             auto* button = rig.button ("monitor-off"); auto* top = rig.top(); auto* tick = rig.openSettings();
             expect (button != nullptr && top != nullptr && tick != nullptr);

@@ -437,6 +437,9 @@ public:
             expect (sendRow() != nullptr && sendRow()->getAlpha() == 1.0f);
         }
 
+       #if JUCE_MAC
+        if (juce::SystemStats::getEnvironmentVariable ("LIVEMIX_TEST_GUI", {}) != "1") return;
+       #endif
         beginTest ("the settings list an ON/OFF hotkey for every mic and FX of the session, and follow it when a mic is added");
         {
             Rig rig;

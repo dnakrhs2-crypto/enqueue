@@ -13,7 +13,12 @@
 #include <cmath>
 #include <map>
 #include <type_traits>
-#include <windows.h>
+#if JUCE_MAC
+ #include "LiveMixCollabPlatform.h"
+ #include <sys/resource.h>
+#else
+ #include <windows.h>
+#endif
 
 #include "LiveMixStudioEngineTestAccess.h"
 
@@ -67,12 +72,16 @@ bool dispatchUntil (const std::function<bool()>& done)
 {
     return recording::checks::waitFor ([&]
     {
+       #if JUCE_MAC
+        collabtest::dispatchMessages (100);
+       #else
         MSG message {};
         while (PeekMessageW (&message, nullptr, 0, 0, PM_REMOVE))
         {
             TranslateMessage (&message);
             DispatchMessageW (&message);
         }
+       #endif
         return done();
     }, 5000);
 }
@@ -432,6 +441,7 @@ void PartnerTests::recording()
     auto& d = r.directory;
     while (r.doc.getSession().channels.size() < MixSession::maxChannels)
         if (r.doc.addChannel().isNull()) break;
+    r.mix.prepare (48000, n, juce::BigInteger ((1 << MixSession::maxChannels) - 1));
     c.syncChannels();
     const auto mic = c.getSession().tracks.front().id;
     d.show ({ peer (2, "Native"), peer (3, "Web", true) });
@@ -662,7 +672,7 @@ void PartnerTests::failures()
     expect (c.record().isEmpty());
     r.chunk (r.raw (2));
     r.chunk (r.raw (2));
-    r.mix.prepare (48000, 128);
+    r.mix.prepare (48000, 128, juce::BigInteger (3));
     expect (dispatchUntil ([&] { return interrupted; }) && ! c.isRecording() && c.getPlayhead() == n * 2);
     expect (c.getSession().tracks.front().clips.size() == 1 && c.getSession().tracks.front().clips.front().length == n * 2);
     expect (r.track (2).clips.size() == 1 && matches (r.track (2).clips.front(), 0, 2, 2 * n, [&] (int ch, int i) {
@@ -678,6 +688,26 @@ void PartnerTests::failures()
     r.chunk (r.raw (2));
     expect (recording::checks::waitFor ([&] { return path.getSize() == header + n * 6; }, 5000));
     // Make only the next data write fail, leaving space for the writer's header update.
+   #if JUCE_MAC
+    // POSIX byte-range locks are advisory. Let this process write one byte of
+    // the next PCM block so the real stream encounters a short write.
+    struct rlimit saved {};
+    const bool haveLimit = ::getrlimit (RLIMIT_FSIZE, &saved) == 0;
+    expect (haveLimit);
+    if (! haveLimit) return;
+    auto limit = saved;
+    limit.rlim_cur = static_cast<rlim_t> (header + n * 6 + 1);
+    const bool limited = ::setrlimit (RLIMIT_FSIZE, &limit) == 0;
+    expect (limited);
+    if (! limited) return;
+    bool stopped = false;
+    {
+        const juce::ScopeGuard restore { [&] { expect (::setrlimit (RLIMIT_FSIZE, &saved) == 0); } };
+        r.chunk (r.raw (2));
+        stopped = dispatchUntil ([&] { return interrupted; }) && ! c.isRecording();
+    }
+    expect (stopped);
+   #else
     // The handle is to this test's own disposable file. No real disk is filled.
     auto handle = CreateFileW (path.getFullPathName().toWideCharPointer(), GENERIC_READ,
                                FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
@@ -696,6 +726,7 @@ void PartnerTests::failures()
         }
         CloseHandle (handle);
     }
+   #endif
     c.stop();
     expect (r.track (2).clips.size() == 2 && matches (r.track (2).clips.back(), n * 2, 2, n, [&] (int ch, int i) {
         return (ch ? r.right : r.left)[i];
@@ -715,6 +746,7 @@ void PartnerTests::failures()
 
 static PartnerTests partnerTests;
 
+#if JUCE_WINDOWS
 // The 레코딩 window's partner tracks for a design review: PNGs only when LIVEMIX_PARTNER_SHOTS_DIR names a folder.
 class PartnerShots final : public juce::UnitTest
 {
@@ -945,4 +977,5 @@ public:
 };
 
 static PartnerNoticeTests partnerNoticeTests;
+#endif
 }
