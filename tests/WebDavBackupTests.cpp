@@ -1,5 +1,9 @@
 #include "WebDavBackup.h"
 
+#if JUCE_MAC
+ #include "BackupServer.h"
+#endif
+
 #include <juce_core/juce_core.h>
 
 namespace gocue::tests
@@ -14,6 +18,17 @@ public:
 
     void runTest() override
     {
+       #if JUCE_MAC
+        beginTest ("the unpackaged Mac test executable has no server credentials");
+        {
+            const auto t = BackupServer::target (" probe_01 ", "local-only");
+            expect (! BackupServer::isConfigured());
+            expect (BackupServer::baseUrl().isEmpty() && BackupServer::share().isEmpty());
+            expect (t.baseUrl.isEmpty() && t.share.isEmpty() && t.user.isEmpty() && t.password.isEmpty());
+            expect (t.accountId == "probe_01" && t.accountPassword == "local-only");
+        }
+       #endif
+
         beginTest ("LiveMix accounts: ids, password hashes, the account file, the paths on the share");
         {
             expect (WebDavBackup::validateAccountId ("alice").isEmpty());
@@ -112,10 +127,10 @@ public:
 
         beginTest ("the backup address must be https://server[:port]; passwords are keyed by server and user");
         {
-            expect (WebDavBackup::validateBaseUrl ("https://parkdoomin.synology.me:5006").isEmpty());
+            expect (WebDavBackup::validateBaseUrl ("https://nas.example.invalid:5006").isEmpty());
             expect (WebDavBackup::validateBaseUrl (" https://nas.local:5006/ ").isEmpty());
-            expect (WebDavBackup::validateBaseUrl ("http://parkdoomin.synology.me:5005").isNotEmpty());   // no TLS: the password would travel in the clear
-            expect (WebDavBackup::validateBaseUrl ("parkdoomin.synology.me:5006").isNotEmpty());
+            expect (WebDavBackup::validateBaseUrl ("http://nas.example.invalid:5005").isNotEmpty());   // no TLS: the password would travel in the clear
+            expect (WebDavBackup::validateBaseUrl ("nas.example.invalid:5006").isNotEmpty());
             expect (WebDavBackup::validateBaseUrl ("https://").isNotEmpty());
             expect (WebDavBackup::validateBaseUrl ("https://nas.local:5006/LiveMix").isNotEmpty());   // the folder goes in its own field
             expect (WebDavBackup::validateBaseUrl ("").isNotEmpty());
@@ -140,8 +155,8 @@ public:
             expect (WebDavBackup::validateBaseUrl ("https://[1::2::3]").isNotEmpty());             // two compressions
             expect (WebDavBackup::validateBaseUrl ("https://[::ffff:192.168.001.1]:5006").isNotEmpty());   // a leading zero is not an octet
 
-            expectEquals (WebDavBackup::credentialKeyFor ("https://Parkdoomin.synology.me:5006/", " gom "), juce::String ("LiveMix/WebDAV/parkdoomin.synology.me:5006/gom"));
-            expect (WebDavBackup::credentialKeyFor ("https://a.example:5006", "gom") != WebDavBackup::credentialKeyFor ("https://b.example:5006", "gom"));
+            expectEquals (WebDavBackup::credentialKeyFor ("https://NAS.Example.invalid:5006/", " probe_01 "), juce::String ("LiveMix/WebDAV/nas.example.invalid:5006/probe_01"));
+            expect (WebDavBackup::credentialKeyFor ("https://a.example:5006", "probe_01") != WebDavBackup::credentialKeyFor ("https://b.example:5006", "probe_01"));
         }
 
         beginTest ("the WebDAV date form parses to UTC");
@@ -220,7 +235,7 @@ public:
 
             if (plus.size() == 1)
                 expectEquals (plus[0].name(), juce::String ("take+1 final.livemix"));
-            expect (WebDavBackup::credentialKeyFor ("https://a.example:5006", "gom") != WebDavBackup::credentialKeyFor ("https://a.example:5006", "lanna"));
+            expect (WebDavBackup::credentialKeyFor ("https://a.example:5006", "probe_01") != WebDavBackup::credentialKeyFor ("https://a.example:5006", "probe_02"));
         }
     }
 };
