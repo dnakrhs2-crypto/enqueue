@@ -353,6 +353,10 @@ public:
         if (const auto message = LoginItem::system().refreshAfterMove (*settings); message.isNotEmpty())
             juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon,
                                                     tr ("로그인할 때 LiveMix 실행"), message, tr ("확인"));
+
+        // The copy that quit started this one itself, not LaunchServices, so macOS has put another app in front.
+        if (restartAfterPid (getCommandLineParameters()))
+            juce::MessageManager::callAsync ([this] { if (getInstance() == this) showWindow(); });
        #endif
 
         Updater::Callbacks callbacks;
