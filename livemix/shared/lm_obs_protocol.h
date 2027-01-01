@@ -24,9 +24,10 @@
 #include <stdint.h>
 #include <string.h>
 
-#ifndef _WIN64
-#error LiveMix shared memory requires Windows x64
-#endif
+#if defined(__APPLE__) && defined(__LP64__)
+#include <time.h>
+#include <unistd.h>
+#elif defined(_WIN64)
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -35,6 +36,9 @@
 #endif
 #include <windows.h>
 #include <intrin.h>
+#else
+#error LiveMix shared memory requires Windows x64 or macOS 64-bit
+#endif
 
 #ifdef __cplusplus
 extern "C" {
@@ -83,6 +87,23 @@ LM_OBS_STATIC_ASSERT(sizeof(lm_obs_reader_slot) == 32, "reader slot ABI");
 LM_OBS_STATIC_ASSERT(offsetof(lm_obs_readers, slot) == 16, "reader counter alignment");
 LM_OBS_STATIC_ASSERT(sizeof(lm_obs_readers) == 528, "readers mapping ABI");
 
+#ifdef __APPLE__
+LM_OBS_STATIC_ASSERT(__atomic_always_lock_free(8, 0), "shared counters must be lock-free");
+
+static inline int64_t lm_obs_load_acquire(const volatile int64_t* value)
+{
+    return __atomic_load_n(value, __ATOMIC_ACQUIRE);
+}
+
+static inline void lm_obs_store_release(volatile int64_t* value, int64_t next)
+{
+    __atomic_store_n(value, next, __ATOMIC_RELEASE);
+}
+
+static inline int64_t lm_obs_ticks(void) { return (int64_t) clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
+static inline int64_t lm_obs_frequency(void) { return INT64_C(1000000000); }
+static inline uint32_t lm_obs_pid(void) { return (uint32_t) getpid(); }
+#else
 /* An aligned volatile load is atomic on Windows x64. Do not use a read/modify/
  * write interlocked operation for loads: the audio mapping is READ ONLY in OBS.
  * Full barriers also keep the PCM copy before the reader's final validation. */
@@ -102,6 +123,43 @@ static inline void lm_obs_store_release(volatile int64_t* value, int64_t next)
     InterlockedExchange64((volatile LONG64*) value, (LONG64) next);
 }
 
+static inline int64_t lm_obs_ticks(void)
+{
+    LARGE_INTEGER value;
+    QueryPerformanceCounter(&value);
+    return value.QuadPart;
+}
+
+static inline int64_t lm_obs_frequency(void)
+{
+    LARGE_INTEGER value;
+    QueryPerformanceFrequency(&value);
+    return value.QuadPart;
+}
+
+static inline uint32_t lm_obs_pid(void) { return GetCurrentProcessId(); }
+#endif
+
+/* On ARM a release store alone cannot order the following payload writes
+ * after the reservation (or odd metadata sequence). */
+static inline void lm_obs_begin_copy(volatile int64_t* marker, int64_t next)
+{
+    lm_obs_store_release(marker, next);
+#ifdef __APPLE__
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+#endif
+}
+
+static inline void lm_obs_end_read(void)
+{
+#ifdef __APPLE__
+    __atomic_thread_fence(__ATOMIC_ACQUIRE);
+#else
+    MemoryBarrier();
+    _ReadWriteBarrier();
+#endif
+}
+
 /* One writer; any number of independent readers. The writer publishes the end
  * of an upcoming copy BEFORE touching PCM. Otherwise a reader near the back of
  * the ring could copy overwritten samples while write_frames still described
@@ -117,7 +175,7 @@ static inline void lm_obs_write(lm_obs_ring_header* h, float* ring, const float*
     uint32_t i = frames > capacity ? frames - capacity : 0;
     if (frames == 0)
         return;
-    lm_obs_store_release((volatile int64_t*) h->reserved, end);
+    lm_obs_begin_copy((volatile int64_t*) h->reserved, end);
     for (; i < frames; ++i) {
         const size_t index = (size_t) ((uint64_t) (start + i) & (capacity - 1u)) * LM_OBS_CHANNELS;
         ring[index] = left[i];
@@ -134,7 +192,7 @@ static inline void lm_obs_write_silence(lm_obs_ring_header* h, float* ring, uint
     uint32_t i = frames > capacity ? frames - capacity : 0;
     if (frames == 0)
         return;
-    lm_obs_store_release((volatile int64_t*) h->reserved, end);
+    lm_obs_begin_copy((volatile int64_t*) h->reserved, end);
     for (; i < frames; ++i) {
         const size_t index = (size_t) ((uint64_t) (start + i) & (capacity - 1u)) * LM_OBS_CHANNELS;
         ring[index] = 0.0f;
@@ -170,8 +228,7 @@ static inline int32_t lm_obs_read(const lm_obs_ring_header* h, const float* ring
     memcpy(dst_interleaved, ring + (size_t) index * LM_OBS_CHANNELS, (size_t) first * LM_OBS_CHANNELS * sizeof(float));
     if (first < count)
         memcpy(dst_interleaved + (size_t) first * LM_OBS_CHANNELS, ring, (size_t) (count - first) * LM_OBS_CHANNELS * sizeof(float));
-    MemoryBarrier();
-    _ReadWriteBarrier();
+    lm_obs_end_read();
     written = lm_obs_load_acquire(&h->write_frames);
     reserved = lm_obs_load_acquire((const volatile int64_t*) h->reserved);
     if (written < start + count || written - start >= capacity || reserved - start >= capacity

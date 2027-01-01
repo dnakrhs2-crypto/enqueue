@@ -1,11 +1,20 @@
 #include "Localisation.h"
 #include "ObsPluginInstaller.h"
 
+#if JUCE_MAC
+#include <CoreFoundation/CoreFoundation.h>
+#include <Security/Security.h>
+#include <copyfile.h>
+#include <libproc.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#else
 #include <windows.h>
 #include <shlobj.h>
 #include <shellapi.h>
 #include <tlhelp32.h>
 #include <winternl.h>
+#endif
 #include <atomic>
 #include <vector>
 
@@ -15,10 +24,105 @@ namespace
 {
     using Result = ObsPluginInstaller::Result;
     using Roots = ObsPluginInstaller::Roots;
-    constexpr auto dllName = "livemix-obs.dll";
-
-    juce::String ko (const char* text) { return juce::String::fromUTF8 (text); }
     juce::String failure (const juce::String& reason) { return trf ("OBS 플러그인을 설치하지 못했습니다: {0}", reason); }
+
+   #if JUCE_MAC
+    juce::File installedPlugin (const Roots& roots)
+    {
+        return roots.programData.getChildFile ("obs-studio/plugins/livemix-obs.plugin");
+    }
+
+    // Read the on-disk plist every time. CFBundle caches the old version across a swap.
+    juce::uint64 bundleVersion (const juce::File& bundle, bool plugin)
+    {
+        juce::MemoryBlock bytes;
+        if (bundle == juce::File() || ! bundle.getChildFile ("Contents/Info.plist").loadFileAsData (bytes)) return 0;
+        auto data = CFDataCreateWithBytesNoCopy (nullptr, static_cast<const UInt8*> (bytes.getData()),
+                                                 (CFIndex) bytes.getSize(), kCFAllocatorNull);
+        if (data == nullptr) return 0;
+        auto plist = CFPropertyListCreateWithData (nullptr, data, kCFPropertyListImmutable, nullptr, nullptr);
+        CFRelease (data);
+        if (plist == nullptr) return 0;
+        juce::String version;
+        if (CFGetTypeID (plist) == CFDictionaryGetTypeID())
+        {
+            auto dict = static_cast<CFDictionaryRef> (plist);
+            const auto matches = [dict] (CFStringRef key, CFStringRef expected)
+            {
+                auto value = CFDictionaryGetValue (dict, key);
+                return value != nullptr && CFEqual (value, expected);
+            };
+            auto value = CFDictionaryGetValue (dict, CFSTR ("CFBundleShortVersionString"));
+            char text[64];
+            if ((! plugin || (matches (CFSTR ("CFBundleIdentifier"), CFSTR ("com.gomtwigim.livemix-obs"))
+                              && matches (CFSTR ("CFBundleExecutable"), CFSTR ("livemix-obs"))))
+                && value != nullptr && CFGetTypeID (value) == CFStringGetTypeID()
+                && CFStringGetCString (static_cast<CFStringRef> (value), text, sizeof (text), kCFStringEncodingUTF8))
+                version = juce::String::fromUTF8 (text);
+        }
+        CFRelease (plist);
+        const auto parts = juce::StringArray::fromTokens (version, ".", "");
+        if (parts.size() < 2 || parts.size() > 4) return 0;
+        juce::uint64 result = 0;
+        for (int i = 0; i < parts.size(); ++i)
+        {
+            if (parts[i].isEmpty() || ! parts[i].containsOnly ("0123456789") || parts[i].length() > 5
+                || parts[i].getIntValue() > 65535) return 0;
+            result |= juce::uint64 (parts[i].getIntValue()) << (48 - i * 16);
+        }
+        return result;
+    }
+
+    bool completePlugin (const juce::File& bundle)
+    {
+        if (bundle.isSymbolicLink() || ! bundle.getChildFile ("Contents/MacOS/livemix-obs").existsAsFile()) return false;
+        for (const auto* locale : { "en-US.ini", "ko-KR.ini" })
+            if (! bundle.getChildFile ("Contents/Resources/locale").getChildFile (locale).existsAsFile()) return false;
+        const auto path = bundle.getFullPathName();
+        auto url = CFURLCreateFromFileSystemRepresentation (nullptr, (const UInt8*) path.toRawUTF8(),
+                                                             (CFIndex) path.getNumBytesAsUTF8(), true);
+        if (url == nullptr) return false;
+        SecStaticCodeRef code = nullptr;
+        const auto status = SecStaticCodeCreateWithPath (url, kSecCSDefaultFlags, &code);
+        CFRelease (url);
+        if (status != errSecSuccess) return false;
+        const bool valid = SecStaticCodeCheckValidity (code, kSecCSCheckAllArchitectures, nullptr) == errSecSuccess;
+        CFRelease (code);
+        return valid;
+    }
+
+    juce::uint64 fileVersion (const juce::File& image)
+    {
+        return bundleVersion (image.getParentDirectory().getParentDirectory().getParentDirectory(), false);
+    }
+
+    std::vector<RunningObsDetector::Process> runningObsProcesses()
+    {
+        std::vector<RunningObsDetector::Process> processes;
+        const auto user = getuid();
+        const int bytes = proc_listpids (PROC_UID_ONLY, user, nullptr, 0);
+        if (bytes <= 0) return processes;
+        std::vector<pid_t> pids (size_t (bytes) / sizeof (pid_t) + 16);
+        const int count = proc_listpids (PROC_UID_ONLY, user, pids.data(), int (pids.size() * sizeof (pid_t)));
+        for (int i = 0; i < count / int (sizeof (pid_t)); ++i)
+        {
+            const auto pid = pids[(size_t) i];
+            char name[64], path[PROC_PIDPATHINFO_MAXSIZE];
+            if (proc_name (pid, name, sizeof (name)) <= 0 || std::strcmp (name, "OBS") != 0
+                || proc_pidpath (pid, path, sizeof (path)) <= 0) continue;
+            const auto image = juce::String::fromUTF8 (path);
+            proc_bsdinfo info {};
+            if (image.endsWith ("/Contents/MacOS/OBS")
+                && proc_pidinfo (pid, PROC_PIDTBSDINFO, 0, &info, sizeof (info)) == int (sizeof (info)))
+                processes.push_back ({ juce::File (image), (juce::uint32) pid,
+                                       info.pbi_start_tvsec * 1000000 + info.pbi_start_tvusec });
+        }
+        return processes;
+    }
+
+    juce::String processCommandLine (const RunningObsDetector::Process&) { return {}; } // No portable mode on macOS.
+   #else
+    constexpr auto dllName = "livemix-obs.dll";
 
     juce::String windowsError (DWORD error)
     {
@@ -259,6 +363,7 @@ namespace
             if (process.image.isAChildOf (directory)) return true;
         return false;
     }
+   #endif
 }
 
 bool ObsPluginInstaller::RunningObs::needsUpdate() const noexcept
@@ -277,6 +382,9 @@ juce::String ObsPluginInstaller::RunningObs::versionString() const
 ObsPluginInstaller::RunningObs ObsPluginInstaller::runningObsInfo (const juce::File& image, juce::uint64 version, const juce::String& commandLine)
 {
     RunningObs info { image, version, false };
+   #if JUCE_MAC
+    juce::ignoreUnused (commandLine);
+   #else
     if (commandLine.isNotEmpty())
     {
         int count = 0;
@@ -290,6 +398,7 @@ ObsPluginInstaller::RunningObs ObsPluginInstaller::runningObsInfo (const juce::F
     const auto root = image.getParentDirectory().getParentDirectory().getParentDirectory();
     for (const auto* marker : { "portable_mode", "obs_portable_mode", "portable_mode.txt", "obs_portable_mode.txt" })
         info.portable |= root.getChildFile (marker).existsAsFile();
+   #endif
     return info;
 }
 
@@ -323,6 +432,15 @@ const std::vector<ObsPluginInstaller::RunningObs>& RunningObsDetector::scan (dou
 ObsPluginInstaller::Roots ObsPluginInstaller::systemRoots()
 {
     Roots roots;
+   #if JUCE_MAC
+    const auto home = juce::File::getSpecialLocation (juce::File::userHomeDirectory);
+    roots.programData = home.getChildFile ("Library/Application Support");
+    roots.bundledPlugin = juce::File::getSpecialLocation (juce::File::currentApplicationFile)
+                             .getChildFile ("Contents/PlugIns/OBS/livemix-obs.plugin");
+    roots.obsInstallDir = juce::File ("/Applications/OBS.app");
+    if (! roots.obsInstallDir.isDirectory()) roots.obsInstallDir = home.getChildFile ("Applications/OBS.app");
+    roots.isObsRunning = [] { return ! runningObsProcesses().empty(); };
+   #else
     wchar_t* commonData = nullptr;
     if (SUCCEEDED (SHGetKnownFolderPath (FOLDERID_ProgramData, KF_FLAG_DONT_VERIFY, nullptr, &commonData)))
     {
@@ -344,9 +462,86 @@ ObsPluginInstaller::Roots ObsPluginInstaller::systemRoots()
     roots.bundledPlugin = juce::File::getSpecialLocation (juce::File::currentExecutableFile).getParentDirectory()
                              .getChildFile ("obs-plugin/livemix-obs");
     roots.isObsRunning = [directory = roots.obsInstallDir] { return obsRunningIn (directory); };
+   #endif
     return roots;
 }
 
+#if JUCE_MAC
+int ObsPluginInstaller::obsMajorVersion (const Roots& roots)
+{
+    return static_cast<int> (bundleVersion (roots.obsInstallDir, false) >> 48);
+}
+
+bool ObsPluginInstaller::isInstalledAndCurrent (const Roots& roots)
+{
+    const auto version = bundleVersion (roots.bundledPlugin, true);
+    if (! version || roots.programData == juce::File()) return false;
+    const auto target = installedPlugin (roots);
+    return bundleVersion (target, true) >= version && completePlugin (target);
+}
+
+ObsPluginInstaller::Result ObsPluginInstaller::install (const Roots& roots, juce::String& message)
+{
+    const auto& source = roots.bundledPlugin;
+    if (source == juce::File() || ! source.isDirectory())
+    {
+        message = failure (tr ("LiveMix에 포함된 플러그인 파일을 찾지 못했습니다. LiveMix를 다시 설치해 주세요."));
+        return Result::noBundledFiles;
+    }
+    const auto version = bundleVersion (source, true);
+    if (! version)
+    {
+        message = failure (tr ("포함된 플러그인의 버전 정보를 읽지 못했습니다."));
+        return Result::failed;
+    }
+    auto fail = [&message] (const juce::File& file, int error)
+    {
+        message = failure (file.getFullPathName() + ": " + juce::String::fromUTF8 (std::strerror (error)));
+        return Result::failed;
+    };
+    if (! completePlugin (source) || roots.programData == juce::File()) return fail (source, EINVAL);
+    const auto target = installedPlugin (roots);
+    const auto parent = target.getParentDirectory();
+    if (target.isSymbolicLink() || parent.isSymbolicLink() || parent.getParentDirectory().isSymbolicLink())
+        return fail (target, ELOOP);
+    const bool replace = target.exists();
+    if (replace)
+    {
+        const auto installed = bundleVersion (target, true);
+        if (! installed) return fail (target, EEXIST); // Unknown bundle or unrelated user data.
+        if (installed >= version && completePlugin (target))
+        {
+            message = tr ("OBS 플러그인이 이미 설치되어 있습니다.");
+            return Result::alreadyCurrent;
+        }
+        if (installed > version) return fail (target, EINVAL);
+    }
+
+    if (const auto result = parent.createDirectory(); result.failed())
+    {
+        message = failure (parent.getFullPathName() + ": " + result.getErrorMessage());
+        return Result::failed;
+    }
+    // Stage next to the destination. A single same-volume swap publishes the complete
+    // signed bundle and leaves the old one at our temporary path, even with OBS open.
+    const auto staging = parent.getChildFile (".livemix-" + juce::Uuid().toString());
+    if (::mkdir (staging.getFullPathName().toRawUTF8(), 0700) != 0) return fail (staging, errno);
+    const juce::ScopeGuard cleanup { [&] { staging.deleteRecursively(); } };
+    const auto copy = staging.getChildFile (target.getFileName());
+    const int error = roots.copyFile ? (int) roots.copyFile (source, copy)
+        : copyfile (source.getFullPathName().toRawUTF8(), copy.getFullPathName().toRawUTF8(), nullptr,
+                    COPYFILE_ALL | COPYFILE_RECURSIVE | COPYFILE_EXCL | COPYFILE_NOFOLLOW) == 0 ? 0 : errno;
+    if (error != 0) return fail (target, error);
+    if (bundleVersion (copy, true) != version || ! completePlugin (copy)) return fail (target, EIO);
+    const bool running = roots.isObsRunning && roots.isObsRunning();
+    if (renamex_np (copy.getFullPathName().toRawUTF8(), target.getFullPathName().toRawUTF8(),
+                    replace ? RENAME_SWAP : RENAME_EXCL) != 0)
+        return fail (target, errno);
+    message = running ? tr ("OBS 플러그인을 설치했습니다. OBS를 다시 시작하면 연결됩니다.")
+                      : tr ("OBS 플러그인을 설치했습니다. OBS를 켜고 소스(+)에서 'LiveMix'를 추가하세요.");
+    return running ? Result::installedRestartObs : Result::installed;
+}
+#else
 int ObsPluginInstaller::obsMajorVersion (const Roots& roots)
 {
     return static_cast<int> (fileVersion (roots.obsInstallDir.getChildFile ("bin/64bit/obs64.exe")) >> 48);
@@ -447,6 +642,8 @@ ObsPluginInstaller::Result ObsPluginInstaller::install (const Roots& roots, juce
     return running ? Result::installedRestartObs : Result::installed;
 }
 
+#endif
+
 bool ObsPluginInstaller::isInstallCommandLine (const juce::String& commandLine)
 {
     const juce::ArgumentList args ("LiveMix", commandLine);
@@ -530,6 +727,9 @@ ObsPluginInstaller::Result ObsPluginInstaller::readResult (const juce::File& fil
 
 ObsPluginInstaller::Result ObsPluginInstaller::installElevated (juce::String& message)
 {
+   #if JUCE_MAC
+    return install (systemRoots(), message); // Only the current user's OBS directory is supported.
+   #else
     // The caller owns a unique reply file even when runas uses another administrator's TEMP.
     const juce::TemporaryFile reply (".obs-install-result.txt");
     const auto report = reply.getFile();
@@ -568,5 +768,6 @@ ObsPluginInstaller::Result ObsPluginInstaller::installElevated (juce::String& me
     CloseHandle (execute.hProcess);
     if (waited != WAIT_OBJECT_0) return fileFailure (waitError, report, message);
     return readResult (report, message);
+   #endif
 }
 }

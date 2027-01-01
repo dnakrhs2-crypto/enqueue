@@ -1,4 +1,73 @@
 #include "ObsPluginInstaller.h"
+#if JUCE_MAC
+namespace gocue::tests
+{
+class LiveMixObsInstallerTests : public juce::UnitTest
+{
+public:
+    LiveMixObsInstallerTests() : juce::UnitTest ("LiveMix OBS installer", "LiveMix") {}
+    void runTest() override
+    {
+        using Installer = livemix::ObsPluginInstaller;
+        using Result = Installer::Result;
+        beginTest ("macOS user bundle, headless report and repeat installation");
+        auto roots = Installer::systemRoots();
+       #ifdef LM_OBS_TEST_PLUGIN
+        roots.bundledPlugin = juce::File (LM_OBS_TEST_PLUGIN);
+       #endif
+        const auto temp = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                              .getChildFile ("LiveMixObsInstall-" + juce::Uuid().toString());
+        roots.programData = temp.getChildFile ("Library/Application Support");
+        roots.isObsRunning = [] { return false; };
+        const juce::ScopeGuard cleanup { [&] { temp.deleteRecursively(); } };
+        const auto target = roots.programData.getChildFile ("obs-studio/plugins/livemix-obs.plugin");
+        const auto report = temp.getChildFile ("result file.txt");
+        const auto cmd = "--install-obs-plugin --result " + report.getFullPathName().quoted();
+        juce::String message;
+        bool reported = false;
+        expect (Installer::isInstallCommandLine (cmd));
+        expect (! Installer::isInstalledAndCurrent (roots));
+        const auto result = Installer::runInstallCommandLine (cmd, roots, message, reported);
+        expect (result == Result::installed, message);
+        if (result != Result::installed) return;
+        expect (reported && Installer::readResult (report, message) == Result::installed);
+        expect (target.getChildFile ("Contents/MacOS/livemix-obs").existsAsFile());
+        expect (Installer::isInstalledAndCurrent (roots));
+        expect (Installer::install (roots, message) == Result::alreadyCurrent);
+
+        beginTest ("a failed copy preserves an older plugin, other plugins and OBS settings");
+        const auto peer = target.getSiblingFile ("other.plugin");
+        const auto settings = roots.programData.getChildFile ("obs-studio/global.ini");
+        expect (peer.replaceWithText ("other") && settings.replaceWithText ("settings"));
+        const auto plist = target.getChildFile ("Contents/Info.plist");
+        const auto original = plist.loadFileAsString();
+        const auto start = original.upToFirstOccurrenceOf ("<key>CFBundleShortVersionString</key>", true, false);
+        const auto end = original.substring (start.length()).fromFirstOccurrenceOf ("</string>", false, false);
+        const auto old = start + "<string>0.1.0</string>" + end;
+        expect (plist.replaceWithText (old, false, false, "\n"));
+        expect (! Installer::isInstalledAndCurrent (roots));
+        roots.copyFile = [] (const auto&, const auto&) { return juce::uint32 (ENOSPC); };
+        expect (Installer::install (roots, message) == Result::failed);
+        expect (plist.loadFileAsString() == old);
+        roots.copyFile = {};
+        roots.isObsRunning = [] { return true; };
+        expect (Installer::install (roots, message) == Result::installedRestartObs);
+        expect (Installer::isInstalledAndCurrent (roots));
+        expect (peer.loadFileAsString() == "other" && settings.loadFileAsString() == "settings");
+        expectEquals (target.getParentDirectory().getNumberOfChildFiles (juce::File::findFilesAndDirectories), 2);
+
+        beginTest ("an unrelated bundle with the same file name is left alone");
+        const auto unrelated = original.replace ("com.gomtwigim.livemix-obs", "com.example.other");
+        expect (plist.replaceWithText (unrelated, false, false, "\n"));
+        expect (Installer::install (roots, message) == Result::failed);
+        expect (plist.loadFileAsString() == unrelated);
+        roots.bundledPlugin = temp.getChildFile ("missing.plugin");
+        expect (Installer::install (roots, message) == Result::noBundledFiles);
+    }
+};
+static LiveMixObsInstallerTests liveMixObsInstallerTests;
+}
+#else
 #include "../livemix/src/ui/MainComponent.h"
 #include "lm_obs_protocol.h"
 
@@ -655,3 +724,4 @@ public:
 };
 static LiveMixObsInstallerUiTests liveMixObsInstallerUiTests;
 }
+#endif

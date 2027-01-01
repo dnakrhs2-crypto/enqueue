@@ -2,6 +2,9 @@
 #include "lm_obs_protocol.h"
 
 #include <juce_core/juce_core.h>
+#if JUCE_MAC
+ #include "lm_obs_mac.h"
+#endif
 
 #include <algorithm>
 #include <array>
@@ -176,7 +179,7 @@ public:
             expectEquals ((juce::int64) read, (juce::int64) 480); // errors leave resync policy to the reader
             read = ring.header.write_frames - 1440;
             expectEquals ((int) lm_obs_read (&ring.header, ring.pcm.data(), 1, &read, output.data(), 480), 480);
-            ++ring.header.epoch;
+            lm_obs_store_release (&ring.header.epoch, lm_obs_load_acquire (&ring.header.epoch) + 1);
             const auto before = read;
             expectEquals ((int) lm_obs_read (&ring.header, ring.pcm.data(), 1, &read, output.data(), 480), -1);
             expectEquals ((juce::int64) read, (juce::int64) before);
@@ -185,13 +188,24 @@ public:
         beginTest ("reads work on a read-only mapping and reject an overwrite before it is committed");
         {
             RingStorage initial;
+           #if JUCE_MAC
+            const auto name = "LiveMix.Asrc." + juce::Uuid().toString();
+            auto* mapping = lm_obs_mac_open (name.toWideCharPointer(), initial.header.mapping_bytes, LM_OBS_WRITE);
+           #else
             const auto mapping = CreateFileMappingW (INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0,
                                                      initial.header.mapping_bytes, nullptr); // unnamed, never a real OBS mapping
+           #endif
             expect (mapping != nullptr);
             if (mapping != nullptr)
             {
+               #if JUCE_MAC
+                auto* other = lm_obs_mac_open (name.toWideCharPointer(), initial.header.mapping_bytes, LM_OBS_READ);
+                auto* writer = static_cast<lm_obs_ring_header*> (mapping->data);
+                const auto* reader = other ? static_cast<const lm_obs_ring_header*> (other->data) : nullptr;
+               #else
                 auto* writer = static_cast<lm_obs_ring_header*> (MapViewOfFile (mapping, FILE_MAP_WRITE, 0, 0, 0));
                 const auto* reader = static_cast<const lm_obs_ring_header*> (MapViewOfFile (mapping, FILE_MAP_READ, 0, 0, 0));
+               #endif
                 expect (writer != nullptr && reader != nullptr);
                 if (writer != nullptr && reader != nullptr)
                 {
@@ -208,9 +222,14 @@ public:
                     expectEquals ((int) lm_obs_read (reader, readPcm, 1, &read, output.data(), 480), -1);
                     expectEquals ((juce::int64) read, (juce::int64) 0);
                 }
+               #if JUCE_MAC
+                lm_obs_mac_close (other);
+                lm_obs_mac_close (mapping);
+               #else
                 if (reader != nullptr) UnmapViewOfFile (reader);
                 if (writer != nullptr) UnmapViewOfFile (writer);
                 CloseHandle (mapping);
+               #endif
             }
         }
 

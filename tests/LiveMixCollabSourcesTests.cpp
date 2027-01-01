@@ -4,7 +4,7 @@
 #include "lm_obs_protocol.h"
 #include <chrono>
 #include <thread>
-#include <windows.h>
+#include "LiveMixObsTestMapping.h"
 #if defined (_DEBUG)
 #include <crtdbg.h>
 #endif
@@ -59,12 +59,7 @@ RosterSnapshot room (std::initializer_list<uint32_t> ids = { 1, 2, 3 }, uint32_t
 }
 struct RingView
 {
-    explicit RingView (const juce::String& name)
-    {
-        handle = OpenFileMappingW (FILE_MAP_READ, FALSE, name.toWideCharPointer());
-        if (handle != nullptr) header = static_cast<lm_obs_ring_header*> (MapViewOfFile (handle, FILE_MAP_READ, 0, 0, 0));
-    }
-    ~RingView() { if (header != nullptr) UnmapViewOfFile (header); if (handle != nullptr) CloseHandle (handle); }
+    explicit RingView (const juce::String& name) : mapping (name) {}
     int64_t frames() const { return lm_obs_load_acquire (&header->write_frames); }
     bool matches (const c::AudioSourceView& source, int count) const
     {
@@ -78,8 +73,8 @@ struct RingView
         }
         return true;
     }
-    HANDLE handle = nullptr;
-    lm_obs_ring_header* header = nullptr;
+    ObsTestMapping mapping;
+    const lm_obs_ring_header* header = static_cast<const lm_obs_ring_header*> (mapping.data);
 };
 bool silent (const c::AudioSourceView& source, int frames = 120)
 {
