@@ -5,6 +5,8 @@
 #include "ui/Widgets.h"
 
 #include <juce_audio_basics/juce_audio_basics.h>
+#include <map>
+#include <set>
 
 namespace gocue::livemix
 {
@@ -69,6 +71,46 @@ public:
             expect (GlobalHotkeys::reasonToRefuse (juce::KeyPress (juce::KeyPress::escapeKey)).isNotEmpty());
         }
 
+       #if JUCE_MAC
+        beginTest ("Mac hotkeys preserve the physical A key, modifier flags and number pad across settings");
+        {
+            using Key = juce::KeyPress;
+            unsigned int modifiers = 0, position = 0;
+            std::set<unsigned int> positions;
+            auto check = [&] (int code)
+            {
+                const Key key (code, juce::ModifierKeys::ctrlModifier | juce::ModifierKeys::altModifier, 0);
+                const auto saved = Key::createFromDescription (key.getTextDescription());
+                expect (saved == key);
+                expect (GlobalHotkeys::toMacHotkey (saved, modifiers, position));
+                expect (positions.insert (position).second);
+                expect (GlobalHotkeys::fromMacKeyCode (Key ('?', key.getModifiers(), 0), position) == key);
+            };
+            for (int i = 'A'; i <= 'Z'; ++i) check (i);
+            for (int i = '0'; i <= '9'; ++i) check (i);
+            for (int i = Key::numberPad0; i <= Key::numberPad9; ++i) check (i);
+            for (int i = Key::F1Key; i <= Key::F20Key; ++i) check (i);
+            check (Key::spaceKey);
+            for (const auto& [name, expected] : std::map<juce::String, unsigned int> {
+                    { "command", 0x100 }, { "shift", 0x200 }, { "option", 0x800 }, { "ctrl", 0x1000 } })
+            {
+                const auto key = Key::createFromDescription (name + " + A");
+                expectEquals (Key::createFromDescription (key.getTextDescription()).getModifiers().getRawFlags(),
+                              key.getModifiers().getRawFlags());
+                expect (GlobalHotkeys::toMacHotkey (key, modifiers, position));
+                expectEquals ((int) modifiers, (int) expected);
+                expectEquals ((int) position, 0);
+            }
+            expectEquals (GlobalHotkeys::displayName ("ctrl + shift + option + command + M"),
+                          juce::String::fromUTF8 ("⌃⌥⇧⌘M"));
+            expect (GlobalHotkeys::reasonToRefuse (Key::createFromDescription ("command + M")).isEmpty());
+            expect (GlobalHotkeys::reasonToRefuse (Key::createFromDescription ("command + S")).isNotEmpty());
+            expect (GlobalHotkeys::reasonToRefuse (Key::createFromDescription ("command + shift + S")).isNotEmpty());
+            expect (GlobalHotkeys::reasonToRefuse (Key::createFromDescription ("ctrl + S")).isEmpty());
+            expect (GlobalHotkeys::reasonToRefuse (Key::createFromDescription ("F24")).isNotEmpty());
+        }
+       #endif
+
         beginTest ("Ctrl / Alt + a number pad digit is taken as the number pad key, not the top row's digit");
         {
             // With Ctrl or Alt held Windows sends no character for a number pad digit, and JUCE then names the key after
@@ -93,11 +135,16 @@ public:
             };
 
             const juce::KeyPress altNine ('9', juce::ModifierKeys::altModifier, 0);   // what JUCE hands over for either 9
-            expectEquals (capture (numpad0 + 9, altNine), juce::String ("alt + numpad 9"));
-            expectEquals (capture ('9', altNine), juce::String ("alt + 9"));   // the top row stays the top row
+           #if JUCE_MAC
+            const juce::String option = "option";
+           #else
+            const juce::String option = "alt";
+           #endif
+            expectEquals (capture (numpad0 + 9, altNine), option + " + numpad 9");
+            expectEquals (capture ('9', altNine), option + " + 9");   // the top row stays the top row
             expectEquals (capture (numpad0, juce::KeyPress ('0', juce::ModifierKeys::ctrlModifier, 0)), juce::String ("ctrl + numpad 0"));
             expectEquals (capture (numpad0 + 8, juce::KeyPress ('8', juce::ModifierKeys::ctrlModifier | juce::ModifierKeys::altModifier, 0)),
-                          juce::String ("ctrl + alt + numpad 8"));
+                          "ctrl + " + option + " + numpad 8");
             expectEquals (capture (numpad0 + 9, juce::KeyPress (juce::KeyPress::numberPad9, juce::ModifierKeys(), '9')),
                           juce::String ("numpad 9"));   // the number pad alone came named right already
 

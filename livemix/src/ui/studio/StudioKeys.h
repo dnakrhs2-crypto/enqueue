@@ -30,6 +30,9 @@ inline bool windowUsesKey (const juce::KeyPress& key)
     constexpr int ctrl = juce::ModifierKeys::commandModifier, shift = juce::ModifierKeys::shiftModifier,
                   alt = juce::ModifierKeys::altModifier;
     const Key keys[] = { Key (Key::spaceKey), Key (Key::returnKey), Key (Key::deleteKey), Key (Key::backspaceKey),
+                        #if JUCE_MAC
+                         Key ('q', ctrl, 0), Key ('h', ctrl, 0), Key ('w', ctrl, 0),
+                        #endif
                          Key ('g', 0, 0), Key ('h', 0, 0), Key ('[', ctrl | alt, 0), Key (']', ctrl | alt, 0),
                          Key ('n', ctrl, 0), Key ('s', ctrl, 0), Key ('s', ctrl | shift, 0), Key ('c', ctrl, 0),
                          Key ('e', ctrl, 0), Key ('x', ctrl, 0), Key ('v', ctrl, 0), Key ('z', ctrl, 0),

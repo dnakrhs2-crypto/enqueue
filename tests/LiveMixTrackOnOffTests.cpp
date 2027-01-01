@@ -481,9 +481,10 @@ public:
                     if (studioKey != nullptr)
                     {
                         // the recording window's own keys stay its own; a key no one uses is fine
-                        constexpr int ctrlAlt = juce::ModifierKeys::ctrlModifier | juce::ModifierKeys::altModifier;
+                        constexpr int command = juce::ModifierKeys::commandModifier;
+                        constexpr int commandAlt = command | juce::ModifierKeys::altModifier;
                         for (const auto& taken : { juce::KeyPress (juce::KeyPress::spaceKey), juce::KeyPress ('G'), juce::KeyPress ('H'),
-                                                   juce::KeyPress ('S', juce::ModifierKeys::ctrlModifier, 0), juce::KeyPress (']', ctrlAlt, 0),
+                                                   juce::KeyPress ('S', command, 0), juce::KeyPress (']', commandAlt, 0),
                                                    juce::KeyPress (juce::KeyPress::deleteKey) })
                             expect (studioKey->validate (taken) == tr ("다른 핫키가 쓰는 키입니다."));
                         expect (studioKey->validate (juce::KeyPress (juce::KeyPress::F9Key)).isEmpty());

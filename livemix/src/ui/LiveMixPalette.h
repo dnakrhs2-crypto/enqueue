@@ -1,6 +1,9 @@
 #pragma once
 
 #include <juce_graphics/juce_graphics.h>
+#if JUCE_MAC
+ #include "Localisation.h"
+#endif
 
 namespace gocue::livemix::Palette
 {
@@ -37,4 +40,42 @@ namespace gocue::livemix
 /** Every text size in the app goes through this: gom (2026-09-04) wanted the whole UI's text larger. */
 constexpr float textScale = 1.2f;
 inline float pt (float size) noexcept { return size * textScale; }
+
+#if JUCE_MAC
+constexpr float japaneseFontScale = 0.93f;
+constexpr float englishFontScale = 0.97f;
+constexpr float windowsLineHeight = 1.329f;
+
+inline float macFontScale (const juce::String& family)
+{
+    if (currentLanguage() == Language::ja)
+        return japaneseFontScale;
+    return currentLanguage() == Language::en && family == "Helvetica Neue" ? englishFontScale : 1.0f;
+}
+
+inline juce::FontOptions macFontOptions (juce::FontOptions options, float points)
+{
+    if (currentLanguage() == Language::ja)
+        options = options.withFeatureEnabled ("palt");
+
+    // Hiragino lacks Hangul. Apple SD Gothic Neo also covers kana, so put it
+    // second even in English and Korean sessions with Japanese track names.
+    return options.withPointHeight (points * macFontScale (options.getName()))
+                  .withFallbacks ({ "Hiragino Sans", "Apple SD Gothic Neo" });
+}
+#endif
+
+inline juce::FontOptions uiFontOptions (float height, int style = juce::Font::plain)
+{
+    const juce::FontOptions options (height, style);
+   #if JUCE_MAC
+    // Keep JUCE's original line box for layout, independent of the face used for each glyph.
+    const auto family = uiTypefaceFor (currentLanguage());
+    const float ratio = windowsLineHeight / macFontScale (family);
+    return macFontOptions (options.withName (family), height / windowsLineHeight)
+        .withAscentOverride (ratio * 0.8f).withDescentOverride (ratio * 0.2f);
+   #else
+    return options;
+   #endif
+}
 } // namespace gocue::livemix

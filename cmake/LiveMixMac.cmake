@@ -2,13 +2,14 @@
 # remote server and platform SDK discovery stay in the Windows build.
 option(LIVEMIX_HOST_AU "Host Audio Units in addition to VST3" OFF)
 set(GOCUE_HAS_WINSPARKLE 0)
-set(GOCUE_EDDSA_PUBLIC_KEY "")
+include("${CMAKE_CURRENT_LIST_DIR}/LiveMixSparkle.cmake")
 add_library(LiveMixCoreAudio INTERFACE)
 target_sources(LiveMixCoreAudio INTERFACE livemix/src/AudioBackendsMac.mm)
 target_link_libraries(LiveMixCoreAudio INTERFACE "-framework AVFoundation" "-framework CoreAudio")
 set(_livemix_mac_app_options
     BUNDLE_ID com.gomtwigim.LiveMix
-    PLIST_TO_MERGE "<plist><dict><key>LSMinimumSystemVersion</key><string>${CMAKE_OSX_DEPLOYMENT_TARGET}</string></dict></plist>"
+    ${_livemix_mac_build_option}
+    PLIST_TO_MERGE "<plist><dict><key>LSMinimumSystemVersion</key><string>${CMAKE_OSX_DEPLOYMENT_TARGET}</string>${_livemix_sparkle_plist}</dict></plist>"
     MICROPHONE_PERMISSION_ENABLED TRUE
     MICROPHONE_PERMISSION_TEXT "LiveMix uses microphone input for mixing, recording and live broadcasts."
     LOCAL_NETWORK_PERMISSION_ENABLED TRUE
@@ -71,7 +72,11 @@ set_target_properties(LiveMixLame PROPERTIES
     IMPORTED_LOCATION "${_livemix_lame_dylib}"
     INTERFACE_INCLUDE_DIRECTORIES "${LIVEMIX_LAME_ROOT}/include")
 
+include("${CMAKE_CURRENT_LIST_DIR}/LiveMixDesktopMac.cmake")
+
 function(livemix_sign_mac_app target)
+    livemix_link_sparkle(${target})
+    livemix_configure_desktop(${target})
     # Console tests keep CMake's build rpath to the SDK. The app must travel
     # independently and be signed after its nested library is in place.
     set_target_properties(${target} PROPERTIES BUILD_WITH_INSTALL_RPATH TRUE

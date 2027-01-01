@@ -6,6 +6,9 @@
 #include "GlobalHotkeys.h"
 #include "Widgets.h"
 #include "studio/StudioKeys.h"
+#if JUCE_MAC
+ #include "desktop/LoginItem.h"
+#endif
 
 #include <algorithm>
 #include <cmath>
@@ -161,10 +164,16 @@ namespace
             bitDepthDetail.setColour (juce::Label::textColourId, Palette::text);
             bitDepthWarning.setColour (juce::Label::textColourId, Palette::meterYellow);
             soundSettingsButton.setComponentID ("windows-sound-settings");
+           #if JUCE_MAC
+            soundSettingsButton.setButtonText (tr ("오디오 MIDI 설정..."));
+           #else
             soundSettingsButton.setButtonText (tr ("윈도우 소리 설정..."));
+           #endif
             soundSettingsButton.onClick = []
             {
-               #if JUCE_WINDOWS
+               #if JUCE_MAC
+                juce::File ("/System/Applications/Utilities/Audio MIDI Setup.app").startAsProcess();
+               #elif JUCE_WINDOWS
                 juce::File::getSpecialLocation (juce::File::windowsSystemDirectory).getChildFile ("control.exe").startAsProcess ("mmsys.cpl,,1");
                #endif
             };
@@ -189,6 +198,20 @@ namespace
                     if (trayChanged) trayChanged();
                 };
             };
+           #if JUCE_MAC
+            toggle (minimiseToTray, tr ("최소화하면 메뉴 막대로 (창은 사라지고 소리는 계속)"), settings.getMinimiseToTray(), traySetting (&LiveMixSettings::setMinimiseToTray));
+            toggle (closeAsk, tr ("닫을 때 물어보기 (종료할지 메뉴 막대로 갈지)"), settings.getCloseAsk(), traySetting (&LiveMixSettings::setCloseAsk));
+            toggle (closeToTray, tr ("물어보지 않을 때: 메뉴 막대로 (끄면 종료)"), settings.getCloseToTray(), traySetting (&LiveMixSettings::setCloseToTray));
+            toggle (startWithWindows, tr ("로그인할 때 LiveMix 실행"), LoginItem::system().enabled(), [this] (bool on)
+            {
+                auto& login = LoginItem::system();
+                const auto error = login.setEnabled (settings, on);
+                startWithWindows.setToggleState (login.enabled(), juce::dontSendNotification);
+                if (error.isNotEmpty())
+                    juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon,
+                                                            startWithWindows.getButtonText(), error, tr ("확인"));
+            });
+           #else
             toggle (minimiseToTray, tr ("최소화하면 트레이로 (창은 사라지고 소리는 계속)"), settings.getMinimiseToTray(), traySetting (&LiveMixSettings::setMinimiseToTray));
             toggle (closeAsk, tr ("닫을 때 물어보기 (종료할지 트레이로 갈지)"), settings.getCloseAsk(), traySetting (&LiveMixSettings::setCloseAsk));
             toggle (closeToTray, tr ("물어보지 않을 때: 트레이로 (끄면 종료)"), settings.getCloseToTray(), traySetting (&LiveMixSettings::setCloseToTray));
@@ -197,6 +220,7 @@ namespace
                 settings.setStartWithWindows (on);
                 SettingsDialog::setStartWithWindows (on);
             });
+           #endif
             toggle (skipWhenOff, tr ("꺼진 마이크는 플러그인도 멈춤"), settings.getSkipPluginsWhenOff(), [this] (bool on)
             {
                 settings.setSkipPluginsWhenOff (on);
@@ -226,7 +250,11 @@ namespace
             addAndMakeVisible (recordingCaption);
             styleCaption (hotkeyCaption, tr ("전역 핫키"));
             addAndMakeVisible (hotkeyCaption);
+           #if JUCE_MAC
+            styleCaption (hotkeyNote, tr ("LiveMix가 최소화되거나 메뉴 막대에 있어도 듣는 전역 핫키입니다. 그동안 다른 프로그램은 그 키를 받지 못하니 Control+Option 조합을 권합니다. F 키(F9 등)는 맥 키보드에서 fn과 함께 눌러야 할 수 있습니다. '전체 뮤트'는 위쪽 막대의 '마이크 뮤트'·'FX 뮤트' 버튼과 같이 모든 마이크·FX를 뮤트합니다. 뮤트그룹의 대상은 각 마이크 카드와 FX의 '뮤트그룹' 칩으로 고릅니다. ON/OFF 핫키는 그 번호의 마이크·FX 하나만 켜고 끕니다 (다른 세션에서도 같은 번호). '창 숨기기/불러오기'는 창을 메뉴 막대로 숨기거나 다시 불러옵니다. 플러그인 그룹 핫키는 그 번호의 그룹을 마이크 전체에서 한꺼번에 껐다 켭니다 (그룹은 채널의 '체인 열기' 옆에서 만듭니다)."));
+           #else
             styleCaption (hotkeyNote, tr ("LiveMix가 최소화·트레이 상태여도 듣는 전역 핫키입니다. 그동안 다른 프로그램은 그 키를 받지 못하니 F 키(F9 등)나 Ctrl+Alt 조합을 권합니다. '전체 뮤트'는 위쪽 막대의 '마이크 뮤트'·'FX 뮤트' 버튼과 같이 모든 마이크·FX를 뮤트합니다. 뮤트그룹의 대상은 각 마이크 카드와 FX의 '뮤트그룹' 칩으로 고릅니다. ON/OFF 핫키는 그 번호의 마이크·FX 하나만 켜고 끕니다 (다른 세션에서도 같은 번호). '창 숨기기/불러오기'는 창을 트레이로 숨기거나 다시 불러옵니다. 플러그인 그룹 핫키는 그 번호의 그룹을 마이크 전체에서 한꺼번에 껐다 켭니다 (그룹은 채널의 '체인 열기' 옆에서 만듭니다)."));
+           #endif
             // a sentence of its own: the long note above keeps its row in the translation table
             hotkeyNote.setText (hotkeyNote.getText() + " " + tr ("플러그인 그룹 화면 핫키는 그 번호의 그룹에 넣은 플러그인의 화면을 열고 닫습니다."),
                                 juce::dontSendNotification);
@@ -704,7 +732,11 @@ namespace
             auto* device = engine.getDeviceManager().getCurrentAudioDevice();
             const auto text = DeviceFormatText::settings (format, current, device != nullptr && device->hasControlPanel());
             bitDepthCombo.setVisible (shownType == "Windows Audio (Exclusive Mode)");
+           #if JUCE_MAC
+            soundSettingsButton.setVisible (true);
+           #else
             soundSettingsButton.setVisible (shownType == "Windows Audio" || shownType == "Windows Audio (Low Latency Mode)");
+           #endif
             bitDepthDetail.setText (text.detail, juce::dontSendNotification);
             bitDepthHint.setText (text.hint, juce::dontSendNotification);
             bitDepthHint.setVisible (text.hint.isNotEmpty());
@@ -884,6 +916,10 @@ namespace
     private:
         void timerCallback() override
         {
+           #if JUCE_MAC
+            // Approval may have changed in System Settings while this window was open.
+            startWithWindows.setToggleState (LoginItem::system().enabled(), juce::dontSendNotification);
+           #endif
             refreshControlStatus();
             if (refreshWaiting && ! anyListBusy())   // a refill skipped in the middle of a pick, now that it is through
                 refreshDevices();
@@ -1056,6 +1092,12 @@ namespace
             if (same)
                 return false;
 
+           #if JUCE_MAC
+            // Rebuilding a track row destroys its capture button before it can return focus.
+            if (onHotkeyCapture && std::any_of (trackRows.begin(), trackRows.end(),
+                                                [] (const auto& row) { return row->button.isCapturing(); }))
+                onHotkeyCapture (false);
+           #endif
             order.clear();   // it points into the rows going away
             trackRows.clear();
             auto& prefs = settings;

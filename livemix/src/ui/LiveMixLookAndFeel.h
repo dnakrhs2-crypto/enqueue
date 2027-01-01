@@ -60,12 +60,28 @@ public:
         setColour (juce::DocumentWindow::textColourId, Palette::text);
     }
 
-    juce::Font getPopupMenuFont() override { return juce::Font (juce::FontOptions (pt (16.0f))); }
-    juce::Font getMenuBarFont (juce::MenuBarComponent&, int, const juce::String&) override { return juce::Font (juce::FontOptions (pt (15.0f))); }
+   #if JUCE_MAC
+    juce::Typeface::Ptr getTypefaceForFont (const juce::Font& font) override
+    {
+        // Hiragino Sans only has W styles. JUCE otherwise picks the first one (W0) for both Regular and Bold.
+        if (font.getTypefaceName() == "Hiragino Sans" && ! font.getTypefaceStyle().startsWithChar ('W'))
+            return juce::LookAndFeel_V4::getTypefaceForFont (font.withTypefaceStyle (font.isBold() ? "W6" : "W3"));
+
+        return juce::LookAndFeel_V4::getTypefaceForFont (font);
+    }
+   #endif
+
+    juce::Font getPopupMenuFont() override { return juce::Font (uiFontOptions (pt (16.0f))); }
+    juce::Font getMenuBarFont (juce::MenuBarComponent&, int, const juce::String&) override { return juce::Font (uiFontOptions (pt (15.0f))); }
     int getDefaultMenuBarHeight() override { return 30; }
-    juce::Font getTextButtonFont (juce::TextButton&, int buttonHeight) override { return juce::Font (juce::FontOptions (juce::jmin (pt (15.0f), (float) buttonHeight * 0.6f), juce::Font::bold)); }
-    juce::Font getComboBoxFont (juce::ComboBox&) override { return juce::Font (juce::FontOptions (pt (14.5f))); }
+    juce::Font getTextButtonFont (juce::TextButton&, int buttonHeight) override { return juce::Font (uiFontOptions (juce::jmin (pt (15.0f), (float) buttonHeight * 0.6f), juce::Font::bold)); }
+    juce::Font getComboBoxFont (juce::ComboBox&) override { return juce::Font (uiFontOptions (pt (14.5f))); }
     juce::Font getLabelFont (juce::Label& label) override { return label.getFont(); }
+   #if JUCE_MAC
+    juce::Font getAlertWindowTitleFont() override   { return juce::Font (uiFontOptions (18.0f, juce::Font::bold)); }
+    juce::Font getAlertWindowMessageFont() override { return juce::Font (uiFontOptions (16.0f)); }
+    juce::Font getAlertWindowFont() override        { return juce::Font (uiFontOptions (14.0f)); }
+   #endif
 
     /** V4 draws a 130 px icon from x = -13 over the title and message; this keeps the card look and puts a small
         outlined mark in the 80 px JUCE's layout already leaves for the icon. */
@@ -93,7 +109,7 @@ public:
 
             g.setColour (warning ? Palette::meterYellow : Palette::accent);
             g.strokePath (shape, juce::PathStrokeType (2.0f));
-            g.setFont (juce::Font (juce::FontOptions (pt (14.0f), juce::Font::bold)));
+            g.setFont (juce::Font (uiFontOptions (pt (14.0f), juce::Font::bold)));
             g.drawText (warning ? "!" : type == juce::MessageBoxIconType::InfoIcon ? "i" : "?",
                         icon.translated (0.0f, warning ? 3.0f : 0.0f), juce::Justification::centred);
         }
@@ -112,7 +128,7 @@ public:
                      button.getToggleState(), button.isEnabled(), isMouseOverButton, isButtonDown);
 
         g.setColour (button.findColour (juce::ToggleButton::textColourId));
-        g.setFont (juce::Font (juce::FontOptions (fontSize)));
+        g.setFont (juce::Font (uiFontOptions (fontSize)));
 
         if (! button.isEnabled())
             g.setOpacity (0.5f);

@@ -1,0 +1,2 @@
+"NSMicrophoneUsageDescription" = "LiveMix는 믹싱, 녹음 및 실시간 방송에 마이크 입력을 사용합니다.";
+"NSLocalNetworkUsageDescription" = "LiveMix는 합방과 원격 제어를 위해 다른 기기에 연결합니다.";

@@ -3,6 +3,11 @@
 #include "TestGainPlugin.h"
 #include "../livemix/src/ui/MainComponent.h"
 #include "ui/MasterCard.h"
+#if JUCE_MAC
+ #include "ui/studio/StudioWindow.h"
+ #include "studio/StudioController.h"
+ #include <CoreFoundation/CoreFoundation.h>
+#endif
 
 namespace gocue::tests
 {
@@ -95,6 +100,20 @@ public:
             expect (! f.document.checkPluginStates());
             expect (! f.document.isDirty());
             expectEquals (f.document.getSession().master.chain[0].stateBase64, modelBefore);
+           #if JUCE_MAC
+            LiveMixSettings settings (f.directory);
+            MainComponent main (f.document, settings);
+            const auto original = f.file.loadFileAsString();
+            bool proceeded = false;
+            main.withSessionSecured ([&] { proceeded = true; });
+            expect (! proceeded, "An unreadable second slot must not lose the first slot's silent edit");
+            auto* alert = dynamic_cast<juce::AlertWindow*> (juce::Component::getCurrentlyModalComponent());
+            expect (alert != nullptr);
+            if (alert != nullptr)
+                alert->exitModalState (0);
+            expect (! main.saveIfDirty(), "The final save must report the failed read");
+            expectEquals (f.file.loadFileAsString(), original);
+           #endif
             other->throwOnGetState = false;
             expect (f.document.save (f.directory).failed()); // directory cannot be replaced by a session file
             expect (! f.document.isDirty());
@@ -209,6 +228,51 @@ public:
             expectEquals (f.plugin->stateReads, reads);
             expectEquals (f.file.loadFileAsString(), saved);
         }
+
+       #if JUCE_MAC
+        beginTest ("Cancelling recording quit after discarding a failed mixer save keeps the next knob edit on Command-N");
+        {
+            SilentEditFixture f;
+            LiveMixSettings settings (f.directory);
+            MainComponent main (f.document, settings);
+            expect (f.document.save (f.file).wasOk());
+            const auto original = f.file.loadFileAsString();
+            f.plugin->gain = 0.5f;
+            f.plugin->throwOnGetState = true;
+            auto& recording = main.getStudioWindow().getController();
+            recording.newSession();
+            recording.addMarker (0, "unsaved");
+            expect (recording.isDirty() && ! recording.hasFile());
+
+            const auto answer = [this] (const char* title, int result)
+            {
+                juce::Component::SafePointer<juce::AlertWindow> alert =
+                    dynamic_cast<juce::AlertWindow*> (juce::Component::getCurrentlyModalComponent());
+                expect (alert != nullptr, juce::String::fromUTF8 (title));
+                if (alert == nullptr) return;
+                expectEquals (alert->getName(), juce::String::fromUTF8 (title));
+                alert->exitModalState (result);
+                // Let JUCE deliver this modal's completion before answering the next question.
+                const auto deadline = CFAbsoluteTimeGetCurrent() + 2.0;
+                while (alert != nullptr && CFAbsoluteTimeGetCurrent() < deadline)
+                    CFRunLoopRunInMode (kCFRunLoopDefaultMode, 0.01, true);
+                expect (alert == nullptr);
+            };
+
+            bool quit = false;
+            main.secureBeforeQuit ([&] { quit = true; });
+            answer ("저장 실패", 1);
+            answer ("저장하지 않은 레코딩 세션", 0);
+            expect (! quit && recording.isDirty());
+            expect (f.document.isDirty(), "Cancelled quit must restore the unsaved mixer edit");
+            f.plugin->gain = 0.25f;
+            f.plugin->updateHostDisplay (juce::AudioProcessor::ChangeDetails().withNonParameterStateChanged (true));
+            expect (main.keyPressed (juce::KeyPress::createFromDescription ("command + N"), nullptr));
+            answer ("저장 실패", 0);
+            expect (f.document.getFile() == f.file && f.document.isDirty(), "Command-N must keep the original session on cancel");
+            expectEquals (f.file.loadFileAsString(), original);
+        }
+       #endif
 
         beginTest ("a discard whose session open then fails leaves the session tracked again");
         {

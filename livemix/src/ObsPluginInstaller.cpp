@@ -5,8 +5,10 @@
 #include <CoreFoundation/CoreFoundation.h>
 #include <Security/Security.h>
 #include <copyfile.h>
+#include <ftw.h>
 #include <libproc.h>
 #include <sys/stat.h>
+#include <sys/xattr.h>
 #include <unistd.h>
 #else
 #include <windows.h>
@@ -528,14 +530,25 @@ ObsPluginInstaller::Result ObsPluginInstaller::install (const Roots& roots, juce
     if (::mkdir (staging.getFullPathName().toRawUTF8(), 0700) != 0) return fail (staging, errno);
     const juce::ScopeGuard cleanup { [&] { staging.deleteRecursively(); } };
     const auto copy = staging.getChildFile (target.getFileName());
+    const auto copyPath = copy.getFullPathName();
     const int error = roots.copyFile ? (int) roots.copyFile (source, copy)
-        : copyfile (source.getFullPathName().toRawUTF8(), copy.getFullPathName().toRawUTF8(), nullptr,
+        : copyfile (source.getFullPathName().toRawUTF8(), copyPath.toRawUTF8(), nullptr,
                     COPYFILE_ALL | COPYFILE_RECURSIVE | COPYFILE_EXCL | COPYFILE_NOFOLLOW) == 0 ? 0 : errno;
     if (error != 0) return fail (target, error);
+
+    // macOS can propagate the app's download marker even when copyfile omits xattrs.
+    // Only prepare the private copy of our verified bundled plugin, including its root.
+    const auto prepareEntry = [] (const char* path, const struct stat*, int type, struct FTW*)
+    {
+        if (type == FTW_DNR || type == FTW_NS) return EIO;
+        if (::removexattr (path, "com.apple.quarantine", XATTR_NOFOLLOW) == 0 || errno == ENOATTR) return 0;
+        return errno;
+    };
+    const int status = ::nftw (copyPath.toRawUTF8(), prepareEntry, 16, FTW_PHYS);
+    if (status != 0) return fail (target, status < 0 ? errno : status);
     if (bundleVersion (copy, true) != version || ! completePlugin (copy)) return fail (target, EIO);
     const bool running = roots.isObsRunning && roots.isObsRunning();
-    if (renamex_np (copy.getFullPathName().toRawUTF8(), target.getFullPathName().toRawUTF8(),
-                    replace ? RENAME_SWAP : RENAME_EXCL) != 0)
+    if (renamex_np (copyPath.toRawUTF8(), target.getFullPathName().toRawUTF8(), replace ? RENAME_SWAP : RENAME_EXCL) != 0)
         return fail (target, errno);
     message = running ? tr ("OBS 플러그인을 설치했습니다. OBS를 다시 시작하면 연결됩니다.")
                       : tr ("OBS 플러그인을 설치했습니다. OBS를 켜고 소스(+)에서 'LiveMix'를 추가하세요.");

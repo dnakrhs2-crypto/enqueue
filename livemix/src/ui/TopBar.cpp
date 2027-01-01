@@ -19,16 +19,16 @@ void TopBar::DspMeter::paint (juce::Graphics& g)
 TopBar::TopBar (MixDocument& doc) : document (doc)
 {
     logoMark.setText ("ON", juce::dontSendNotification);
-    logoMark.setFont (juce::Font (juce::FontOptions (pt (12.0f), juce::Font::bold)));
+    logoMark.setFont (juce::Font (uiFontOptions (pt (12.0f), juce::Font::bold)));
     logoMark.setJustificationType (juce::Justification::centred);
     logoMark.setColour (juce::Label::backgroundColourId, Palette::brand);
     logoMark.setColour (juce::Label::textColourId, juce::Colours::white);
     addAndMakeVisible (logoMark);
     logoText.setText ("LiveMix", juce::dontSendNotification);
-    logoText.setFont (juce::Font (juce::FontOptions (pt (20.0f), juce::Font::bold)));
+    logoText.setFont (juce::Font (uiFontOptions (pt (20.0f), juce::Font::bold)));
     addAndMakeVisible (logoText);
 
-    sessionName.setFont (juce::Font (juce::FontOptions (pt (15.0f), juce::Font::bold)));
+    sessionName.setFont (juce::Font (uiFontOptions (pt (15.0f), juce::Font::bold)));
     sessionName.setComponentID ("session-name");
     sessionName.setJustificationType (juce::Justification::centredLeft);
     sessionName.setMinimumHorizontalScale (1.0f);
@@ -102,7 +102,11 @@ TopBar::TopBar (MixDocument& doc) : document (doc)
 
     button (fxButton, tr ("FX 채널"), [this] { if (onFxPanel) onFxPanel(); });
     button (pluginsButton, tr ("플러그인 관리"), [this] { if (onPluginManager) onPluginManager(); });
+   #if JUCE_MAC
+    pluginsButton.setTooltip (tr ("스캔한 플러그인의 사용 여부, 플러그인 프리셋"));
+   #else
     pluginsButton.setTooltip (tr ("스캔한 플러그인의 사용 여부, VST2 스위치, 플러그인 프리셋"));
+   #endif
 
     refresh();
 }
