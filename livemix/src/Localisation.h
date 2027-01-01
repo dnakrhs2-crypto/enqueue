@@ -14,10 +14,10 @@ struct LanguageChoice
     Language language = Language::ko;
     bool save = false;
 };
-// windowsDisplayLanguage is a Windows LANGID (not the region or keyboard language).
+// The display language uses Windows primary language IDs on both platforms.
 LanguageChoice chooseLanguage (const juce::String& saved, bool hasLastRunVersion,
-                               unsigned windowsDisplayLanguage, const juce::String& environment);
-unsigned windowsDisplayLanguage();
+                               unsigned displayLanguage, const juce::String& environment);
+unsigned systemDisplayLanguage();
 void initialiseLanguage (Language);
 Language currentLanguage() noexcept;
 const char* uiTypefaceFor (Language) noexcept;

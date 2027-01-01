@@ -97,7 +97,11 @@ namespace
             search.onKey = [this] (const juce::KeyPress& key) { return moveSelection (key); };
             addAndMakeVisible (search);
 
+           #if JUCE_MAC
+            styleCaption (caption, tr ("이름 · 제조사 · 형식(VST3)으로 찾습니다. 여러 단어를 띄어 써도 되고, ↑↓ 로 고른 뒤 Enter."));
+           #else
             styleCaption (caption, tr ("이름 · 제조사 · 형식(VST2, VST3)으로 찾습니다. 여러 단어를 띄어 써도 되고, ↑↓ 로 고른 뒤 Enter."));
+           #endif
             addAndMakeVisible (caption);
 
             list.setModel (this);
@@ -279,15 +283,15 @@ struct ChainDrawer::Row : public juce::Component, public juce::SettableTooltipCl
     Row (ChainDrawer& o, int idx) : owner (o), index (idx)
     {
         // the number is the handle now: it says where the plugin sits in the chain and it is what gets dragged
-        number.setFont (juce::Font (juce::FontOptions (pt (12.0f), juce::Font::bold)));
+        number.setFont (juce::Font (uiFontOptions (pt (12.0f), juce::Font::bold)));
         number.setJustificationType (juce::Justification::centred);
         number.setColour (juce::Label::backgroundColourId, Palette::accent);
         number.setColour (juce::Label::textColourId, juce::Colours::white);
         number.setInterceptsMouseClicks (false, false);   // the row takes the mouse (getMouseCursor below answers for it)
         addAndMakeVisible (number);
 
-        name.setFonts (juce::Font (juce::FontOptions (pt (14.5f), juce::Font::bold)),
-                       juce::Font (juce::FontOptions (pt (12.5f), juce::Font::bold)));   // two lines fit the row's 36 px
+        name.setFonts (juce::Font (uiFontOptions (pt (14.5f), juce::Font::bold)),
+                       juce::Font (uiFontOptions (pt (12.5f), juce::Font::bold)));   // two lines fit the row's 36 px
         name.setInterceptsMouseClicks (false, false);
         addAndMakeVisible (name);
 

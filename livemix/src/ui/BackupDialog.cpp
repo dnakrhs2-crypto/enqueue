@@ -61,7 +61,7 @@ namespace
             addAndMakeVisible (cancelButton);
 
             doneLabel.setText (tr ("등록완료!"), juce::dontSendNotification);
-            doneLabel.setFont (juce::Font (juce::FontOptions (pt (26.0f), juce::Font::bold)));
+            doneLabel.setFont (juce::Font (uiFontOptions (pt (26.0f), juce::Font::bold)));
             doneLabel.setJustificationType (juce::Justification::centred);
             doneLabel.setColour (juce::Label::textColourId, Palette::accent);
             addChildComponent (doneLabel);

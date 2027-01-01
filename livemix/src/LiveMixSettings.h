@@ -46,6 +46,10 @@ public:
     void setCloseAsk (bool on);
     bool getStartWithWindows() const;
     void setStartWithWindows (bool on);
+   #if JUCE_MAC
+    juce::String getLoginItemPath() const;
+    void setLoginItemPath (const juce::String&);
+   #endif
     /** A mic that is OFF skips its plugins (see MixEngine::setSkipChainWhenOff). */
     bool getSkipPluginsWhenOff() const;
     void setSkipPluginsWhenOff (bool on);

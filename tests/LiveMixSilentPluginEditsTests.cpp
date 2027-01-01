@@ -95,6 +95,20 @@ public:
             expect (! f.document.checkPluginStates());
             expect (! f.document.isDirty());
             expectEquals (f.document.getSession().master.chain[0].stateBase64, modelBefore);
+           #if JUCE_MAC
+            LiveMixSettings settings (f.directory);
+            MainComponent main (f.document, settings);
+            const auto original = f.file.loadFileAsString();
+            bool proceeded = false;
+            main.withSessionSecured ([&] { proceeded = true; });
+            expect (! proceeded, "An unreadable second slot must not lose the first slot's silent edit");
+            auto* alert = dynamic_cast<juce::AlertWindow*> (juce::Component::getCurrentlyModalComponent());
+            expect (alert != nullptr);
+            if (alert != nullptr)
+                alert->exitModalState (0);
+            expect (! main.saveIfDirty(), "The final save must report the failed read");
+            expectEquals (f.file.loadFileAsString(), original);
+           #endif
             other->throwOnGetState = false;
             expect (f.document.save (f.directory).failed()); // directory cannot be replaced by a session file
             expect (! f.document.isDirty());

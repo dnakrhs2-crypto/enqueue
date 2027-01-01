@@ -468,6 +468,12 @@
     "where": "livemix/src/GlobalHotkeys.cpp:65"
   },
   {
+    "ko": "macOS가 이 키를 핫키로 등록해 주지 않았습니다 (오류 {0})",
+    "en": "macOS could not register this hotkey (error {0})",
+    "ja": "macOSにホットキーを登録できませんでした (エラー {0})",
+    "where": "livemix/src/GlobalHotkeys.cpp"
+  },
+  {
     "ko": "이 키는 전역 핫키로 쓸 수 없습니다: {0}",
     "en": "This key cannot be a global hotkey: {0}",
     "ja": "このキーはグローバルホットキーに使えません: {0}",
@@ -480,10 +486,22 @@
     "where": "livemix/src/GlobalHotkeys.cpp:180"
   },
   {
+    "ko": "F 키, 숫자 패드, 또는 Control/Option/Shift/Command + 글자·숫자만 됩니다.",
+    "en": "Use an F key, the numeric keypad, or Control/Option/Shift/Command + a letter or number.",
+    "ja": "Fキー、テンキー、またはControl/Option/Shift/Commandと英数字の組み合わせを使ってください。",
+    "where": "livemix/src/GlobalHotkeys.cpp"
+  },
+  {
     "ko": "글자·숫자·스페이스는 Ctrl, Alt 또는 Shift와 함께 쓰세요 (다른 프로그램에서 못 치게 됩니다).",
     "en": "Use letters, numbers and Space with Ctrl, Alt or Shift (alone, they could not be typed in other programs).",
     "ja": "文字・数字・スペースはCtrl、Alt、Shiftのいずれかと組み合わせてください (単独では他のプログラムで入力できなくなります)。",
     "where": "livemix/src/GlobalHotkeys.cpp:185"
+  },
+  {
+    "ko": "글자·숫자·스페이스는 Control, Option, Shift 또는 Command와 함께 쓰세요 (다른 프로그램에서 못 치게 됩니다).",
+    "en": "Use letters, numbers and Space with Control, Option, Shift or Command (alone, they could not be typed in other programs).",
+    "ja": "文字・数字・スペースはControl、Option、Shift、Commandのいずれかと組み合わせてください (単独では他のプログラムで入力できなくなります)。",
+    "where": "livemix/src/GlobalHotkeys.cpp"
   },
   {
     "ko": "억스 {0}",
@@ -606,10 +624,22 @@
     "where": "livemix/src/Main.cpp:548"
   },
   {
+    "ko": "종료할까요, 메뉴 막대로 보낼까요?\n\n메뉴 막대에 있어도 소리와 뮤트그룹 핫키는 계속 동작합니다. (설정에서 '닫을 때 물어보기'를 끄면 이 창 없이 바로 처리합니다)",
+    "en": "Quit LiveMix, or send it to the menu bar?\n\nAudio and mute group hotkeys keep working in the menu bar. (Turn off 'Ask when closing' in Settings to skip this window.)",
+    "ja": "終了しますか、メニューバーに移動しますか?\n\nメニューバーでも音声とミュートグループのホットキーは動作します。(設定の「閉じるときに確認」をオフにすると、このウィンドウを省略できます。)",
+    "where": "livemix/src/Main.cpp"
+  },
+  {
     "ko": "트레이로",
     "en": "To tray",
     "ja": "タスクトレイへ",
     "where": "livemix/src/Main.cpp:550"
+  },
+  {
+    "ko": "메뉴 막대로",
+    "en": "To menu bar",
+    "ja": "メニューバーへ",
+    "where": "livemix/src/Main.cpp"
   },
   {
     "ko": "취소",
@@ -1666,6 +1696,12 @@
     "en": "Search by name, vendor or format (VST2, VST3). Separate words with spaces. Select with ↑↓, then Enter.",
     "ja": "名前・メーカー・形式(VST2、VST3)で検索できます。複数の単語はスペースで区切れます。↑↓で選び、Enterを押してください。",
     "where": "livemix/src/ui/ChainDrawer.cpp:95"
+  },
+  {
+    "ko": "이름 · 제조사 · 형식(VST3)으로 찾습니다. 여러 단어를 띄어 써도 되고, ↑↓ 로 고른 뒤 Enter.",
+    "en": "Search by name, vendor or format (VST3). Separate words with spaces. Select with ↑↓, then Enter.",
+    "ja": "名前・メーカー・形式(VST3)で検索できます。複数の単語はスペースで区切れます。↑↓で選び、Enterを押してください。",
+    "where": "livemix/src/ui/ChainDrawer.cpp"
   },
   {
     "ko": "체인에 추가",
@@ -2826,6 +2862,12 @@
     "where": "livemix/src/ui/MainComponent.cpp:104"
   },
   {
+    "ko": "최소화하면 메뉴 막대에서 계속 동작합니다",
+    "en": "Keeps running in the menu bar when minimized",
+    "ja": "最小化するとメニューバーで動作を続けます",
+    "where": "livemix/src/ui/MainComponent.cpp"
+  },
+  {
     "ko": "OBS 플러그인을 설치하지 못했습니다: 설치 작업을 시작할 수 없습니다.",
     "en": "Could not install the OBS plugin: the installation task could not start.",
     "ja": "OBSプラグインをインストールできませんでした。インストール処理を開始できません。",
@@ -2848,6 +2890,12 @@
     "en": "Minimize/X → tray",
     "ja": "最小化・X → タスクトレイ",
     "where": "livemix/src/ui/MainComponent.cpp:503"
+  },
+  {
+    "ko": "최소화·닫기 → 메뉴 막대",
+    "en": "Minimize/close → menu bar",
+    "ja": "最小化・閉じる → メニューバー",
+    "where": "livemix/src/ui/MainComponent.cpp"
   },
   {
     "ko": "VST2 플러그인 사용: 켬 (이제 열거나 넣는 것부터)",
@@ -3184,6 +3232,12 @@
     "en": "The session name appears in the window title and top name field. Leave it blank to use the file name.",
     "ja": "セッション名はウィンドウのタイトルと上部の名前欄に表示されます。空欄の場合はセッションファイル名を使います。",
     "where": "livemix/src/ui/MainComponent.cpp:1645"
+  },
+  {
+    "ko": "방송용 라이브 마이크 VST3 호스트\n곰튀김\n\nVST is a trademark of Steinberg Media Technologies GmbH.",
+    "en": "Live mic VST3 host for broadcasting\nGomtwigim\n\nVST is a trademark of Steinberg Media Technologies GmbH.",
+    "ja": "配信用ライブマイクVST3ホスト\nGomtwigim\n\nVST is a trademark of Steinberg Media Technologies GmbH.",
+    "where": "livemix/src/ui/MainComponent.cpp"
   },
   {
     "ko": "방송용 라이브 마이크 VST3 · VST2 호스트\n곰튀김\n\nVST is a trademark of Steinberg Media Technologies GmbH.",
@@ -4104,6 +4158,12 @@
     "where": "livemix/src/ui/SettingsDialog.cpp:147"
   },
   {
+    "ko": "오디오 MIDI 설정...",
+    "en": "Audio MIDI Setup...",
+    "ja": "Audio MIDI設定...",
+    "where": "livemix/src/ui/SettingsDialog.cpp"
+  },
+  {
     "ko": "ASIO 장치만 씁니다. 버퍼가 작을수록 지연이 짧고 끊길 위험이 큽니다 (128~256 권장).",
     "en": "Uses ASIO devices only. Smaller buffers reduce latency but increase the risk of dropouts (128–256 recommended).",
     "ja": "ASIOデバイスのみ使用します。バッファが小さいほどレイテンシーは短くなりますが、音切れしやすくなります (128～256推奨)。",
@@ -4116,10 +4176,22 @@
     "where": "livemix/src/ui/SettingsDialog.cpp:167"
   },
   {
+    "ko": "최소화하면 메뉴 막대로 (창은 사라지고 소리는 계속)",
+    "en": "Minimize to menu bar (hide the window, keep audio running)",
+    "ja": "最小化でメニューバーへ (画面を隠し、音声を継続)",
+    "where": "livemix/src/ui/SettingsDialog.cpp"
+  },
+  {
     "ko": "닫을 때 물어보기 (종료할지 트레이로 갈지)",
     "en": "Ask when closing (quit or send to tray)",
     "ja": "閉じるときに確認 (終了かタスクトレイか)",
     "where": "livemix/src/ui/SettingsDialog.cpp:168"
+  },
+  {
+    "ko": "닫을 때 물어보기 (종료할지 메뉴 막대로 갈지)",
+    "en": "Ask when closing (quit or send to menu bar)",
+    "ja": "閉じるときに確認 (終了かメニューバーか)",
+    "where": "livemix/src/ui/SettingsDialog.cpp"
   },
   {
     "ko": "물어보지 않을 때: 트레이로 (끄면 종료)",
@@ -4128,10 +4200,40 @@
     "where": "livemix/src/ui/SettingsDialog.cpp:169"
   },
   {
+    "ko": "물어보지 않을 때: 메뉴 막대로 (끄면 종료)",
+    "en": "Without asking: send to menu bar (off = quit)",
+    "ja": "確認しない場合: メニューバーへ (オフで終了)",
+    "where": "livemix/src/ui/SettingsDialog.cpp"
+  },
+  {
     "ko": "Windows 시작할 때 LiveMix 실행",
     "en": "Start LiveMix with Windows",
     "ja": "Windows起動時にLiveMixを実行",
     "where": "livemix/src/ui/SettingsDialog.cpp:170"
+  },
+  {
+    "ko": "로그인할 때 LiveMix 실행",
+    "en": "Start LiveMix at login",
+    "ja": "ログイン時にLiveMixを起動",
+    "where": "livemix/src/ui/SettingsDialog.cpp"
+  },
+  {
+    "ko": "시스템 설정의 로그인 항목에서 LiveMix를 허용해 주세요.",
+    "en": "Allow LiveMix in Login Items in System Settings.",
+    "ja": "システム設定のログイン項目でLiveMixを許可してください。",
+    "where": "livemix/src/desktop/LoginItem.cpp"
+  },
+  {
+    "ko": "로그인 항목을 변경하지 못했습니다.",
+    "en": "Could not change the login item.",
+    "ja": "ログイン項目を変更できませんでした。",
+    "where": "livemix/src/desktop/LoginItem.cpp"
+  },
+  {
+    "ko": "로그인 항목을 변경하지 못했습니다: {0}",
+    "en": "Could not change the login item: {0}",
+    "ja": "ログイン項目を変更できませんでした: {0}",
+    "where": "livemix/src/desktop/LoginItem.cpp"
   },
   {
     "ko": "꺼진 마이크는 플러그인도 멈춤",
@@ -4156,6 +4258,12 @@
     "en": "These hotkeys work while LiveMix is minimized or in the tray. Other programs cannot receive those keys, so F keys (such as F9) or Ctrl+Alt combinations are recommended. 'Mute all' mutes all mics or FX, like the top bar's 'Mic mute' and 'FX mute' buttons. Choose mute group members with each mic/FX 'Mute group' chip. ON/OFF hotkeys toggle only the mic or FX at that number, including in other sessions. 'Hide/show window' hides the window in the tray or restores it. Plugin group hotkeys toggle the numbered group across all mics (create groups beside the channel's 'Open chain').",
     "ja": "最小化中やタスクトレイでも動作するホットキーです。他のプログラムはそのキーを受け取れなくなるため、Fキー(F9など)やCtrl+Altの組み合わせを推奨します。「全ミュート」は上部の「マイクミュート」「FXミュート」と同じく、すべてのマイク・FXをミュートします。ミュートグループの対象は各マイク・FXの「ミュートグループ」で選びます。ON/OFFホットキーはその番号のマイク・FXだけを切り替えます (別のセッションでも同じ番号)。「ウィンドウの表示/非表示」はタスクトレイに隠すか、再表示します。プラグイングループのホットキーは、全マイクでその番号のグループを一括切替します (グループは「チェーンを開く」の横で作成できます)。",
     "where": "livemix/src/ui/SettingsDialog.cpp:188"
+  },
+  {
+    "ko": "LiveMix가 최소화되거나 메뉴 막대에 있어도 듣는 전역 핫키입니다. 그동안 다른 프로그램은 그 키를 받지 못하니 Control+Option 조합을 권합니다. F 키(F9 등)는 맥 키보드에서 fn과 함께 눌러야 할 수 있습니다. '전체 뮤트'는 위쪽 막대의 '마이크 뮤트'·'FX 뮤트' 버튼과 같이 모든 마이크·FX를 뮤트합니다. 뮤트그룹의 대상은 각 마이크 카드와 FX의 '뮤트그룹' 칩으로 고릅니다. ON/OFF 핫키는 그 번호의 마이크·FX 하나만 켜고 끕니다 (다른 세션에서도 같은 번호). '창 숨기기/불러오기'는 창을 메뉴 막대로 숨기거나 다시 불러옵니다. 플러그인 그룹 핫키는 그 번호의 그룹을 마이크 전체에서 한꺼번에 껐다 켭니다 (그룹은 채널의 '체인 열기' 옆에서 만듭니다).",
+    "en": "These hotkeys work while LiveMix is minimized or in the menu bar. Other programs cannot receive those keys, so Control+Option combinations are recommended. F keys (such as F9) may need fn on a Mac keyboard. 'Mute all' mutes all mics or FX, like the top bar's 'Mic mute' and 'FX mute' buttons. Choose mute group members with each mic/FX 'Mute group' chip. ON/OFF hotkeys toggle only the mic or FX at that number, including in other sessions. 'Hide/show window' hides the window in the menu bar or restores it. Plugin group hotkeys toggle the numbered group across all mics (create groups beside the channel's 'Open chain').",
+    "ja": "最小化中やメニューバーにあるときも動作するホットキーです。他のプログラムはそのキーを受け取れなくなるため、Control+Optionの組み合わせをおすすめします。Fキー(F9など)はMacのキーボードではfnと一緒に押す場合があります。「全ミュート」は上部の「マイクミュート」「FXミュート」と同じく、すべてのマイク・FXをミュートします。ミュートグループの対象は各マイク・FXの「ミュートグループ」で選びます。ON/OFFホットキーはその番号のマイク・FXだけを切り替えます (別のセッションでも同じ番号)。「ウィンドウの表示/非表示」はメニューバーに隠すか、再表示します。プラグイングループのホットキーは、全マイクでその番号のグループを一括切替します (グループは「チェーンを開く」の横で作成できます)。",
+    "where": "livemix/src/ui/SettingsDialog.cpp"
   },
   {
     "ko": "플러그인 그룹 화면 핫키는 그 번호의 그룹에 넣은 플러그인의 화면을 열고 닫습니다.",
@@ -4366,6 +4474,12 @@
     "en": "FX mute",
     "ja": "FXミュート",
     "where": "livemix/src/ui/TopBar.cpp:83"
+  },
+  {
+    "ko": "스캔한 플러그인의 사용 여부, 플러그인 프리셋",
+    "en": "Enable scanned plugins and manage plugin presets",
+    "ja": "スキャン済みプラグインの使用設定、プラグインプリセット",
+    "where": "livemix/src/ui/TopBar.cpp"
   },
   {
     "ko": "스캔한 플러그인의 사용 여부, VST2 스위치, 플러그인 프리셋",

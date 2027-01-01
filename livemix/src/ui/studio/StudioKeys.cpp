@@ -2,6 +2,8 @@
 
 #if JUCE_WINDOWS
  #include <windows.h>
+#elif JUCE_MAC
+ #include "GlobalHotkeys.h"
 #endif
 
 namespace gocue::livemix::studio
@@ -43,6 +45,8 @@ bool StudioReturnKeyHook::lastReturnWasNumberPad() const noexcept
 {
    #if JUCE_WINDOWS
     return hook && numberPadReturn;
+   #elif JUCE_MAC
+    return GlobalHotkeys::isKeypadEnter();
    #else
     return false;
    #endif

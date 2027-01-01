@@ -11,6 +11,7 @@
  #pragma comment(lib, "advapi32.lib")
 #elif JUCE_MAC
  #include "BackupServer.h"
+ #include "ui/studio/StudioKeys.h"
 #endif
 
 namespace gocue::livemix
@@ -178,6 +179,10 @@ bool LiveMixSettings::getCloseAsk() const { return settings->getBoolValue (Keys:
 void LiveMixSettings::setCloseAsk (bool on) { settings->setValue (Keys::closeAsk, on); }
 bool LiveMixSettings::getStartWithWindows() const { return settings->getBoolValue (Keys::startWithWindows, false); }
 void LiveMixSettings::setStartWithWindows (bool on) { settings->setValue (Keys::startWithWindows, on); }
+#if JUCE_MAC
+juce::String LiveMixSettings::getLoginItemPath() const { return settings->getValue ("loginItemPath"); }
+void LiveMixSettings::setLoginItemPath (const juce::String& path) { settings->setValue ("loginItemPath", path); }
+#endif
 bool LiveMixSettings::getSkipPluginsWhenOff() const { return settings->getBoolValue (Keys::skipPluginsWhenOff, true); }
 void LiveMixSettings::setSkipPluginsWhenOff (bool on) { settings->setValue (Keys::skipPluginsWhenOff, on); }
 bool LiveMixSettings::getSendTransport() const { return settings->getBoolValue (Keys::sendTransportToPlugins, true); }
@@ -325,7 +330,11 @@ juce::String LiveMixSettings::getStudioRecordHotkey() const
 {
     // Enter is the 레코딩 window's own key since 0.32.0 (to the start, gom 2026-12-14): one stored before records with R
     const auto stored = settings->getValue (Keys::studioRecordHotkey, "R");
+   #if JUCE_MAC
+    return studio::windowUsesKey (juce::KeyPress::createFromDescription (stored)) ? juce::String ("R") : stored;
+   #else
     return stored.trim().equalsIgnoreCase ("return") ? juce::String ("R") : stored;
+   #endif
 }
 void LiveMixSettings::setStudioRecordHotkey (const juce::String& description) { settings->setValue (Keys::studioRecordHotkey, description.trim()); }
 

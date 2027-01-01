@@ -21,18 +21,29 @@
 #if JUCE_WINDOWS
  #include <windows.h>
  #include <shellapi.h>
+#elif JUCE_MAC
+ #include "desktop/LoginItem.h"
+ #include "desktop/MacWindow.h"
+ #include <LiveMixMenuIcon.h>
 #endif
 
 namespace gocue::livemix
 {
 
-/** The tray icon: the red ON tile. Left click / double click brings the window back, right click opens the menu. */
+/** The ON tile in the notification area or macOS menu bar. */
 class TrayIcon : public juce::SystemTrayIconComponent,
                  private juce::Timer
 {
 public:
-    explicit TrayIcon (std::function<void (int)> onMenu) : menuHandler (std::move (onMenu))
+    TrayIcon ([[maybe_unused]] MainComponent& main, std::function<void (int)> onMenu) : menuHandler (std::move (onMenu))
     {
+       #if JUCE_MAC
+        mixer = &main;
+        commands = installMacCommands (main, menuHandler);
+        const auto icon = juce::ImageFileFormat::loadFrom (LiveMixMenuIcon::menubar_on_template_png,
+                                                           LiveMixMenuIcon::menubar_on_template_pngSize);
+        setIconImage ({}, icon);
+       #else
         // drawn at the size the notification area shows (16 px at 100 %, 24 at 150 %, ...): a larger icon is
         // scaled down by the shell and comes out as a black tile (its transparency is lost on the way)
         double scale = 1.0;
@@ -52,6 +63,7 @@ public:
         setIconTooltip ("LiveMix");
         useExecutableIcon();
         startTimer (15000);   // an Explorer restart makes JUCE re-add its own (black) picture: ours goes back within a few seconds
+       #endif
     }
 
     ~TrayIcon() override
@@ -110,7 +122,12 @@ public:
 
     void mouseDown (const juce::MouseEvent& e) override
     {
+       #if JUCE_MAC
+        // One click restores a hidden mixer. With the mixer visible, either button opens the menu.
+        if (e.mods.isPopupMenu() || macWindowIsShowing (*mixer))
+       #else
         if (e.mods.isPopupMenu())
+       #endif
         {
             juce::PopupMenu menu;
             menu.addItem (1, tr ("LiveMix 열기"));
@@ -123,7 +140,11 @@ public:
             menu.addItem (6, tr ("FX 뮤트그룹 뮤트/해제"));
             menu.addSeparator();
             menu.addItem (4, tr ("종료"));
+           #if JUCE_MAC
+            showDropdownMenu (menu);
+           #else
             menu.showMenuAsync (juce::PopupMenu::Options(), [this] (int result) { if (result != 0 && menuHandler) menuHandler (result); });
+           #endif
         }
         else if (menuHandler)
         {
@@ -141,6 +162,9 @@ private:
     std::function<void (int)> menuHandler;
    #if JUCE_WINDOWS
     HICON shellIcon = nullptr;
+   #elif JUCE_MAC
+    MainComponent* mixer = nullptr;
+    std::unique_ptr<juce::MenuBarModel> commands;
    #endif
 };
 
@@ -210,7 +234,7 @@ public:
         PluginHost::setSafeMode (safeMode);
        #endif
         settings = std::make_unique<LiveMixSettings>();
-        initialiseLanguage (settings->resolveLanguage (windowsDisplayLanguage(),
+        initialiseLanguage (settings->resolveLanguage (systemDisplayLanguage(),
                             juce::SystemStats::getEnvironmentVariable ("LIVEMIX_LANGUAGE", {})));
         lookAndFeel = std::make_unique<LiveMixLookAndFeel>();
         juce::LookAndFeel::setDefaultLookAndFeel (lookAndFeel.get());
@@ -263,9 +287,8 @@ public:
 
         document = std::make_unique<MixDocument> (*engine);
         mainWindow = std::make_unique<MainWindow> (*this, *document, *settings);
-        tray = std::make_unique<TrayIcon> ([this] (int item) { trayMenu (item); });
-
         auto& main = mainWindow->getMainComponent();
+        tray = std::make_unique<TrayIcon> (main, [this] (int item) { trayMenu (item); });
         main.setCollabSession (collabSession.get());
         main.onToggleWindow = [this] { toggleWindow(); };
         main.onRestartApp = [this]
@@ -325,6 +348,12 @@ public:
             main.setStartupNote (tr ("안전 모드로 시작했습니다 (Shift): 저장된 오디오 장치와 플러그인을 불러오지 않았습니다. 플러그인 설정은 세션에 그대로 남습니다. 설정에서 장치를 고르세요."), false, true);
         else if (deviceError.isNotEmpty())
             main.setStartupNote (trf ("오디오 장치를 열지 못했습니다: {0} 설정에서 장치를 고르거나 오디오 인터페이스 연결을 확인하세요.", deviceError), true, false);
+
+       #if JUCE_MAC
+        if (const auto message = LoginItem::system().refreshAfterMove (*settings); message.isNotEmpty())
+            juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon,
+                                                    tr ("로그인할 때 LiveMix 실행"), message, tr ("확인"));
+       #endif
 
         Updater::Callbacks callbacks;
        #if JUCE_MAC
@@ -458,11 +487,17 @@ public:
         }
 
        #if JUCE_MAC
+        // Take the request first: an install quit stopped below must not turn the next ordinary quit into one.
+        const bool installing = Updater::takeInstallRequest() && ! restarting;
+        if (auto* modal = juce::Component::getCurrentlyModalComponent())
+        {
+            activateMacWindow (*modal);
+            return;
+        }
         // AppKit cancels this quit when we return without calling quit(). Do
         // not open a second save path over the install question or file panel.
         if (mainWindow->getMainComponent().isUpdateSavePending())
             return;
-        const bool installing = Updater::takeInstallRequest() && ! restarting;
        #else
         constexpr bool installing = false;
        #endif
@@ -475,7 +510,7 @@ public:
             // control live. No remote edit can slip between confirmed quit and shutdown's final save.
             if (auto* app = dynamic_cast<LiveMixApplication*> (juce::JUCEApplication::getInstance()))
             {
-                if (restarting && ! launchRestart())
+                if (restarting && ! launchRestart (app->safeMode))
                 {
                     app->mainWindow->getMainComponent().setStartupNote (tr ("LiveMix를 다시 시작하지 못했습니다."), true, false);
                     return;
@@ -485,6 +520,11 @@ public:
                 app->quit();
             }
         }, installing);
+       #if JUCE_MAC
+        // A recording or an unpolled plugin edit can also have opened a save question.
+        if (auto* modal = juce::Component::getCurrentlyModalComponent())
+            activateMacWindow (*modal);
+       #endif
     }
 
     void anotherInstanceStarted (const juce::String& commandLine) override
@@ -514,7 +554,13 @@ public:
 
         mainWindow->setVisible (true);
         mainWindow->setMinimised (false);
+       #if JUCE_MAC
+        activateMacWindow (*mainWindow);
+        if (auto* modal = juce::Component::getCurrentlyModalComponent())
+            modal->toFront (true);
+       #else
         mainWindow->toFront (true);
+       #endif
     }
 
     void hideToTray()
@@ -525,7 +571,11 @@ public:
 
     void toggleWindow()
     {
+       #if JUCE_MAC
+        if (mainWindow != nullptr && macWindowIsShowing (*mainWindow))
+       #else
         if (mainWindow != nullptr && mainWindow->isVisible() && ! mainWindow->isMinimised())
+       #endif
             hideToTray();
         else
             showWindow();
@@ -614,9 +664,15 @@ public:
             juce::AlertWindow::showAsync (juce::MessageBoxOptions()
                                               .withIconType (juce::MessageBoxIconType::QuestionIcon)
                                               .withTitle (tr ("LiveMix 닫기"))
+               #if JUCE_MAC
+                                              .withMessage (tr ("종료할까요, 메뉴 막대로 보낼까요?\n\n메뉴 막대에 있어도 소리와 뮤트그룹 핫키는 계속 동작합니다. (설정에서 '닫을 때 물어보기'를 끄면 이 창 없이 바로 처리합니다)"))
+                                              .withButton (tr ("종료"))
+                                              .withButton (tr ("메뉴 막대로"))
+               #else
                                               .withMessage (tr ("종료할까요, 트레이로 보낼까요?\n\n트레이에 있어도 소리와 뮤트그룹 핫키는 계속 동작합니다. (설정에서 '닫을 때 물어보기'를 끄면 이 창 없이 바로 처리합니다)"))
                                               .withButton (tr ("종료"))
                                               .withButton (tr ("트레이로"))
+               #endif
                                               .withButton (tr ("취소")),
                                           [safe] (int result)
             {

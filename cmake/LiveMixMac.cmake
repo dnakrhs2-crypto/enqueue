@@ -72,8 +72,11 @@ set_target_properties(LiveMixLame PROPERTIES
     IMPORTED_LOCATION "${_livemix_lame_dylib}"
     INTERFACE_INCLUDE_DIRECTORIES "${LIVEMIX_LAME_ROOT}/include")
 
+include("${CMAKE_CURRENT_LIST_DIR}/LiveMixDesktopMac.cmake")
+
 function(livemix_sign_mac_app target)
     livemix_link_sparkle(${target})
+    livemix_configure_desktop(${target})
     # Console tests keep CMake's build rpath to the SDK. The app must travel
     # independently and be signed after its nested library is in place.
     set_target_properties(${target} PROPERTIES BUILD_WITH_INSTALL_RPATH TRUE
