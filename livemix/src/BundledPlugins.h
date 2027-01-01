@@ -8,7 +8,21 @@ namespace gocue::livemix
 {
 inline juce::File bundledPluginsDirectory()
 {
+   #if JUCE_MAC
+    return juce::File::getSpecialLocation (juce::File::currentApplicationFile).getChildFile ("Contents/PlugIns/VST3");
+   #else
     return juce::File::getSpecialLocation (juce::File::currentExecutableFile).getSiblingFile ("VST3");
+   #endif
+}
+
+inline juce::File bundledPluginsManifest (const juce::File& directory)
+{
+   #if JUCE_MAC
+    // PlugIns contains signed code only. The bundle ID stamp is an app resource.
+    return directory.getParentDirectory().getParentDirectory().getChildFile ("Resources/bundled_plugins.json");
+   #else
+    return directory.getChildFile ("bundled_plugins.json");
+   #endif
 }
 
 inline bool isRegisterBundledPluginsCommand (const juce::String& commandLine)
@@ -23,8 +37,7 @@ struct BundledPluginsResult
 };
 
 /** Called on the message thread before restoring a session, or by the headless installer command.
-    The coordinator's pipe callbacks and heartbeat run on their own threads (InterprocessConnection(false));
-    waiting here does not need a nested message loop. Plugin code runs on the worker's message thread. */
+    Waiting here needs no nested message loop. Plugin code runs on the worker's message thread. */
 inline BundledPluginsResult syncBundledPlugins (PluginHost& host, LiveMixSettings& settings,
                                                const juce::File& directory = bundledPluginsDirectory(),
                                                const juce::File& executable = juce::File::getSpecialLocation (juce::File::currentExecutableFile))
@@ -53,12 +66,22 @@ inline BundledPluginsResult syncBundledPlugins (PluginHost& host, LiveMixSetting
     }
 
     const auto started = juce::Time::getMillisecondCounterHiRes();
-    const auto stamp = juce::JSON::parse (directory.getChildFile ("bundled_plugins.json"))
+    const auto stamp = juce::JSON::parse (bundledPluginsManifest (directory))
                           .getProperty ("id", "").toString();
-    const bool changed = stamp != settings.getBundledPluginsStamp();
+    bool changed = stamp != settings.getBundledPluginsStamp();
+   #if JUCE_MAC
+    // An incompatible slice is blacklisted on startup. On a CPU change retry
+    // the bundled set and clear only its diagnostics, even with the same manifest.
+    if (! changed)
+        if (const auto saved = settings.getPluginList())
+            changed = ! PluginHost::matchesVst3ScanCpu (*saved);
+    constexpr bool discardOldStamp = false;  // replace each bundle only after successful discovery
+   #else
+    const bool discardOldStamp = changed;
+   #endif
     for (const auto& type : list.getTypes())
         if (host.isBundledPluginFile (type.fileOrIdentifier)
-            && (changed || ! juce::File (type.fileOrIdentifier).exists()))
+            && (discardOldStamp || ! juce::File (type.fileOrIdentifier).exists()))
             list.removeType (type);
     if (changed)
     {
@@ -72,12 +95,13 @@ inline BundledPluginsResult syncBundledPlugins (PluginHost& host, LiveMixSetting
         return juce::File::isAbsolutePath (path)
             && (juce::File (path) == bundle || juce::File (path).isAChildOf (bundle));
     };
-    const auto hasBundle = [&] (const juce::File& bundle)
+    const auto typesForBundle = [&] (const juce::File& bundle)
     {
+        juce::Array<juce::PluginDescription> types;
         for (const auto& type : list.getTypes())
             if (belongsToBundle (type.fileOrIdentifier, bundle))
-                return true;
-        return false;
+                types.add (type);
+        return types;
     };
     const auto isBlacklisted = [&] (const juce::File& bundle)
     {
@@ -91,24 +115,54 @@ inline BundledPluginsResult syncBundledPlugins (PluginHost& host, LiveMixSetting
     options.executable = executable;
     options.logFile = settings.getSettingsDirectory().getChildFile ("logs/plugin-scan.log");
     options.timeoutMs = 20000;
+   #if JUCE_MAC
+    options.bundledDirectory = directory;
+   #endif
     // A separate list leaves the manager's CustomScanner and its 60 minute timeout untouched.
     juce::KnownPluginList scanned;
     auto coordinator = std::make_unique<PluginScanCoordinator> (options);
+   #if JUCE_MAC
+    const auto& registrar = *coordinator;  // owned by scanned until the end of this function
+   #endif
     if (changed) coordinator->clearRuntimeMissingFiles (directory);
     scanned.setCustomScanner (std::move (coordinator));
     for (const auto& bundle : bundles)
     {
-        if (! hasBundle (bundle) && ! isBlacklisted (bundle))
+        const auto previous = typesForBundle (bundle);
+        bool needsScan = changed || previous.isEmpty();
+       #if JUCE_MAC
+        const auto modified = vst3BundleChangeTime (bundle);
+        for (const auto& type : previous)
+            if (modified == juce::Time() || type.lastFileModTime != modified) needsScan = true;
+       #endif
+        if (! needsScan) continue;
+        if (isBlacklisted (bundle))
         {
-            juce::OwnedArray<juce::PluginDescription> types;
-            scanned.scanAndAddFile (bundle.getFullPathName(), false, types, *host.getVST3Format());
-            for (const auto* type : types) list.addType (*type);
-            if (types.isEmpty()) list.addToBlacklist (bundle.getFullPathName());
-            ++result.scanned;
+            result.allRegistered = false;
+            continue;
         }
-        result.allRegistered = hasBundle (bundle) && result.allRegistered;
+        juce::OwnedArray<juce::PluginDescription> types;
+        scanned.scanAndAddFile (bundle.getFullPathName(), false, types, *host.getVST3Format());
+        ++result.scanned;
+        if (types.isEmpty())
+        {
+            list.addToBlacklist (bundle.getFullPathName());
+            result.allRegistered = false;
+            // A manual scan must retry even if only the manifest changed.
+            for (auto type : previous)
+            {
+                type.lastFileModTime = {};
+                list.addType (type);
+            }
+            continue;
+        }
+        for (const auto& type : previous) list.removeType (type);
+        for (const auto* type : types) list.addType (*type);
     }
     scanned.scanFinished();
+   #if JUCE_MAC
+    registrar.removeOtherAppCopies (list);
+   #endif
     settings.setBundledPluginsStamp (stamp);
     settings.setPluginList (host.createKnownPluginsXml().get());
     if (result.scanned > 0)
