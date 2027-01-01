@@ -27,7 +27,7 @@ target_sources(LiveMixSessionTests PRIVATE TestMain.cpp MixSessionTests.cpp WebD
     ../livemix/src/CollabProtocol.cpp ../livemix/src/WebDavBackup.cpp)
 target_include_directories(LiveMixSessionTests PRIVATE ../livemix/src ../livemix/shared)
 target_compile_definitions(LiveMixSessionTests PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
-target_link_libraries(LiveMixSessionTests PRIVATE LiveMixSharedModel LiveMixTranslations
+target_link_libraries(LiveMixSessionTests PRIVATE LiveMixSharedModel LiveMixTranslations LiveMixMacBackup
     juce::juce_cryptography juce::juce_recommended_config_flags)
 set_target_properties(LiveMixSessionTests PROPERTIES EXCLUDE_FROM_ALL TRUE)
 add_test(NAME LiveMixSessionTests COMMAND LiveMixSessionTests)

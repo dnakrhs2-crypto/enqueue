@@ -29,6 +29,10 @@ target_sources(LiveMixSharedModel INTERFACE
 target_include_directories(LiveMixSharedModel INTERFACE src)
 target_link_libraries(LiveMixSharedModel INTERFACE juce::juce_gui_basics juce::juce_data_structures)
 
+add_library(LiveMixMacBackup INTERFACE)
+target_sources(LiveMixMacBackup INTERFACE livemix/src/BackupServerMac.cpp livemix/src/BackupPasswordMac.mm)
+target_link_libraries(LiveMixMacBackup INTERFACE "-framework Security" "-framework Foundation")
+
 add_library(GoCueCore INTERFACE)
 target_sources(GoCueCore INTERFACE
     src/audio/HighQualityResampler.cpp

@@ -343,6 +343,8 @@ target_include_directories(LiveMixCore INTERFACE
 target_link_libraries(LiveMixCore INTERFACE GoCueCore libminiupnpc-static)
 if(WIN32)
     target_link_libraries(LiveMixCore INTERFACE bcrypt advapi32 version shell32 ole32 ws2_32 avrt)
+elseif(APPLE)
+    target_link_libraries(LiveMixCore INTERFACE LiveMixMacBackup)
 endif()
 target_sources(LiveMixCore INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/livemix/src/WebDavBackup.cpp)
 
