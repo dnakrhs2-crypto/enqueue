@@ -46,6 +46,10 @@ public:
     /** To the current file. An optional complete snapshot from the immediately preceding checkPluginStates can
         be reused in this same message-thread call; never retain it across user actions or a message-loop turn. */
     juce::Result saveIfPossible (const MixSession* captureForSave = nullptr);
+   #if JUCE_MAC
+    /** Read a fresh, complete mix after the install question or save panel. */
+    juce::Result saveForUpdate (const juce::File& target);
+   #endif
 
     // structure
     juce::Uuid addChannel();

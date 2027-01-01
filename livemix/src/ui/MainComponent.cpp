@@ -1230,6 +1230,12 @@ void MainComponent::timerCallback()
 
 bool MainComponent::saveIfDirty()
 {
+   #if JUCE_MAC
+    // Sparkle's final capture was checked while we could still cancel quit.
+    // Do not read or overwrite it again from shutdown().
+    if (quittingForUpdate)
+        return true;
+   #endif
     std::optional<MixSession> captured;
     document.checkPluginStates (&captured);
     if (! document.isDirty() || ! document.hasFile())
@@ -1409,6 +1415,20 @@ juce::File MainComponent::defaultSessionFolder() const
     return folder;
 }
 
+bool MainComponent::updateBlocked() const
+{
+   #if JUCE_MAC
+    // Sparkle can ask while another JUCE dialog is open or a take is running.
+    // Don't close the dialog, stop a take, or replace a pending save panel.
+    using State = recording::State;
+    const auto state = engine.getRecorder().snapshot().state;
+    if (state == State::starting || state == State::recording || state == State::stopping
+        || engine.getStudio().isRecording() || juce::Component::getCurrentlyModalComponent() != nullptr)
+        return true;
+   #endif
+    return isUploadingBackup();
+}
+
 void MainComponent::askSaveBeforeUpdate (std::function<void (bool)> reply)
 {
     jassert (juce::MessageManager::getInstance()->isThisTheMessageThread());
@@ -1422,7 +1442,7 @@ void MainComponent::askSaveBeforeUpdate (std::function<void (bool)> reply)
 
     discardForUpdate = false;
     discardRecordingForUpdate = false;
-    if (isUploadingBackup())
+    if (updateBlocked())
     {
         reply (false);
         return;
@@ -1437,23 +1457,58 @@ void MainComponent::askSaveBeforeUpdate (std::function<void (bool)> reply)
             next (false);
             return;
         }
+       #if JUCE_MAC
+        if (self->updateBlocked())
+        {
+            self->discardForUpdate = false;
+            next (false);
+            return;
+        }
+       #endif
         self->askSaveRecordingBeforeUpdate ([self, next] (bool go)
         {
+           #if JUCE_MAC
+            go = go && self != nullptr && ! self->updateBlocked();
+           #endif
             if (! go && self != nullptr)
+            {
                 self->discardForUpdate = false;   // the update does not go on: LiveMix's 아니오 is taken back with it
+                self->discardRecordingForUpdate = false;
+            }
             next (go);
         });
     };
 
+    secureMixForUpdate (std::move (reply), false);
+}
+
+void MainComponent::secureMixForUpdate (std::function<void (bool)> reply, bool quitting)
+{
     document.pollPluginEdits();
+   #if JUCE_MAC
+    // A failed read can hide a silent preset edit anywhere in the mix.
+    // checkPluginStates returns whether bytes changed, not whether all were read.
+    std::optional<MixSession> captured;
+    document.checkPluginStates (&captured);
+    if (captured && quitting && document.isDirty() && document.hasFile())
+    {
+        // As on ordinary quit, save late edits once. Some plugins return
+        // different bytes on every read, even immediately after a save.
+        reply (saveMixForUpdate (&*captured));
+        return;
+    }
+    if (captured && ! document.isDirty())
+   #else
+    juce::ignoreUnused (quitting);
     document.checkPluginStates();
     if (! document.isDirty())
+   #endif
     {
         reply (true);
         return;
     }
 
-    // The session may be hidden in the tray or minimised when WinSparkle asks.
+    // The session may be hidden or minimised when the updater asks.
     if (auto* window = dynamic_cast<juce::ResizableWindow*> (getTopLevelComponent()))
     {
         window->setVisible (true);
@@ -1473,11 +1528,11 @@ void MainComponent::askSaveBeforeUpdate (std::function<void (bool)> reply)
     updateSavePending = true;
 
     juce::Component::SafePointer<MainComponent> safeThis (this);
-    auto finish = [safeThis, reply = std::move (reply)] (bool proceed)
+    auto finish = [safeThis, done = std::move (reply)] (bool proceed)
     {
         if (safeThis != nullptr)
             safeThis->updateSavePending = false;
-        reply (safeThis != nullptr && proceed);
+        done (safeThis != nullptr && proceed);
     };
     alert->enterModalState (true, juce::ModalCallbackFunction::create ([safeThis, finish] (int result)
     {
@@ -1501,17 +1556,28 @@ void MainComponent::askSaveBeforeUpdate (std::function<void (bool)> reply)
             return;
         }
 
-        const auto saved = safeThis->document.saveIfPossible();
-        if (saved.wasOk())
-        {
-            safeThis->setSaveError ({});
-            safeThis->topBar.refresh();
-        }
-        else
-            safeThis->setSaveError (saved.getErrorMessage());
-        finish (saved.wasOk());
+        // Never carry the pre-dialog capture across a user interaction.
+        finish (safeThis->saveMixForUpdate());
     }), true);
     alert->toFront (true);
+}
+
+bool MainComponent::saveMixForUpdate (const MixSession* captured)
+{
+   #if JUCE_MAC
+    const auto saved = captured != nullptr ? document.saveIfPossible (captured)
+                                           : document.saveForUpdate (document.getFile());
+   #else
+    const auto saved = document.saveIfPossible (captured);
+   #endif
+    if (saved.wasOk())
+    {
+        setSaveError ({});
+        topBar.refresh();
+    }
+    else
+        setSaveError (saved.getErrorMessage());
+    return saved.wasOk();
 }
 
 void MainComponent::applyUpdateDecisionBeforeQuit()
@@ -1581,25 +1647,82 @@ void MainComponent::askSaveRecordingBeforeUpdate (std::function<void (bool)> rep
     alert->toFront (true);
 }
 
-void MainComponent::secureBeforeQuit (std::function<void()> action)
+void MainComponent::secureBeforeQuit (std::function<void()> action, bool installing)
 {
+    if (installing && updateBlocked())
+        return;
+
     if (studioWindow != nullptr) studioWindow->getController().cancelImport();
     juce::Component::SafePointer<MainComponent> safeThis (this);
-    withSessionSecured ([safeThis, action]
+    // A second document may still need attention after the first question.
+    // Skip auto-saving a declined document, but keep it dirty until both are safe.
+    auto finish = [safeThis, action, installing]
     {
         if (safeThis == nullptr)
             return;
-        if (safeThis->studioWindow == nullptr)
+        if (installing)
         {
-            action();
+            if (safeThis->updateBlocked())
+                return;
+           #if JUCE_MAC
+            if (! Updater::confirmInstallQuit())
+                return;
+            safeThis->quittingForUpdate = true;
+           #endif
+            safeThis->applyUpdateDecisionBeforeQuit();
+        }
+        action();
+    };
+    auto secureRecording = [safeThis, finish, installing]
+    {
+        if (safeThis == nullptr)
+            return;
+        if (safeThis->studioWindow == nullptr || (installing && safeThis->discardRecordingForUpdate))
+        {
+            finish();
             return;
         }
-        safeThis->studioWindow->secureSession ([action] (bool proceed)
+        auto recorded = [finish] (bool proceed)
         {
             if (proceed)
-                action();
-        });
-    });
+                finish();
+        };
+       #if JUCE_MAC
+        if (installing)
+        {
+            // secureSession normally completes inline. If a recording dialog
+            // intervenes, a preset may have changed since the last mix check.
+            auto deferred = std::make_shared<bool> (false);
+            safeThis->updateSavePending = true;
+            safeThis->studioWindow->secureSession ([safeThis, recorded, deferred] (bool proceed)
+            {
+                if (safeThis == nullptr)
+                    return;
+                safeThis->updateSavePending = false;
+                if (! proceed || safeThis->updateBlocked())
+                    return;
+                if (*deferred && ! safeThis->discardForUpdate)
+                    safeThis->secureMixForUpdate (recorded, true);
+                else
+                    recorded (true);
+            });
+            *deferred = true;
+            return;
+        }
+       #endif
+        safeThis->studioWindow->secureSession (recorded);
+    };
+    if (! installing)
+        return withSessionSecured (secureRecording);
+    if (discardForUpdate)
+        return secureRecording();
+
+    // Check before securing the recording. shutdown() is too late to ask.
+    secureMixForUpdate ([secureRecording] (bool proceed)
+    {
+        if (proceed)
+            secureRecording();
+    }, true);
 }
 
 void MainComponent::saveRecordingIfDirty()
@@ -1853,7 +1976,11 @@ void MainComponent::saveSessionAs (std::function<void (bool)> then)
         }
 
         // the document takes the new file's name unless the operator gave the session one of its own
+       #if JUCE_MAC
+        const auto result = self.updateSavePending ? self.document.saveForUpdate (file) : self.document.save (file);
+       #else
         const auto result = self.document.save (file);
+       #endif
 
         if (result.failed())
         {
@@ -1963,7 +2090,12 @@ juce::PopupMenu MainComponent::getMenuForIndex (int topLevelMenuIndex, const juc
 
         case 4:
             menu.addItem (1, tr ("커뮤니티 (카카오톡 오픈채팅)"));
+           #if JUCE_MAC
+            if (Updater::isAvailable())
+                menu.addItem (2, tr ("업데이트 확인..."));
+           #else
             menu.addItem (2, tr ("업데이트 확인..."), Updater::isAvailable());
+           #endif
             menu.addSeparator();
             menu.addItem (3, tr ("LiveMix 정보"));
             break;

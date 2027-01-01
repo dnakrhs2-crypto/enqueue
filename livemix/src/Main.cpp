@@ -327,6 +327,20 @@ public:
             main.setStartupNote (trf ("오디오 장치를 열지 못했습니다: {0} 설정에서 장치를 고르거나 오디오 인터페이스 연결을 확인하세요.", deviceError), true, false);
 
         Updater::Callbacks callbacks;
+       #if JUCE_MAC
+        callbacks.prepareForInstall = [this] (auto reply)
+        {
+            if (mainWindow == nullptr)
+                reply (false);
+            else
+                mainWindow->getMainComponent().askSaveBeforeUpdate (std::move (reply));
+        };
+        callbacks.showMoveNotice = [this]
+        {
+            if (mainWindow != nullptr)
+                mainWindow->getMainComponent().setStartupNote (tr ("LiveMix를 응용 프로그램 폴더로 옮긴 뒤 다시 열어 주세요."), true, false);
+        };
+       #else
         callbacks.canShutdown = [this]
         {
             return Updater::askOnMessageThread ([this] (auto reply)
@@ -347,10 +361,16 @@ public:
                     app->systemRequestedQuit();
             });
         };
+       #endif
         Updater::initialise ("Gomtwigim", getApplicationName(), getApplicationVersion(), std::move (callbacks), "Software\\Gomtwigim\\LiveMix\\WinSparkle",
                              languageCode (currentLanguage()));
-        launchedAt = juce::Time::getCurrentTime();
-        startTimer (30 * 1000);
+       #if JUCE_MAC
+        if (Updater::isAvailable())
+       #endif
+        {
+            launchedAt = juce::Time::getCurrentTime();
+            startTimer (30 * 1000);
+        }
 
         if (settings->getLastRunVersion() != getApplicationVersion())
             settings->setLastRunVersion (getApplicationVersion());
@@ -437,6 +457,15 @@ public:
             return;
         }
 
+       #if JUCE_MAC
+        // AppKit cancels this quit when we return without calling quit(). Do
+        // not open a second save path over the install question or file panel.
+        if (mainWindow->getMainComponent().isUpdateSavePending())
+            return;
+        const bool installing = Updater::takeInstallRequest() && ! restarting;
+       #else
+        constexpr bool installing = false;
+       #endif
         if (document->isDirty())
             showWindow();   // the question below must be seen, also from the tray
 
@@ -455,7 +484,7 @@ public:
                     app->controlServer->beginShutdown();
                 app->quit();
             }
-        });
+        }, installing);
     }
 
     void anotherInstanceStarted (const juce::String& commandLine) override
