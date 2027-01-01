@@ -9,6 +9,8 @@
  #include <windows.h>
  #include <wincred.h>
  #pragma comment(lib, "advapi32.lib")
+#elif JUCE_MAC
+ #include "BackupServer.h"
 #endif
 
 namespace gocue::livemix
@@ -407,9 +409,14 @@ juce::StringArray LiveMixSettings::getDisabledPlugins() const
 
 void LiveMixSettings::setDisabledPlugins (const juce::StringArray& keys) { settings->setValue (Keys::disabledPlugins, keys.joinIntoString ("\n")); }
 
+#if JUCE_MAC
+juce::String LiveMixSettings::getBackupUrl() const { return settings->getValue (Keys::backupUrl, BackupServer::baseUrl()); }
+juce::String LiveMixSettings::getBackupFolder() const { return settings->getValue (Keys::backupFolder, BackupServer::share()); }
+#else
 juce::String LiveMixSettings::getBackupUrl() const { return settings->getValue (Keys::backupUrl, "https://parkdoomin.synology.me:5006"); }   // the credential key's server part (the server itself is built in)
-void LiveMixSettings::setBackupUrl (const juce::String& url) { settings->setValue (Keys::backupUrl, url.trim()); }
 juce::String LiveMixSettings::getBackupFolder() const { return settings->getValue (Keys::backupFolder, juce::String::fromUTF8 ("/LiveMix 백업")); }
+#endif
+void LiveMixSettings::setBackupUrl (const juce::String& url) { settings->setValue (Keys::backupUrl, url.trim()); }
 void LiveMixSettings::setBackupFolder (const juce::String& folder) { settings->setValue (Keys::backupFolder, folder.trim()); }
 juce::String LiveMixSettings::getBackupUser() const { return settings->getValue (Keys::backupUser); }
 void LiveMixSettings::setBackupUser (const juce::String& user) { settings->setValue (Keys::backupUser, user.trim()); }
@@ -418,6 +425,7 @@ void LiveMixSettings::setBackupCreator (const juce::String& name) { settings->se
 bool LiveMixSettings::getBackupRememberPassword() const { return settings->getBoolValue (Keys::backupRemember, false); }
 void LiveMixSettings::setBackupRememberPassword (bool on) { settings->setValue (Keys::backupRemember, on); }
 
+#if ! JUCE_MAC  // macOS implementations are in BackupPasswordMac.mm.
 juce::String LiveMixSettings::getBackupPassword() const
 {
    #if JUCE_WINDOWS
@@ -460,6 +468,7 @@ void LiveMixSettings::setBackupPassword (const juce::String& password)
     juce::ignoreUnused (password);
    #endif
 }
+#endif
 
 juce::String LiveMixSettings::getLanguage() const { return settings->getValue ("language"); }
 void LiveMixSettings::setLanguage (Language selected)
