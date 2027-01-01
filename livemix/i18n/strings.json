@@ -3636,6 +3636,18 @@
     "where": "livemix/src/ui/PluginManagerWindow.cpp:369"
   },
   {
+    "ko": "'사용'을 끈 플러그인은 '+ 추가' 메뉴에서 빠집니다.",
+    "en": "Plugins with 'Use' off are hidden from '+ Add'.",
+    "ja": "「使用」がオフのプラグインは「+ 追加」に表示されません。",
+    "where": "livemix/src/ui/PluginManagerWindow.cpp:361"
+  },
+  {
+    "ko": "검색: 이름, 제조사, 형식 (예: waves comp, vst3)",
+    "en": "Search by name, maker or format (e.g. waves comp, vst3)",
+    "ja": "検索: 名前、メーカー、形式 (例: waves comp, vst3)",
+    "where": "livemix/src/ui/PluginManagerWindow.cpp:381"
+  },
+  {
     "ko": "검색: 이름, 제조사, 형식 (예: waves comp, vst2)",
     "en": "Search: name, vendor, format (e.g. waves comp, vst2)",
     "ja": "検索: 名前、メーカー、形式 (例: waves comp、vst2)",
@@ -4732,6 +4744,36 @@
     "en": "Files that could not be loaded: {0}",
     "ja": "読み込めなかったファイル: {0}",
     "where": "src/ui/PluginRuntimeHint.cpp:78"
+  },
+  {
+    "ko": "{0} 플러그인은 Intel(x86_64) 전용입니다.",
+    "en": "{0} is an Intel-only (x86_64) plugin.",
+    "ja": "{0} はIntel (x86_64) 専用のプラグインです。",
+    "where": "src/ui/PluginRuntimeHint.cpp:78"
+  },
+  {
+    "ko": "{0} 플러그인은 현재 CPU와 호환되지 않습니다.",
+    "en": "{0} is incompatible with the current CPU architecture.",
+    "ja": "{0} は現在のCPUアーキテクチャに対応していません。",
+    "where": "src/ui/PluginRuntimeHint.cpp:79"
+  },
+  {
+    "ko": "{0}의 플러그인 번들이 손상되었거나 불완전합니다.",
+    "en": "The plugin bundle for {0} is damaged or incomplete.",
+    "ja": "{0} のプラグインバンドルが破損しているか、不完全です。",
+    "where": "src/ui/PluginRuntimeHint.cpp:80"
+  },
+  {
+    "ko": "{0}의 플러그인 파일을 읽을 수 없습니다.",
+    "en": "The plugin file for {0} could not be read.",
+    "ja": "{0} のプラグインファイルを読み取れません。",
+    "where": "src/ui/PluginRuntimeHint.cpp:81"
+  },
+  {
+    "ko": "{0}에서 VST3 플러그인을 불러오지 못했습니다.",
+    "en": "Could not load a VST3 plugin from {0}.",
+    "ja": "{0} からVST3プラグインを読み込めませんでした。",
+    "where": "src/ui/PluginRuntimeHint.cpp:82"
   },
   {
     "ko": "이 PC에 {0} 런타임이 없습니다.",

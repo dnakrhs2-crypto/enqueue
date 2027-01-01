@@ -15,15 +15,23 @@
 #include <atomic>
 #include <cstring>
 #include <string>
-#include <windows.h>
-#include <intrin.h>
+#if defined (__APPLE__)
+ #include <CoreFoundation/CoreFoundation.h>
+ #include <csignal>
+ #include <cstdlib>
+ #include <pthread.h>
+ #include <unistd.h>
+#else
+ #include <windows.h>
+ #include <intrin.h>
+#endif
 
 namespace
 {
 using namespace Steinberg;
 using namespace Steinberg::Vst;
 
-// 0 = changing shell, 1 = crash, 2 = hang, 3 = empty shell, 4 = automation parameters, 5 = muted input.
+// 0 = changing shell, 1 = crash, 2 = hang, 3 = empty, 4 = automation, 5 = muted input, 6 = large shell.
 constexpr TUID effects[] = {
     INLINE_UID (0x4C4D5300 + LM_FIXTURE_KIND, 0x12345678, 0xA0123456, 0x00000001),
     INLINE_UID (0x4C4D5300 + LM_FIXTURE_KIND, 0x12345678, 0xA0123456, 0x00000002),
@@ -95,7 +103,16 @@ public:
     }
     tresult PLUGIN_API initialize (FUnknown*) override
     {
-       #if LM_FIXTURE_KIND == 1
+       #if defined (__APPLE__)
+        if (! pthread_main_np()) return kResultFalse;
+        #if LM_FIXTURE_KIND == 1
+         std::raise (SIGABRT);
+        #elif LM_FIXTURE_KIND == 2
+         for (;;) pause();
+        #elif LM_FIXTURE_KIND == 6
+         if (index == 0) sleep (10);  // block the message thread beyond the old IPC heartbeat window
+        #endif
+       #elif LM_FIXTURE_KIND == 1
         __fastfail (FAST_FAIL_FATAL_APP_EXIT);
        #elif LM_FIXTURE_KIND == 2
         for (;;) Sleep (INFINITE);
@@ -228,8 +245,12 @@ public:
         info.id = 0;
         info.defaultNormalizedValue = 0.5;
         info.flags = ParameterInfo::kCanAutomate;
+       #if LM_FIXTURE_KIND == 6
+        copyText (info.title, ("Large " + std::to_string (index)).c_str());
+       #else
         copyText (info.title, names[index]);
         copyText (info.shortTitle, names[index]);
+       #endif
        #endif
         return kResultOk;
     }
@@ -312,11 +333,16 @@ public:
     int32 PLUGIN_API countClasses() override
     {
        #if LM_FIXTURE_KIND == 0
+        #if defined (__APPLE__)
+        if (! installed.empty()) return (int32) installed.size();
+        #endif
         return hasContext ? 7 : 3;
        #elif LM_FIXTURE_KIND == 3
         return 0;
        #elif LM_FIXTURE_KIND == 5
         return 2; // Alpha discards its history, Beta reports a failure.
+       #elif LM_FIXTURE_KIND == 6
+        return 718;
        #else
         return 1;
        #endif
@@ -325,14 +351,21 @@ public:
     {
         if (info == nullptr || i < 0 || i >= countClasses()) return kInvalidArgument;
         const bool ctrl = LM_FIXTURE_KIND == 0 && hasContext && i < 6 && i % 2 != 0;
-        const int effect = LM_FIXTURE_KIND == 0 && hasContext ? i / 2 : i;
+        const int effect = effectIndex (i);
         *info = {};
+       #if LM_FIXTURE_KIND == 6
+        std::memcpy (info->cid, effects[0], sizeof (TUID));
+        info->cid[14] = (char) (i >> 8);
+        info->cid[15] = (char) i;
+        copyText (info->name, ("Large " + std::to_string (i)).c_str());
+       #else
         std::memcpy (info->cid, ctrl ? controllers[effect] : effects[effect], sizeof (TUID));
-        info->cardinality = PClassInfo::kManyInstances;
-        copyText (info->category, ctrl ? kVstComponentControllerClass : kVstAudioEffectClass);
         const auto name = LM_FIXTURE_KIND == 1 ? "LiveMix Test Crasher" : LM_FIXTURE_KIND == 2 ? "LiveMix Test Hang"
                           : ctrl ? controllerNames[effect] : names[effect];
         copyText (info->name, name);
+       #endif
+        info->cardinality = PClassInfo::kManyInstances;
+        copyText (info->category, ctrl ? kVstComponentControllerClass : kVstAudioEffectClass);
         return kResultOk;
     }
     tresult PLUGIN_API getClassInfo2 (int32 i, PClassInfo2* info) override
@@ -374,8 +407,7 @@ public:
             getClassInfo (i, &info);
             if (! same (cid, info.cid)) continue;
             const bool ctrl = std::strcmp (info.category, kVstComponentControllerClass) == 0;
-            const int index = LM_FIXTURE_KIND == 0 && hasContext ? i / 2 : i;
-            auto* effect = new Effect (index, ctrl);
+            auto* effect = new Effect (effectIndex (i), ctrl);
             const auto result = effect->queryInterface (iid, obj);
             effect->release();
             return result;
@@ -384,16 +416,41 @@ public:
     }
     tresult PLUGIN_API setHostContext (FUnknown* context) override
     {
+       #if LM_FIXTURE_KIND == 0 && defined (__APPLE__)
+        if (! installed.empty()) return kResultOk;
+       #endif
         hasContext = context != nullptr; // rebuilding is idempotent; null is safe and restores the initial list
         return kResultOk;
     }
 
 private:
+   #if LM_FIXTURE_KIND == 0 && defined (__APPLE__)
+    // The host process and each scanner see the installed products at the time of loading.
+    const std::string installed = []
+    {
+        const auto* s = std::getenv ("LM_TEST_SHELL_PRODUCTS");
+        return std::string (s != nullptr && std::strspn (s, "012") == std::strlen (s) ? s : "");
+    }();
+   #endif
+    int effectIndex (int i) const
+    {
+       #if LM_FIXTURE_KIND == 0 && defined (__APPLE__)
+        if (! installed.empty()) return installed[(size_t) i] - '0';
+       #endif
+        return LM_FIXTURE_KIND == 0 && hasContext ? i / 2 : i;
+    }
+
     std::atomic<uint32> refs { 1 };
     bool hasContext = false;
 };
 }
 
+#if defined (__APPLE__)
+extern "C" __attribute__((visibility("default"))) Steinberg::IPluginFactory* PLUGIN_API GetPluginFactory() { return new Factory; }
+extern "C" __attribute__((visibility("default"))) bool bundleEntry (CFBundleRef) { return true; }
+extern "C" __attribute__((visibility("default"))) bool bundleExit() { return true; }
+#else
 extern "C" __declspec(dllexport) Steinberg::IPluginFactory* PLUGIN_API GetPluginFactory() { return new Factory; }
 extern "C" __declspec(dllexport) bool PLUGIN_API InitDll() { return true; }
 extern "C" __declspec(dllexport) bool PLUGIN_API ExitDll() { return true; }
+#endif

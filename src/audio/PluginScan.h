@@ -19,6 +19,9 @@ public:
         juce::File logFile;
         int timeoutMs = 60 * 60 * 1000;   // Waves 17's WaveShell (718 plugins) took about 6 minutes on 2026-09-30; the scan window cancels
         PluginRuntimeCheck::Options runtimeCheck;
+       #if JUCE_MAC
+        juce::File bundledDirectory;
+       #endif
     };
     enum class Outcome { completed, crashed, timedOut, cancelled, workerFailed };
     struct Result
@@ -42,6 +45,9 @@ public:
     void prepareForScan (juce::KnownPluginList&, const juce::File& crashMarker = {});
     /** Re-check a shared file even if removing a class left just one registered effect. */
     static void removeType (juce::KnownPluginList&, const juce::PluginDescription&);
+   #if JUCE_MAC
+    void removeOtherAppCopies (juce::KnownPluginList&) const;
+   #endif
     /** Returns the non-instrument count for the selected files, including unchanged ones. */
     int scanFiles (juce::KnownPluginList&, juce::AudioPluginFormat&, const juce::StringArray& files,
                    const juce::File& crashMarker, std::function<void (double, const juce::String&)> progress);
@@ -65,7 +71,11 @@ private:
 };
 
 /** No application services. Every format call runs in handleAsyncUpdate. */
-class PluginScanWorker final : private juce::ChildProcessWorker, private juce::AsyncUpdater
+class PluginScanWorker final :
+   #if JUCE_WINDOWS
+    private juce::ChildProcessWorker,
+   #endif
+    private juce::AsyncUpdater
 {
 public:
     static bool isWorkerCommandLine (const juce::String&);
@@ -73,8 +83,10 @@ public:
     bool start (const juce::String& commandLine);
 
 private:
+   #if JUCE_WINDOWS
     void handleMessageFromCoordinator (const juce::MemoryBlock&) override;
     void handleConnectionLost() override;
+   #endif
     void handleAsyncUpdate() override;
     void send (const juce::XmlElement&);
     juce::AudioPluginFormatManager formats;

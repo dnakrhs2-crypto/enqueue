@@ -19,6 +19,13 @@ juce::TextLayout PluginRuntimeHint::Paragraph::layout (int width) const
     string.append (text, font, colour);
     juce::TextLayout result;
     result.createLayout (string, (float) juce::jmax (1, width));
+   #if JUCE_MAC
+    if (result.getWidth() > (float) width)
+    {
+        string.setWordWrap (juce::AttributedString::byChar);
+        result.createLayout (string, (float) juce::jmax (1, width));
+    }
+   #endif
     return result;
 }
 int PluginRuntimeHint::Paragraph::heightFor (int width) const
@@ -60,6 +67,29 @@ void PluginRuntimeHint::clear()
 void PluginRuntimeHint::showResults (const std::vector<PluginRuntimeResult>& results)
 {
     clear();
+   #if JUCE_MAC
+    using Problem = PluginRuntimeResult::Problem;
+    for (const auto& result : results)
+    {
+        const auto file = juce::File (result.file).getFileName();
+        juce::String message;
+        switch (result.problem)
+        {
+            case Problem::intelOnly: message = sharedTrf ("{0} 플러그인은 Intel(x86_64) 전용입니다.", file); break;
+            case Problem::incompatible: message = sharedTrf ("{0} 플러그인은 현재 CPU와 호환되지 않습니다.", file); break;
+            case Problem::damaged: message = sharedTrf ("{0}의 플러그인 번들이 손상되었거나 불완전합니다.", file); break;
+            case Problem::unreadable: message = sharedTrf ("{0}의 플러그인 파일을 읽을 수 없습니다.", file); break;
+            case Problem::loadFailed: message = sharedTrf ("{0}에서 VST3 플러그인을 불러오지 못했습니다.", file); break;
+            case Problem::none: continue;
+        }
+        titleFiles.add (file);
+        content.addAndMakeVisible (messages.add (new Paragraph (message, style)));
+    }
+    if (messages.isEmpty()) return;
+    const auto heading = sharedTrf ("불러오지 못한 파일: {0}", titleFiles.joinIntoString (", "));
+    title.setText (heading, juce::dontSendNotification);
+    title.setTooltip (heading);
+   #else
     juce::StringArray files, packages;
     bool vst3 = false, vst2 = false;
     for (const auto& result : results)
@@ -98,6 +128,7 @@ void PluginRuntimeHint::showResults (const std::vector<PluginRuntimeResult>& res
         footer = std::make_unique<Paragraph> (retry, style);
         content.addAndMakeVisible (*footer);
     }
+   #endif
     viewport.setViewPosition (0, 0);
     setVisible (true);
     resized();
@@ -183,10 +214,14 @@ juce::StringArray PluginRuntimeHint::titleLines (int width) const
 
 int PluginRuntimeHint::layoutContent (int width, bool apply) const
 {
-    if (buttons.isEmpty()) return 0;
-    const auto buttonFont = buttons[0]->getLookAndFeel().getTextButtonFont (*buttons[0], 32);
-    const int buttonWidth = juce::GlyphArrangement::getStringWidthInt (buttonFont, buttons[0]->getButtonText()) + 28;
-    const int textWidth = juce::jmax (1, width - buttonWidth - 16);
+    if (messages.isEmpty()) return 0;
+    int buttonWidth = 0;
+    if (! buttons.isEmpty())
+    {
+        const auto buttonFont = buttons[0]->getLookAndFeel().getTextButtonFont (*buttons[0], 32);
+        buttonWidth = juce::GlyphArrangement::getStringWidthInt (buttonFont, buttons[0]->getButtonText()) + 28;
+    }
+    const int textWidth = buttons.isEmpty() ? width : juce::jmax (1, width - buttonWidth - 16);
     const bool single = buttons.size() == 1;
     const int titleWidth = single ? textWidth : width;
     const auto lines = titleLines (titleWidth);
@@ -200,12 +235,12 @@ int PluginRuntimeHint::layoutContent (int width, bool apply) const
     for (int i = 0; i < messages.size(); ++i)
     {
         const int textHeight = messages[i]->heightFor (textWidth);
-        const int rowHeight = single ? textHeight : juce::jmax (32, textHeight);
+        const int rowHeight = single || buttons.isEmpty() ? textHeight : juce::jmax (32, textHeight);
         if (apply)
         {
             messages[i]->setBounds (0, y + (rowHeight - textHeight) / 2, textWidth, textHeight);
             const int buttonY = single ? juce::jmax (0, (y + rowHeight - 32) / 2) : y + (rowHeight - 32) / 2;
-            buttons[i]->setBounds (width - buttonWidth, buttonY, buttonWidth, 32);
+            if (! buttons.isEmpty()) buttons[i]->setBounds (width - buttonWidth, buttonY, buttonWidth, 32);
         }
         y += rowHeight + 4;
     }
