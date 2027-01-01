@@ -1708,10 +1708,14 @@ void MainComponent::secureBeforeQuit (std::function<void()> action, bool install
             finish();
             return;
         }
-        auto recorded = [finish] (bool proceed)
+        auto recorded = [=] (bool proceed)
         {
             if (proceed)
                 finish();
+           #if JUCE_MAC
+            else if (safeThis != nullptr)
+                safeThis->document.restoreDiscardedChangesAfterQuitAborted();
+           #endif
         };
        #if JUCE_MAC
         if (installing)
