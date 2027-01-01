@@ -485,6 +485,9 @@ public:
             {
                 if (restarting && ! launchRestart (app->safeMode))
                 {
+                   #if JUCE_MAC
+                    app->document->restoreDiscardedChangesAfterQuitAborted();
+                   #endif
                     app->mainWindow->getMainComponent().setStartupNote (tr ("LiveMix를 다시 시작하지 못했습니다."), true, false);
                     return;
                 }

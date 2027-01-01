@@ -1620,10 +1620,14 @@ void MainComponent::secureBeforeQuit (std::function<void()> action)
             action();
             return;
         }
-        safeThis->studioWindow->secureSession ([action] (bool proceed)
+        safeThis->studioWindow->secureSession ([=] (bool proceed)
         {
             if (proceed)
                 action();
+           #if JUCE_MAC
+            else if (safeThis != nullptr)
+                safeThis->document.restoreDiscardedChangesAfterQuitAborted();
+           #endif
         });
     });
 }
