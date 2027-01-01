@@ -167,6 +167,16 @@ ctest --preset vs2022-release -E EnqueueGateShortTests   :: 단위 테스트, lo
 
 JUCE에는 Enqueue 패치가 있다: `tools/juce-patches/0001-wasapi-exclusive-channel-masks.patch` (WASAPI exclusive 모드에서 표준 스피커 마스크로 다채널을 찾음), `tools/juce-patches/0003-kiosk-mode-survives-app-switch.patch` (전체 화면(키오스크) 창이 다른 앱으로 전환해도 풀리지 않음 — 없으면 Alt+Tab 때 전체 화면이 풀리고 `FullScreen windows` 테스트가 실패한다), `tools/juce-patches/0004-mp3-reservoir-seek-frame-length.patch` (MP3 디코더: 비트 저장소가 없는 프레임은 잡음 대신 제자리 무음, 위치 이동이 정확한 프레임에, MPEG-2(24 kHz 이하) 프레임은 576샘플 — 없으면 `MP3 decoder` 테스트가 실패한다). 로컬 체크아웃에 `git apply --ignore-whitespace`로 적용해 빌드한다(자동 다운로드 JUCE로 빌드하면 exclusive 모드가 스테레오로 제한된다).
 
+LiveMix 맥판은 JUCE 태그 `8.0.15`를 기반으로 한 로컬 패치판을 쓴다. CMake가 자동으로 받는 원본에는 아래 수정이 빠져 있다.
+
+- `0005-coreaudio-removed-device-stop.patch` — CoreAudio 장치가 사라졌음을 확인하면 정지 콜백을 기다리지 않고 장치를 닫는다.
+- `0006-mac-file-short-writes.patch` — `JUCE_MAC`에서 파일에 일부만 기록되면 나머지를 이어 쓰고, 더 쓸 수 없으면 호출자에게 오류를 알린다.
+- `0007-vst3-host-context-before-class-selection.patch` — VST3 셸에서 플러그인 번호가 바뀌어 다른 플러그인이 열리지 않도록 클래스 선택 전에 호스트 문맥을 지정한다.
+
+JUCE 루트에서 이 저장소의 `tools/juce-patches/`에 있는 패치를 `0001`부터 `0007`까지 번호순으로 적용한다(`git apply --ignore-whitespace <패치 파일 경로>`). `FETCHCONTENT_SOURCE_DIR_JUCE`에는 패치한 JUCE 폴더를 지정한다.
+
+로컬 JUCE의 Windows 전용 장치 코드(WASAPI·ASIO)는 `0001`·`0002` 이후에도 바뀌었으므로 일곱 패치만으로는 로컬 체크아웃 전체를 재현할 수 없다.
+
 `CMakeUserPresets.json`(git 무시됨)에 `local` 프리셋으로 적어 두면 `cmake --preset local` 한 번으로 끝난다:
 
 ```json
