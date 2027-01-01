@@ -20,7 +20,7 @@ public:
     static constexpr juce::int64 maxFileBytes = 2 * 1024 * 1024;
     static constexpr int failureIntervalMs = 30000;
 
-    /** Empty -> %APPDATA%/LiveMix/logs. Keeps control.log, control.1.log and control.2.log. */
+    /** Defaults to the LiveMix profile's logs folder. Keeps control.log, control.1.log and control.2.log. */
     explicit ControlLog (juce::File directory = {}, std::function<double()> clock = juce::Time::getMillisecondCounterHiRes);
     ~ControlLog();
     /** Only fixed event/code strings, app/protocol versions, ports and counts belong here. Never user data. */

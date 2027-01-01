@@ -11,7 +11,7 @@ namespace gocue::livemix
 {
 
 /** Owns only status values, never a document. All directory, JSON and file operations run on its worker.
-    An empty directory selects %APPDATA%/LiveMix/control; an injected directory is used verbatim. No ACL edits. */
+    An empty directory selects the LiveMix profile's control folder. An injected directory is used verbatim. */
 class ControlDiscovery
 {
 public:

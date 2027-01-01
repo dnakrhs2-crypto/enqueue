@@ -430,6 +430,9 @@ target_sources(LiveMixUI INTERFACE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/app/Updater.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ui/PluginWindows.cpp)
 target_link_libraries(LiveMixUI INTERFACE LiveMixCore)
+if(APPLE)
+    target_sources(LiveMixUI INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/src/ui/PluginWindows_mac.mm)
+endif()
 target_sources(LiveMix PRIVATE livemix/src/Main.cpp)
 
 target_include_directories(LiveMix PRIVATE livemix/src livemix/src/ui)

@@ -1,6 +1,11 @@
 #include "ControlLog.h"
+#include "ControlFiles.h"
 
 #include <chrono>
+
+#if JUCE_MAC
+ #include <fcntl.h>
+#endif
 
 namespace gocue::livemix
 {
@@ -38,7 +43,7 @@ void ControlLog::failure (const juce::String& code)
 void ControlLog::run()
 {
     if (directory == juce::File())
-        directory = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory).getChildFile ("LiveMix/logs");
+        directory = controlFiles::logDirectory();
 
     double retryAt = 0;
     for (;;)
@@ -81,7 +86,7 @@ void ControlLog::run()
 
 bool ControlLog::write (const juce::String& line)
 {
-    if (directory.createDirectory().failed()) return false;
+    if (! controlFiles::ensureDirectory (directory)) return false;
     const auto file = directory.getChildFile ("control.log");
     if (file.getSize() + (juce::int64) line.getNumBytesAsUTF8() > maxFileBytes)
     {
@@ -90,10 +95,15 @@ bool ControlLog::write (const juce::String& line)
         if (previous.existsAsFile() && ! previous.moveFileTo (oldest)) return false;
         if (! file.moveFileTo (previous)) return false;
     }
+   #if JUCE_MAC
+    const int fd = ::open (file.getFullPathName().toRawUTF8(), O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW, 0600);
+    return fd >= 0 && controlFiles::writeAndClose (fd, line);
+   #else
     juce::FileOutputStream output (file);
     if (! output.openedOk() || ! output.write (line.toRawUTF8(), line.getNumBytesAsUTF8())) return false;
     output.flush();
     return output.getStatus().wasOk();
+   #endif
 }
 
 } // namespace gocue::livemix
