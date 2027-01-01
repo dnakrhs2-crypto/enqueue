@@ -7,6 +7,7 @@
 #include "studio/StudioController.h"
 #include "studio/StudioWindow.h"
 #include "AudioBackends.h"
+#include "Startup.h"
 #include "app/Links.h"
 #include "app/Updater.h"
 
@@ -962,7 +963,7 @@ void MainComponent::showCollabWindow()
         {
             const auto device = engine.getOpenDevice();
             CollabPanel::OutputPairs pairs;
-            pairs.names = outputNames; pairs.asio = device.isAsio(); pairs.hasOutput = device.output.isNotEmpty();
+            pairs.names = outputNames; pairs.asio = device.hasOutputRouting(); pairs.hasOutput = device.output.isNotEmpty();
             pairs.running = engine.isDeviceRunning(); pairs.numOutputs = engine.getNumDeviceOutputs();
             return pairs;
         });
@@ -1017,10 +1018,9 @@ void MainComponent::updateDeviceNames()
     if (auto* device = engine.getDeviceManager().getCurrentAudioDevice())
     {
         inputNames = device->getInputChannelNames();
-        outputNames = current.isAsio() ? device->getOutputChannelNames()
-                                     : current.output.isEmpty() ? juce::StringArray() : juce::StringArray { "1", "2" };
+        outputNames = current.hasOutputRouting() ? engine.getOutputChannelNames()
+                                               : current.output.isEmpty() ? juce::StringArray() : juce::StringArray { "1", "2" };
         inputNames.removeRange (maxDeviceChannelsShown, inputNames.size());
-        outputNames.removeRange (current.isAsio() ? maxDeviceChannelsShown : 2, outputNames.size());
     }
 
     topBar.setDevices (names, current.input, typeName);
@@ -1028,15 +1028,23 @@ void MainComponent::updateDeviceNames()
 
 void MainComponent::chooseDevice (const juce::String& name)
 {
+   #if JUCE_MAC
+    if (! safeMode && AudioBackends::requestMicrophoneIfNeeded ([safe = juce::Component::SafePointer<MainComponent> (this), name]
+        {
+            if (safe != nullptr) safe->chooseDevice (name);
+        }))
+        return;
+   #endif
     auto wanted = engine.getOpenDevice();
     if (wanted.input == name && engine.isRunningWhole())   // with a part stopped it is reopened below
         return;
-    if (wanted.input.isEmpty())
+    if (! wanted.hasEndpoint())
     {
         const auto types = AudioBackends::availableTypes (engine.getDeviceManager());
         if (! types.contains (wanted.type) && ! types.isEmpty()) wanted.type = types[0];
         wanted.bufferSize = 0;
         wanted.sampleRate = wanted.isAsio() ? 0.0 : 48000.0;
+        if (wanted.isCoreAudio()) wanted = engine.coreAudioDefaults();
     }
     wanted.input = name;
     if (wanted.isAsio()) wanted.output = name;
@@ -1084,7 +1092,8 @@ void MainComponent::deviceChanged()
     {
         const auto open = engine.getOpenDevice();
         auto device = document.getSession().device;
-        if (device.isAsio() && device.input == open.input)
+        if ((device.isAsio() && open.isAsio() && device.input == open.input)
+            || (device.isCoreAudio() && open.isCoreAudio() && device.input == open.input && device.output == open.output))
         {
             device.bufferSize = open.bufferSize;
             document.setDeviceInfo (device);
@@ -1747,12 +1756,17 @@ void MainComponent::loadSession (const juce::File& file)
         warnings.addArray (pluginErrors);
 
         // the device the session was saved with: a show saved for interface B must not run on A without a word
-        const auto deviceWarning = engine.openSessionDevice (document.getSession().device);
+        const auto& saved = document.getSession().device;
+        const auto deviceWarning = engine.openSessionDevice (saved);
 
         if (deviceWarning.isNotEmpty())
         {
             warnings.insert (0, deviceWarning);
             deviceChanged();
+        }
+        else if (! saved.hasEndpoint() && (saved.isCoreAudio() || engine.getOpenDevice().isCoreAudio()))
+        {
+            deviceChanged(); // an offline session has no device choice to replace
         }
         else
         {
@@ -1863,23 +1877,16 @@ void MainComponent::saveSessionAs (std::function<void (bool)> then)
 
 bool MainComponent::openFromCommandLine (const juce::String& commandLine)
 {
-    const juce::ArgumentList args ("LiveMix", commandLine);
-    bool mixNamed = false, recordingNamed = false;
-    for (const auto& arg : args.arguments)
-    {
-        const auto file = arg.resolveAsFile();
-        if (! mixNamed && file.hasFileExtension (MixSession::fileExtension))
-        {
-            pendingCommandLineFile = file;
-            mixNamed = true;   // even a missing mix keeps its notice instead of silently restoring the last one
-        }
-        else if (! recordingNamed && file.hasFileExtension (studio::Session::fileExtension))
-        {
-            pendingRecordingFile = file;
-            recordingNamed = true;
-        }
-    }
+    SessionFiles files;
+    files.add (commandLine);
+    return openSessionFiles (files);
+}
 
+bool MainComponent::openSessionFiles (const SessionFiles& files)
+{
+    const bool mixNamed = files.mix != juce::File(); // even a missing mix must keep its own failure notice
+    if (mixNamed) pendingCommandLineFile = files.mix;
+    if (files.recording != juce::File()) pendingRecordingFile = files.recording;
     openPendingCommandLineFiles();
     return mixNamed;
 }

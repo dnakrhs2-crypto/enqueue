@@ -126,6 +126,7 @@ void TopBar::setDevices (const juce::StringArray& names, const juce::String& cur
 
     const juce::ScopedValueSetter<bool> guard (refreshing, true);
     const auto label = AudioBackends::label (typeName);
+    deviceCombo.setTextWhenNothingSelected (typeName == "CoreAudio" ? tr ("입력 장치 없음") : tr ("오디오 장치 없음"));
     deviceLabel.setText (label.upToFirstOccurrenceOf (" ", false, false), juce::dontSendNotification);
     deviceLabel.setTooltip (label);
     deviceCombo.setTooltip (label + (current.isNotEmpty() ? "\n" + current : juce::String()));
@@ -144,8 +145,10 @@ juce::String TopBar::buildStatusText (double sampleRate, int bufferSize, double 
                                      const MixEngine::DeviceFormat& format, bool showSampleWord)
 {
     if (! running) return tr ("오디오 멈춤");
+    const auto bits = format.kind == MixEngine::DeviceFormat::Kind::coreAudio && format.inputBits == 0
+                        ? format.outputBits : format.inputBits;
     return juce::String (sampleRate / 1000.0, 1) + ko (" kHz · ")
-        + (format.inputBits > 0 ? DeviceFormatText::bitDepth (format.inputBits, false) + ko (" · ") : juce::String())
+        + (bits > 0 ? DeviceFormatText::bitDepth (bits, false) + ko (" · ") : juce::String())
         + (showSampleWord ? trf ("{0} 샘플", bufferSize) : juce::String (bufferSize)) + "  " + juce::String (latencyMs, 1) + " ms";
 }
 
@@ -166,8 +169,11 @@ void TopBar::setStatus (double sampleRate, int bufferSize, double latencyMs, dou
     if (running && format.kind != MixEngine::DeviceFormat::Kind::none)
     {
         const bool shared = format.kind == MixEngine::DeviceFormat::Kind::windowsShared;
-        tooltip += "\n" + DeviceFormatText::directions (format, true, document.getEngine().isMonitorRunning(), shared)
-            + (shared ? tr (" (윈도우 설정)") : format.kind == MixEngine::DeviceFormat::Kind::asio ? tr (" (ASIO 드라이버)") : tr (" (독점)"));
+        const bool coreAudio = format.kind == MixEngine::DeviceFormat::Kind::coreAudio;
+        tooltip += "\n" + DeviceFormatText::directions (format, ! coreAudio || format.inputStreamRate > 0,
+                                                       document.getEngine().isMonitorRunning(), shared || coreAudio);
+        if (! coreAudio)
+            tooltip += shared ? tr (" (윈도우 설정)") : format.kind == MixEngine::DeviceFormat::Kind::asio ? tr (" (ASIO 드라이버)") : tr (" (독점)");
     }
     statusLabel.setTooltip (tooltip);
 

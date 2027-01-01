@@ -145,8 +145,8 @@ void AuxCard::refresh()
                                    : tr ("장치 출력 쌍으로 직접 (OBS 등에서 따로 받을 때)"));
     meter_.setStereo (! a->mono);
     const auto runningDevice = document.getEngine().getOpenDevice();
-    const auto device = runningDevice.input.isNotEmpty() ? runningDevice : session.device;
-    fillDirectOutputCombo (directCombo, directChip, outputNames, device.isAsio(), device.output.isNotEmpty(),
+    const auto device = runningDevice.hasEndpoint() ? runningDevice : session.device;
+    fillDirectOutputCombo (directCombo, directChip, outputNames, device.hasOutputRouting(), device.output.isNotEmpty(),
                            a->output.directFirst, a->output.direct, ! a->mono);
     panSlider.setValue (a->pan, juce::dontSendNotification);
     panValue.setText (panSlider.getTextFromValue (a->pan), juce::dontSendNotification);
@@ -237,7 +237,7 @@ void AuxCard::commitOutput (bool pairSelected)
     // as a mic card: toggle clicks keep the saved ASIO output; one picked on a running ASIO device is stored
     const int width = a->mono ? 1 : 2;   // a mono aux uses one device output, a stereo one a pair
     auto& engine = document.getEngine();
-    if (pairSelected && sel > 0 && directCombo.isEnabled() && engine.isDeviceRunning() && engine.getOpenDevice().isAsio()
+    if (pairSelected && sel > 0 && directCombo.isEnabled() && engine.isDeviceRunning() && engine.getOpenDevice().hasOutputRouting()
         && sel - 1 + width <= engine.getNumDeviceOutputs())
         output.directFirst = sel - 1;
     document.setAuxOutput (auxId, output);

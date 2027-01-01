@@ -1,3 +1,8 @@
+if(APPLE)
+    include(LiveMixMac.cmake)
+    return()
+endif()
+
 juce_add_console_app(EnqueueTests PRODUCT_NAME "EnqueueTests")
 gocue_add_app_version(EnqueueTests)
 

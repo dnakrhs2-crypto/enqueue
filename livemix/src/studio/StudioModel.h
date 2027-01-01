@@ -35,6 +35,8 @@ struct Clip
 
 enum class TrackKind { channel, channelDuplicate, deviceInput, partnerRaw };
 
+bool hasActiveInput (juce::uint64 activeDeviceInputs, int first, bool stereo) noexcept;
+
 struct PartnerSource
 {
     juce::String nickname;
@@ -65,6 +67,7 @@ struct Track
     std::vector<Clip> clips;    // sorted by position, never overlapping
     int height = defaultHeight;
     std::optional<PartnerSource> partner;
+    int mixerInputFirst = 0;    // current mixer patch, also for duplicates. Never saved in the recording session.
 
     TrackKind kind() const noexcept
     {
@@ -211,6 +214,7 @@ struct ChannelInfo
     juce::Uuid id;
     juce::String name;
     bool stereo = false;
+    int inputFirst = 0;
 };
 
 /** Orders live mic groups by mixer order and updates their names and widths. Device input tracks follow in

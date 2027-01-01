@@ -334,6 +334,9 @@ namespace
                 return;
 
             const juce::ScopedValueSetter<bool> guard (refreshing, true);
+           #if JUCE_MAC
+            engine.refreshCoreAudioFormat();
+           #endif
             const auto current = engine.getOpenDevice();
             shownDevice = current;
             types = AudioBackends::availableTypes (engine.getDeviceManager());
@@ -350,6 +353,8 @@ namespace
             typeCombo.setSelectedId (typeIndex + 1, juce::dontSendNotification);
             shownType = types[typeIndex];
             const bool asio = shownType.containsIgnoreCase ("ASIO");
+            const bool coreAudio = shownType == "CoreAudio";
+            const bool nativeRates = asio || coreAudio;
             const bool shared = shownType == "Windows Audio";
             deviceCaption.setText (asio ? tr ("ASIO 장치") : tr ("입력 (마이크)"), juce::dontSendNotification);
             deviceCombo.clear (juce::dontSendNotification);
@@ -363,12 +368,24 @@ namespace
             }
             for (int i = 0; i < names.size(); ++i)
                 deviceCombo.addRepickableItem (names[i], i + 1);
-            deviceCombo.setSelectedId (choosing ? 0 : names.indexOf (current.input) + 1, juce::dontSendNotification);
+            if (coreAudio) deviceCombo.addRepickableItem (tr ("없음"), names.size() + 1);
+            const auto inputId = coreAudio && current.input.isEmpty() && current.output.isNotEmpty()
+                               ? names.size() + 1 : names.indexOf (current.input) + 1;
+            deviceCombo.setSelectedId (choosing ? 0 : inputId, juce::dontSendNotification);
             deviceCombo.setTextWhenNothingSelected (! asio ? tr ("입력 장치 없음") : names.isEmpty() ? tr ("ASIO 장치 없음") : tr ("ASIO 장치를 고르세요"));
             outputCombo.clear (juce::dontSendNotification);
             outputCombo.addRepickableItem (tr ("없음 (OBS로만 보내기)"), 1);
             for (int i = 0; i < outputNames.size(); ++i) outputCombo.addRepickableItem (outputNames[i], i + 2);
-            outputCombo.setSelectedId (current.output.isEmpty() ? 1 : outputNames.indexOf (current.output) + 2, juce::dontSendNotification);
+            const auto selectedOutput = coreAudio && ! current.hasEndpoint() ? engine.coreAudioDefaults().output : current.output;
+            int outputId = selectedOutput.isEmpty() ? 1 : outputNames.indexOf (selectedOutput) + 2;
+            if (coreAudio && selectedOutput.isNotEmpty() && outputId == 1)
+            {
+                // Keep the unplugged selection distinct from the operator's explicit "none".
+                outputId = outputNames.size() + 2;
+                outputCombo.addRepickableItem (selectedOutput, outputId);
+                outputCombo.setItemEnabled (outputId, false);
+            }
+            outputCombo.setSelectedId (outputId, juce::dontSendNotification);
             outputCaption.setVisible (! asio);
             outputCombo.setVisible (! asio);
             rateCaption.setVisible (true);   // ASIO too: some drivers' own panels cannot change the rate (2026-09-29)
@@ -382,9 +399,9 @@ namespace
             // to 768k. The rate it runs at is shown even outside. With nothing open getOpenDevice() says 48 kHz, but no
             // ASIO rate is known then.
             juce::Array<double> rates;
-            if (! asio)
+            if (! nativeRates)
                 rates.addArray ({ 44100.0, 48000.0 });
-            const double shownRate = asio && (current.input.isEmpty() || choosing) ? 0.0 : current.sampleRate;
+            const double shownRate = nativeRates && (! current.hasEndpoint() || choosing) ? 0.0 : current.sampleRate;
             panelButton.setVisible (false);
             // while another type's device plays, its rates, buffers and panel are not the chosen type's
             if (auto* device = engine.getDeviceManager().getCurrentAudioDevice(); device != nullptr && ! choosing)
@@ -394,7 +411,7 @@ namespace
                     bufferCombo.addItem (trf ("{0} 샘플  ({1} ms)", juce::String (sizes[i]), juce::String (1000.0 * sizes[i] / juce::jmax (1.0, device->getCurrentSampleRate()), 1)), sizes[i]);
                 bufferCombo.setSelectedId (current.bufferSize, juce::dontSendNotification);
                 for (auto rate : device->getAvailableSampleRates())   // a closed ASIO device (a failed reset) offers none
-                    if (rate > 0.0 && (! asio || (device->isOpen() && rate >= 44100.0 && rate <= 192000.0))) rates.addIfNotAlreadyThere (rate);
+                    if (rate > 0.0 && (! nativeRates || (device->isOpen() && rate >= 44100.0 && rate <= 192000.0))) rates.addIfNotAlreadyThere (rate);
                 panelButton.setVisible (asio && device->hasControlPanel());
             }
             if (shownRate > 0.0)
@@ -403,7 +420,7 @@ namespace
             rateCombo.clear (juce::dontSendNotification);
             for (auto rate : rates) rateCombo.addItem (juce::String (juce::roundToInt (rate)) + " Hz", juce::roundToInt (rate));
             rateCombo.setTextWhenNothingSelected (tr ("장치 없음"));
-            rateCombo.setSelectedId (juce::roundToInt (shownRate > 0.0 ? shownRate : (asio ? 0.0 : 48000.0)), juce::dontSendNotification);
+            rateCombo.setSelectedId (juce::roundToInt (shownRate > 0.0 ? shownRate : (nativeRates ? 0.0 : 48000.0)), juce::dontSendNotification);
             for (auto* box : { &typeCombo, &deviceCombo, &outputCombo, &rateCombo, &bufferCombo })
                 box->settle();   // selected from here, nothing for an onChange to hand over
             juce::String note = tr ("USB 마이크·헤드셋 같은 일반 장치를 씁니다. 마이크와 모니터가 서로 다른 장치면 샘플레이트 차이를 자동으로 맞춥니다 (모니터 지연이 조금 늘어납니다).");
@@ -464,6 +481,11 @@ namespace
             MixDevice wanted;
             wanted.sampleFormat = current.sampleFormat;
             wanted.type = types[typeCombo.getSelectedId() - 1];
+            if (wanted.isCoreAudio())
+            {
+                applyDevice (current.isCoreAudio() && current.hasEndpoint() ? current : engine.coreAudioDefaults());
+                return;
+            }
             const bool backToRunning = choosingType.isNotEmpty() && current.input.isNotEmpty() && wanted.type == current.type;
             choosingType = {};
             if (backToRunning)   // left the type being chosen for the one that plays
@@ -507,7 +529,12 @@ namespace
         {
             if (refreshing || choosingType.isNotEmpty() || engine.isRunningWhole()) return;
             const auto current = engine.getOpenDevice();
-            if (current.input.isEmpty() || current.type != shownType || current.input != deviceCombo.getText()) return;
+            if (shownType == "CoreAudio" && ! current.hasEndpoint())
+            {
+                applySelection();
+                return;
+            }
+            if (! current.hasEndpoint() || current.type != shownType || current.input != names[deviceCombo.getSelectedId() - 1]) return;
             applyDevice (current);
         }
 
@@ -517,11 +544,14 @@ namespace
         {
             if (refreshing) return;
             auto wanted = engine.getOpenDevice();
-            const bool hadDevice = wanted.input.isNotEmpty() && choosingType.isEmpty();   // a device of the shown type plays
+            const bool hadDevice = wanted.hasEndpoint() && choosingType.isEmpty();   // a device of the shown type plays
             wanted.type = shownType;
-            wanted.input = deviceCombo.getSelectedId() > 0 ? deviceCombo.getText() : juce::String();
-            wanted.output = wanted.isAsio() ? wanted.input : outputNames[outputCombo.getSelectedId() - 2];
-            if (wanted.isAsio())
+            wanted.input = names[deviceCombo.getSelectedId() - 1];
+            const auto outputId = outputCombo.getSelectedId();
+            wanted.output = wanted.isAsio() ? wanted.input
+                          : wanted.isCoreAudio() && outputId == outputNames.size() + 2 ? shownDevice.output
+                          : outputNames[outputId - 2];
+            if (wanted.isAsio() || wanted.isCoreAudio())
                 wanted.sampleRate = rateChosen && rateCombo.getSelectedId() > 0 ? (double) rateCombo.getSelectedId()
                                                                                  : (hadDevice ? wanted.sampleRate : 0.0);
             else
@@ -535,7 +565,7 @@ namespace
             // a driver may list a rate and still not switch to it (an external clock, a fixed rate): say what it runs at.
             // A failed open has said so already (and rolled back). One that switched can still be undone by the reset
             // many drivers ask for after a rate change: followDevice() watches for that a few seconds.
-            if (opened && rateChosen && wanted.isAsio() && wanted.sampleRate > 0.0)
+            if (opened && rateChosen && (wanted.isAsio() || wanted.isCoreAudio()) && wanted.sampleRate > 0.0)
                 if (auto* device = engine.getDeviceManager().getCurrentAudioDevice(); device != nullptr && device->isOpen())
                 {
                     if (juce::roundToInt (device->getCurrentSampleRate()) != juce::roundToInt (wanted.sampleRate))
@@ -554,7 +584,9 @@ namespace
         void showRateNotApplied (double wantedRate, double actualRate)
         {
             juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, tr ("샘플레이트를 바꾸지 못했습니다"),
-                trf ("ASIO 드라이버가 {0} Hz로 바꾸지 않아 지금 {1} Hz로 동작합니다. 장치의 클럭(외부 동기) 설정이나 ASIO 제어판을 확인하세요.", juce::String (juce::roundToInt (wantedRate)), juce::String (juce::roundToInt (actualRate))),
+                shownType == "CoreAudio"
+                    ? trf ("장치가 {0} Hz로 바뀌지 않아 지금 {1} Hz로 동작합니다.", juce::roundToInt (wantedRate), juce::roundToInt (actualRate))
+                    : trf ("ASIO 드라이버가 {0} Hz로 바꾸지 않아 지금 {1} Hz로 동작합니다. 장치의 클럭(외부 동기) 설정이나 ASIO 제어판을 확인하세요.", juce::String (juce::roundToInt (wantedRate)), juce::String (juce::roundToInt (actualRate))),
                 tr ("확인"));
         }
 
@@ -568,7 +600,7 @@ namespace
             if (pendingRate > 0.0 && (engine.getOpenCount() != pendingOpenCount || juce::Time::getMillisecondCounter() - pendingSince > 3000))
                 pendingRate = 0.0;
 
-            if (pendingRate > 0.0 && now.isAsio() && now.input.isNotEmpty() && juce::roundToInt (now.sampleRate) != juce::roundToInt (pendingRate))
+            if (pendingRate > 0.0 && (now.isAsio() || now.isCoreAudio()) && now.hasEndpoint() && juce::roundToInt (now.sampleRate) != juce::roundToInt (pendingRate))
             {
                 showRateNotApplied (pendingRate, now.sampleRate);
                 pendingRate = 0.0;
@@ -585,6 +617,10 @@ namespace
 
         bool deviceChangedUnderDialog()
         {
+            if (shownType == "CoreAudio")
+                if (auto* type = findType (shownType))
+                    if (type->getDeviceNames (true) != names || type->getDeviceNames (false) != outputNames)
+                        return ! anyListBusy();
             const auto now = engine.getOpenDevice();
             const bool changed = now.type != shownDevice.type || now.input != shownDevice.input || now.output != shownDevice.output
                                  || now.bufferSize != shownDevice.bufferSize || juce::roundToInt (now.sampleRate) != juce::roundToInt (shownDevice.sampleRate);
@@ -602,11 +638,19 @@ namespace
         /** 'quietIfKept': a failure that left the running device as it was says nothing (a driver tried, not picked). */
         bool applyDevice (const MixDevice& wanted, bool quietIfKept = false)
         {
+           #if JUCE_MAC
+            if (wanted.input.isNotEmpty() && ! PluginHost::isSafeMode()
+                && AudioBackends::requestMicrophoneIfNeeded ([safe = juce::Component::SafePointer<SettingsContent> (this), wanted]
+                {
+                    if (safe != nullptr) safe->applyDevice (wanted);
+                }))
+                return false;
+           #endif
             const auto before = engine.getOpenDevice();
             const auto error = engine.openDevice (wanted);
             const auto after = engine.getOpenDevice();
             const bool kept = after.type == before.type && after.input == before.input && after.output == before.output
-                              && engine.isDeviceRunning() == before.input.isNotEmpty();
+                              && engine.isDeviceRunning() == before.hasEndpoint();
             if (error.isNotEmpty() && ! (quietIfKept && kept))
                 juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, tr ("오디오 장치를 열지 못했습니다"), error, tr ("확인"));
             refreshDevices();

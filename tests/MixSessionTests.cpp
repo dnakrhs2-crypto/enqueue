@@ -317,10 +317,44 @@ public:
             }
         }
 
+        beginTest ("CoreAudio sessions keep independent endpoints, offline routes and plugin data");
+        for (const auto& device : { MixDevice { "CoreAudio", "Microphone", "Interface", 128, 44100.0 },
+                                    MixDevice { "CoreAudio", "Interface", "", 512, 48000.0 },
+                                    MixDevice { "CoreAudio", "", "Interface", 256, 48000.0 },
+                                    MixDevice { "CoreAudio", "", "", 256, 44100.0 } })
+        {
+            MixSession session;
+            session.device = device;
+            session.addChannel();
+            session.channels.front().inputFirst = 7;
+            session.channels.front().output = { true, true, 12 };
+            PluginSlotState slot;
+            slot.name = "Channel insert";
+            slot.fileOrIdentifier = "test://channel";
+            slot.stateBase64 = "AAEC";
+            session.channels.front().chain.push_back (slot);
+            session.master.outputFirst = 14;
+            MixSession loaded;
+            expect (MixSession::fromJson (session.toJson(), loaded).wasOk());
+            expect (loaded.device.isCoreAudio() && ! loaded.device.isAsio());
+            expectEquals (loaded.device.input, device.input);
+            expectEquals (loaded.device.output, device.output);
+            expectEquals (loaded.device.bufferSize, device.bufferSize);
+            expectEquals (loaded.device.sampleRate, device.sampleRate);
+            expectEquals (loaded.master.outputFirst, 14);
+            expectEquals (loaded.channels.front().inputFirst, 7);
+            expectEquals (loaded.channels.front().output.directFirst, 12);
+            expectEquals (loaded.channels.front().chain.front().stateBase64, slot.stateBase64);
+        }
+
         beginTest ("device defaults and ASIO sanitisation retain one device for both directions");
         {
             MixSession session;
+           #if JUCE_MAC
+            expectEquals (session.device.type, juce::String ("CoreAudio"));
+           #else
             expectEquals (session.device.type, juce::String ("ASIO"));
+           #endif
             expect (session.device.input.isEmpty() && session.device.output.isEmpty());
             expect (! session.master.sendToObs);
             session.device = { "asio", "Focusrite USB ASIO", "Another device", 128, 44100.0 };

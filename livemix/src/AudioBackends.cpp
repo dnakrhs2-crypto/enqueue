@@ -33,6 +33,7 @@ juce::StringArray availableTypes (juce::AudioDeviceManager& manager)
         const auto name = type->getTypeName();
         offered.add (name);
         if (name.containsIgnoreCase ("ASIO")) result.addIfNotAlreadyThere (name);
+        if (name == "CoreAudio") result.addIfNotAlreadyThere (name);
     }
     for (const auto* name : windowsTypes)
         if (offered.contains (name)) result.add (name);
@@ -135,6 +136,10 @@ bool sameContainer (const juce::String& inputName, const juce::String& outputNam
     const auto& a = inputContainers[(size_t) in];
     const auto& b = outputContainers[(size_t) out];
     return a && b && IsEqualGUID (*a, *b);
+#elif JUCE_MAC
+    const auto in = coreAudioEndpoint (inputName, true);
+    const auto out = coreAudioEndpoint (outputName, false);
+    return in.id != 0 && in.id == out.id;
 #else
     return false;
 #endif

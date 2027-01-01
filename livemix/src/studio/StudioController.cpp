@@ -118,7 +118,8 @@ struct StudioController::Impl : private juce::ChangeListener, juce::Timer
         {
             const auto activeInputs = engine.activeDeviceInputs();
             for (auto& t : session.tracks)
-                if (t.kind() == TrackKind::deviceInput && ! t.hasRecordingInput (activeInputs)) t.recArm = false;
+                if (! t.partner && (t.kind() == TrackKind::deviceInput || t.hasChannel) && ! t.hasRecordingInput (activeInputs))
+                    t.recArm = false;
         }
         engine.setSession (session);
         changed();
@@ -169,7 +170,7 @@ struct StudioController::Impl : private juce::ChangeListener, juce::Timer
     std::vector<ChannelInfo> channels() const
     {
         std::vector<ChannelInfo> info;
-        for (const auto& c : doc.getSession().channels) info.push_back ({ c.id, c.name, c.stereo });
+        for (const auto& c : doc.getSession().channels) info.push_back ({ c.id, c.name, c.stereo, c.inputFirst });
         return info;
     }
     bool sync()
@@ -332,7 +333,7 @@ struct StudioController::Impl : private juce::ChangeListener, juce::Timer
         engine.clearTakeQuality();
         session = std::move (next);
         backupFile = backup;
-        working = {};
+        working = juce::File();
         gesture.reset();
         history.clear();
         clipboard = {};
@@ -641,14 +642,14 @@ juce::Result StudioController::saveAs (const juce::File& file)
         if (file.getParentDirectory() != impl->file.getParentDirectory()) impl->exportFolder = juce::File();
         impl->rememberFile (file);
     }
-    impl->backupFile = {};
+    impl->backupFile = juce::File();
     impl->saved = impl->session;
     if (move && changeFolder)
     {
         removeEmptyDirectory (working.getChildFile ("Audio Files"));
         removeEmptyDirectory (working);
     }
-    impl->working = {};
+    impl->working = juce::File();
     impl->publish();
     return result;
 }
@@ -1033,16 +1034,13 @@ void StudioController::setPlaybackOutput (int first)
 }
 juce::StringArray StudioController::getPlaybackOutputNames() const
 {
-    // as the main window's master picker lists them: an ASIO device's every output by name, a Windows render
-    // endpoint's one pair, written '1-2' alone (no names)
+    // The same output device as the master, including a separately clocked CoreAudio monitor.
     auto& mix = impl->doc.getEngine();
     auto* device = mix.getDeviceManager().getCurrentAudioDevice();
     if (device == nullptr) return {};
     const auto open = mix.getOpenDevice();
-    auto names = open.isAsio() ? device->getOutputChannelNames()
-                               : open.output.isEmpty() ? juce::StringArray() : juce::StringArray { juce::String(), juce::String() };
-    names.removeRange (open.isAsio() ? MixSession::maxDeviceChannels : 2, names.size());
-    return names;
+    if (open.hasOutputRouting()) return mix.getOutputChannelNames();
+    return open.output.isEmpty() ? juce::StringArray() : juce::StringArray { juce::String(), juce::String() };
 }
 void StudioController::windowOpened()
 {

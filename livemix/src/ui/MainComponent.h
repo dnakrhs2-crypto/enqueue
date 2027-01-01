@@ -29,6 +29,7 @@
 
 namespace gocue::livemix
 {
+struct SessionFiles;
 namespace collab { class CollabSession; class CollabPartnerDirectory; }
 namespace studio { class StudioWindow; }
 
@@ -62,6 +63,7 @@ public:
     void saveSessionAs (std::function<void (bool saved)> then = nullptr);
     /** Opens the named mix and recording. Only a named .livemix suppresses restoring the last mix at startup. */
     bool openFromCommandLine (const juce::String& commandLine);
+    bool openSessionFiles (const SessionFiles&);
     /** Saves a dirty session that has a file (quitting, and right before a backup). True when nothing is lost:
         nothing to save, or saved. There is no timed autosave: a session is set up once and saved by hand. */
     bool saveIfDirty();

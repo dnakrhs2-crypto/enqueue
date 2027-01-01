@@ -91,13 +91,20 @@ struct MixMaster
 
 struct MixDevice
 {
-    juce::String type = "ASIO";   // JUCE AudioIODeviceType name
-    juce::String input;           // ASIO device or Windows capture endpoint
-    juce::String output;          // ASIO: same as input; Windows: render endpoint, "" = none
+   #if JUCE_MAC
+    juce::String type = "CoreAudio";
+   #else
+    juce::String type = "ASIO";
+   #endif
+    juce::String input;
+    juce::String output;          // ASIO: same as input. CoreAudio and WASAPI: independent, "" = none.
     int bufferSize = 256;
     double sampleRate = 48000.0;
     juce::String sampleFormat;    // "" = automatic; int16 / int24 / int32 / float32 (exclusive mode only)
     bool isAsio() const noexcept { return type.containsIgnoreCase ("ASIO"); }
+    bool isCoreAudio() const noexcept { return type == "CoreAudio"; }
+    bool hasEndpoint() const noexcept { return input.isNotEmpty() || (isCoreAudio() && output.isNotEmpty()); }
+    bool hasOutputRouting() const noexcept { return isAsio() || (isCoreAudio() && output.isNotEmpty()); }
     static juce::String readSampleFormat (const juce::var& value);
 };
 

@@ -40,6 +40,7 @@ namespace
         const auto overrideName = juce::SystemStats::getEnvironmentVariable (variable, {});
         return overrideName.isNotEmpty() ? overrideName : obsBase (base) + suffix;
     }
+   #if JUCE_WINDOWS && JUCE_WASAPI
     std::pair<int, bool> preferredFormat (const juce::String& choice)
     {
         if (choice == "int16") return { 16, false };
@@ -48,6 +49,7 @@ namespace
         if (choice == "float32") return { 32, true };
         return { 0, false };
     }
+   #endif
 
     void applySampleFormat (const juce::String& choice)
     {
@@ -218,10 +220,16 @@ void MixEngine::setRecordingContext (bool open, const std::array<recording::Trac
 juce::String MixEngine::initialise (const MixDevice* saved)
 {
     juce::String error;
-    if (saved != nullptr && saved->input.isNotEmpty())
+    if (saved != nullptr && saved->hasEndpoint())
     {
         error = openDevice (*saved);
         if (error.isEmpty()) return {};
+    }
+    if (findType ("CoreAudio") != nullptr)
+    {
+        const auto defaults = coreAudioDefaults();
+        if (! defaults.hasEndpoint()) return tr ("오디오 장치 없음");
+        return openDevice (defaults);
     }
     for (const auto& name : AudioBackends::availableTypes (deviceManager))
         if (name.containsIgnoreCase ("ASIO"))
@@ -231,7 +239,7 @@ juce::String MixEngine::initialise (const MixDevice* saved)
             const auto names = type->getDeviceNames (false);
             if (! names.isEmpty())
             {
-                error = openDevice ({ name, names[0], names[0], 0, 0.0 });
+                error = openDevice ({ name, names[0], names[0], 0, 0.0, {} });
                 if (error.isEmpty()) return {};
             }
         }
@@ -241,9 +249,26 @@ juce::String MixEngine::initialise (const MixDevice* saved)
         const auto inputs = type->getDeviceNames (true), outputs = type->getDeviceNames (false);
         if (! inputs.isEmpty())
             return openDevice ({ type->getTypeName(), inputs[juce::jmax (0, type->getDefaultDeviceIndex (true))],
-                                 outputs[juce::jmax (0, type->getDefaultDeviceIndex (false))], 0, 0.0 });
+                                 outputs[juce::jmax (0, type->getDefaultDeviceIndex (false))], 0, 0.0, {} });
     }
     return error.isNotEmpty() ? error : tr ("오디오 장치를 열지 못했습니다.");
+}
+
+MixDevice MixEngine::coreAudioDefaults()
+{
+    MixDevice result { "CoreAudio", {}, {}, 0, 0.0, {} };
+    if (auto* type = findType (result.type))
+    {
+        type->scanForDevices();
+        const auto endpoint = [type] (bool input)
+        {
+            const auto names = type->getDeviceNames (input);
+            return names.isEmpty() ? juce::String() : names[juce::jmax (0, type->getDefaultDeviceIndex (input))];
+        };
+        result.input = endpoint (true);
+        result.output = endpoint (false);
+    }
+    return result;
 }
 
 juce::AudioIODeviceType* MixEngine::findType (const juce::String& name)
@@ -259,7 +284,7 @@ void MixEngine::ensureCallback()
     if (! callbackAdded)
     {
         monitorRestartRequested.store (false, std::memory_order_release);
-        publishedMonitor.store (monitor.get());
+        publishedMonitor.store (monitorRetryMs > 0 ? nullptr : monitor.get());
         deviceManager.addAudioCallback (this);
         callbackAdded = true;
     }
@@ -290,7 +315,7 @@ juce::String MixEngine::openAllChannels()
     if (setup.inputDeviceName.isNotEmpty())
         allIn.setRange (0, juce::jmin (ins, maxDeviceChannels), true);
     if (setup.outputDeviceName.isNotEmpty())
-        allOut.setRange (0, juce::jmin (outs, device->getTypeName().containsIgnoreCase ("ASIO") ? maxDeviceChannels : 2), true);
+        allOut.setRange (0, juce::jmin (outs, AudioBackends::isWindows (device->getTypeName()) ? 2 : maxDeviceChannels), true);
 
     if (setup.inputChannels == allIn && setup.outputChannels == allOut && ! setup.useDefaultInputChannels && ! setup.useDefaultOutputChannels)
         return {};
@@ -321,16 +346,24 @@ juce::String MixEngine::openDevice (const MixDevice& requested)
         wanted.output = wanted.input;
     }
     auto* type = findType (wanted.type);
-    if (type == nullptr || (! wanted.isAsio() && ! AudioBackends::isWindows (wanted.type)))
+    if (type == nullptr || (! wanted.isAsio() && ! wanted.isCoreAudio() && ! AudioBackends::isWindows (wanted.type)))
         return trf ("오디오 장치 타입을 쓸 수 없습니다: {0}", wanted.type);
-    if (wanted.input.isEmpty())
+    if (! wanted.hasEndpoint())
         return tr ("입력 장치를 선택하세요.");
     type->scanForDevices();
-    if (! type->getDeviceNames (true).contains (wanted.input)
-        || (wanted.output.isNotEmpty() && ! type->getDeviceNames (false).contains (wanted.output)))
-        return tr ("선택한 오디오 장치가 이 PC에 없습니다.");
+    const bool waiting = openedDevice.isCoreAudio() && isSplitMonitor() && monitorRetryMs > 0;
+    const bool keepPending = waiting && wanted.isCoreAudio() && wanted.input.isNotEmpty()
+                             && wanted.output == openedDevice.output;
+    const bool missingOutput = wanted.output.isNotEmpty() && ! type->getDeviceNames (false).contains (wanted.output);
+    if ((wanted.input.isNotEmpty() && ! type->getDeviceNames (true).contains (wanted.input))
+        || (missingOutput && ! keepPending))
+        return wanted.isCoreAudio() ? tr ("선택한 오디오 장치가 이 Mac에 없습니다.") : tr ("선택한 오디오 장치가 이 PC에 없습니다.");
 
-    const bool split = ! wanted.isAsio() && wanted.output.isNotEmpty()
+   #if JUCE_MAC
+    if (wanted.isCoreAudio() && wanted.input.isNotEmpty() && ! AudioBackends::microphoneAllowed())
+        return tr ("시스템 설정 → 개인정보 보호 및 보안 → 마이크에서 LiveMix를 허용한 뒤 입력 장치를 다시 선택하세요.");
+   #endif
+    const bool split = ! wanted.isAsio() && wanted.input.isNotEmpty() && wanted.output.isNotEmpty()
                        && ! AudioBackends::sameContainer (wanted.input, wanted.output);
     auto* previousDevice = deviceManager.getCurrentAudioDevice();
     const bool hadDevice = previousDevice != nullptr && previousDevice->isOpen();
@@ -339,6 +372,30 @@ juce::String MixEngine::openDevice (const MixDevice& requested)
     const auto previousInfo = getOpenDevice();
     const bool previousSplit = isSplitMonitor();
     const bool previousStereoOnly = stereoOutputsOnly.load (std::memory_order_relaxed);
+
+    // The missing monitor has already been unpublished. Clearing it or choosing
+    // another separate output does not require stopping the recording device.
+    if (waiting && wanted.isCoreAudio() && isDeviceRunning() && wanted.input == previousInfo.input
+        && wanted.bufferSize == previousInfo.bufferSize && juce::approximatelyEqual (wanted.sampleRate, previousInfo.sampleRate)
+        && (split || wanted.output.isEmpty()))
+    {
+        if (missingOutput) return {};
+        if (split)
+        {
+            auto replacement = std::make_unique<MonitorOutput>();
+            const auto error = replacement->start (*type, wanted.output, previousInfo.sampleRate, previousInfo.bufferSize);
+            if (error.isNotEmpty()) return error;
+            monitor = std::move (replacement);
+        }
+        else
+            monitor.reset();
+        openedDevice.output = recoverDevice.output = wanted.output;
+        monitorRetryMs = 0;
+        monitorRestartRequested.store (false);
+        splitMonitor.store (split);
+        publishCoreAudioMonitor();
+        return {};
+    }
 
     removeCallback(); // joins the producer before replacing its monitor or staging storage
     auto previousMonitor = std::move (monitor);
@@ -356,9 +413,10 @@ juce::String MixEngine::openDevice (const MixDevice& requested)
     setup.sampleRate = wanted.sampleRate;
     setup.bufferSize = wanted.bufferSize;
     setup.useDefaultInputChannels = setup.useDefaultOutputChannels = false;
-    setup.inputChannels.setRange (0, maxDeviceChannels, true);
+    if (wanted.input.isNotEmpty())
+        setup.inputChannels.setRange (0, maxDeviceChannels, true);
     if (setup.outputDeviceName.isNotEmpty())
-        setup.outputChannels.setRange (0, wanted.isAsio() ? maxDeviceChannels : 2, true);
+        setup.outputChannels.setRange (0, wanted.hasOutputRouting() ? maxDeviceChannels : 2, true);
     auto error = deviceManager.setAudioDeviceSetup (setup, true);
     if (error.isEmpty())
     {
@@ -367,12 +425,21 @@ juce::String MixEngine::openDevice (const MixDevice& requested)
             error = tr ("오디오 장치를 시작하지 못했습니다.");
         else
             error = openAllChannels();
+        // CoreAudio can open a device successfully and then fail AudioDeviceStart.
+        if (error.isEmpty() && wanted.isCoreAudio() && ! deviceManager.getCurrentAudioDevice()->isPlaying())
+            error = tr ("오디오 장치를 시작하지 못했습니다.");
     }
+    bool deferOutput = missingOutput;
     if (error.isEmpty() && split)
     {
         auto* input = deviceManager.getCurrentAudioDevice();
         monitor = std::make_unique<MonitorOutput>();
-        error = monitor->start (*type, wanted.output, input->getCurrentSampleRate(), input->getCurrentBufferSizeSamples());
+        if (! missingOutput)
+        {
+            auto outputError = monitor->start (*type, wanted.output, input->getCurrentSampleRate(), input->getCurrentBufferSizeSamples());
+            if (keepPending) deferOutput = outputError.isNotEmpty();
+            else error = outputError;
+        }
     }
     if (error.isNotEmpty())
     {
@@ -388,7 +455,7 @@ juce::String MixEngine::openDevice (const MixDevice& requested)
             rollback = deviceManager.setAudioDeviceSetup (previous, true);
             if (rollback.isEmpty() && deviceManager.getAudioDeviceSetup() != previous)
                 rollback = tr ("이전 장치의 샘플레이트, 버퍼 또는 채널을 복원하지 못했습니다.");
-            if (rollback.isEmpty() && previousMonitor != nullptr)
+            if (rollback.isEmpty() && previousMonitor != nullptr && ! waiting)
             {
                 if (auto* oldType = findType (previousType))
                     rollback = previousMonitor->start (*oldType, previousInfo.output, previousInfo.sampleRate,
@@ -418,9 +485,13 @@ juce::String MixEngine::openDevice (const MixDevice& requested)
 
     openedDevice = wanted;
     splitMonitor.store (split, std::memory_order_release);
-    stereoOutputsOnly.store (! wanted.isAsio(), std::memory_order_relaxed);
+    stereoOutputsOnly.store (AudioBackends::isWindows (wanted.type), std::memory_order_relaxed);
+    monitorRetryMs = deferOutput ? juce::Time::getMillisecondCounterHiRes() + 1000.0 : 0;
     ensureCallback();
     openedDevice = getOpenDevice();
+   #if JUCE_MAC
+    refreshCoreAudioFormat();
+   #endif
     recoverDevice = openedDevice;   // what recoverStoppedDevice() brings back, at the rate and buffer it runs at now
     recoverDueMs = 0.0;
     recoverTries = 0;
@@ -429,6 +500,7 @@ juce::String MixEngine::openDevice (const MixDevice& requested)
 
 MixDevice MixEngine::getOpenDevice() const
 {
+    if (unexpectedDevice.load()) return {};
     if (auto* device = deviceManager.getCurrentAudioDevice(); device != nullptr && device->isOpen())
     {
         const auto setup = deviceManager.getAudioDeviceSetup();
@@ -439,10 +511,23 @@ MixDevice MixEngine::getOpenDevice() const
     return {};
 }
 
+juce::StringArray MixEngine::getOutputChannelNames() const
+{
+    const auto open = getOpenDevice();
+    if (! open.hasOutputRouting()) return {};
+    auto* device = isSplitMonitor() ? (monitor != nullptr ? monitor->getDevice() : nullptr)
+                                    : deviceManager.getCurrentAudioDevice();
+    if (device == nullptr) return {};
+    auto names = device->getOutputChannelNames();
+    names.removeRange (maxDeviceChannels, names.size());
+    return names;
+}
+
 bool MixEngine::takeDriverBufferChange()
 {
     const auto open = getOpenDevice();
-    if (! open.isAsio() || open.input != openedDevice.input || open.bufferSize == openedDevice.bufferSize)
+    if ((! open.isAsio() && ! open.isCoreAudio()) || ! open.hasEndpoint() || open.input != openedDevice.input
+        || open.output != openedDevice.output || open.bufferSize == openedDevice.bufferSize)
         return false;
     openedDevice.bufferSize = recoverDevice.bufferSize = open.bufferSize;
     return true;
@@ -484,12 +569,48 @@ MixEngine::DeviceFormat MixEngine::describeDeviceFormat (DeviceFormat::Kind kind
 }
 #endif
 
+#if JUCE_MAC
+void MixEngine::refreshCoreAudioFormat()
+{
+    // A bit depth change alone need not restart JUCE's callback. Read the
+    // physical formats on the message thread, outside the status paint path.
+    nextFormatRefreshMs = juce::Time::getMillisecondCounterHiRes() + 1000.0;
+    const auto current = getOpenDevice();
+    coreAudioInput = AudioBackends::coreAudioEndpoint (current.input, true);
+    coreAudioOutput = AudioBackends::coreAudioEndpoint (isMonitorRunning() ? current.output : juce::String(), false);
+}
+#endif
+
 MixEngine::DeviceFormat MixEngine::getDeviceFormat() const
 {
     DeviceFormat result;
     auto* inputDevice = deviceManager.getCurrentAudioDevice();
     if (inputDevice == nullptr || ! inputDevice->isOpen() || ! isDeviceRunning()) return result;
     const auto type = inputDevice->getTypeName();
+    if (type == "CoreAudio")
+    {
+        result.kind = DeviceFormat::Kind::coreAudio;
+       #if JUCE_MAC
+        result.inputBits = coreAudioInput.bits;
+        result.inputFloat = coreAudioInput.floatingPoint;
+        result.inputDeviceRate = coreAudioInput.rate;
+        result.outputBits = coreAudioOutput.bits;
+        result.outputFloat = coreAudioOutput.floatingPoint;
+        result.outputDeviceRate = coreAudioOutput.rate;
+       #endif
+        const auto update = [] (juce::AudioIODevice& device, int& bits, double& rate, double& streamRate)
+        {
+            if (bits == 0) bits = device.getCurrentBitDepth();
+            streamRate = device.getCurrentSampleRate();
+            if (rate <= 0.0) rate = streamRate;
+        };
+        if (! inputDevice->getActiveInputChannels().isZero())
+            update (*inputDevice, result.inputBits, result.inputDeviceRate, result.inputStreamRate);
+        auto* output = isSplitMonitor() ? (monitor != nullptr ? monitor->getDevice() : nullptr) : inputDevice;
+        if (output != nullptr && output->isOpen() && ! output->getActiveOutputChannels().isZero())
+            update (*output, result.outputBits, result.outputDeviceRate, result.outputStreamRate);
+        return result;
+    }
     if (type.containsIgnoreCase ("ASIO"))
     {
         result.kind = DeviceFormat::Kind::asio;
@@ -532,7 +653,7 @@ juce::String MixEngine::setBufferSize (int samples)
 {
     const auto current = getOpenDevice();
     if (current.type == "Windows Audio") return {}; // the shared-mode period is chosen by Windows
-    if (current.input.isEmpty())
+    if (! current.hasEndpoint())
         return tr ("열린 오디오 장치가 없습니다.");
     if (samples <= 0 || current.bufferSize == samples) return {};
     auto wanted = current;
@@ -543,15 +664,15 @@ juce::String MixEngine::setBufferSize (int samples)
 juce::String MixEngine::restartDevice()
 {
     auto current = getOpenDevice();
-    if (current.input.isEmpty()) current = openedDevice;
-    if (current.input.isEmpty())
+    if (! current.hasEndpoint()) current = openedDevice;
+    if (! current.hasEndpoint())
         return tr ("장치를 다시 열지 못했습니다. 설정에서 장치를 다시 고르세요.");
     return openDevice (current);
 }
 
 juce::String MixEngine::openSessionDevice (const MixDevice& device)
 {
-    if (device.input.isEmpty()) return {};
+    if (! device.hasEndpoint()) return {};
     const auto current = getOpenDevice();
     if (isRunningWhole() && current.type == device.type && current.input == device.input
         && current.output == (device.isAsio() ? device.input : device.output)
@@ -593,9 +714,15 @@ bool MixEngine::isMonitorRunning() const noexcept
 
 void MixEngine::recoverStoppedDevice()
 {
-    // Only with no device open at all: one that is open (a driver's control panel on screen, a split monitor being
-    // rebuilt) is left to its own handling.
-    if (recoverDevice.input.isEmpty() || isDeviceRunning() || getOpenDevice().input.isNotEmpty())
+    // JUCE may have switched to the system defaults when a CoreAudio interface disappeared.
+    // Keep those endpoints out of the session and wait for the selected interface instead.
+    if (unexpectedDevice.load())
+    {
+        deviceManager.closeAudioDevice();
+        unexpectedDevice.store (false);
+    }
+    if (! recoverDevice.hasEndpoint() || isDeviceRunning()
+        || (! recoverDevice.isCoreAudio() && getOpenDevice().hasEndpoint()))
     {
         recoverDueMs = 0.0;
         recoverTries = 0;
@@ -609,25 +736,51 @@ void MixEngine::recoverStoppedDevice()
     }
     if (now < recoverDueMs) return;
 
+    // A disconnected CoreAudio device can remain "open" with its callback stopped.
+    if (recoverDevice.isCoreAudio() && deviceManager.getCurrentAudioDevice() != nullptr)
+        deviceManager.closeAudioDevice();
     const auto wanted = recoverDevice;
     if (openDevice (wanted).isEmpty()) return;   // running again; openDevice() cleared the schedule
 
     // not back yet: every second, from the tenth try every 5 s (a driver loads for each try while it is unplugged)
     ++recoverTries;
     recoverDueMs = juce::Time::getMillisecondCounterHiRes() + (recoverTries < 10 ? 1000.0 : 5000.0);
-    if (openedDevice.input.isEmpty()) openedDevice = wanted;   // as before the try: the settings' restart still knows it
+    if (! openedDevice.hasEndpoint()) openedDevice = wanted;   // as before the try: the settings' restart still knows it
+}
+
+void MixEngine::publishCoreAudioMonitor()
+{
+    auto* output = monitorRetryMs > 0 ? nullptr : monitor.get();
+    publishedMonitor.store (output);
+    const int count = output != nullptr ? output->getOutputChannels() : 0;
+    if (numDeviceOutputs.exchange (count) != count)
+        deviceManager.sendChangeMessage();
+    collab.setDeviceLatencyMs (inputLatencyMs.load(), outputLatencyMs.load() + (output ? output->getLatencyMs() : 0.0));
+   #if JUCE_MAC
+    refreshCoreAudioFormat();
+   #endif
 }
 
 void MixEngine::timerCallback()
 {
     recoverStoppedDevice();
+   #if JUCE_MAC
+    const double now = juce::Time::getMillisecondCounterHiRes();
+    if (isDeviceRunning() && now >= nextFormatRefreshMs)
+    {
+        nextFormatRefreshMs = now + 1000.0;
+        coreAudioInput.refreshFormat (true);
+        coreAudioOutput.refreshFormat (false);
+    }
+   #endif
     if (! isSplitMonitor() || monitor == nullptr || ! isDeviceRunning()) return;
     auto* input = deviceManager.getCurrentAudioDevice();
     auto* type = findType (openedDevice.type);
     if (input == nullptr || type == nullptr || ! input->isOpen()) return;
     // Consume only requests made before this attempt; input restarts during close/open must survive it.
     const bool inputRestart = monitorRestartRequested.exchange (false, std::memory_order_acq_rel);
-    if (! monitor->needsRestart() && ! inputRestart) return;
+    const auto retry = monitorRetryMs > 0 && juce::Time::getMillisecondCounterHiRes() >= monitorRetryMs;
+    if (! monitor->needsRestart() && ! inputRestart && ! retry) return;
 
     // Leave input DSP and OBS running throughout output close/open/start. A callback holding the old
     // pointer finishes normally; new callbacks skip monitor delivery until the replacement is ready.
@@ -638,18 +791,31 @@ void MixEngine::timerCallback()
         return; // retry on the next timer tick, never wait for the graph
     }
     monitor->stop(); // join the output callback before reading its last announced format
-    const auto rate = monitor->getRestartOutputRate();
-    const auto period = monitor->getRestartOutputPeriod();
+    // CoreAudio chooses again against the live clocks and current input period,
+    // including after a driver restart or wake. A rollback uses explicit values.
+    const auto rate = openedDevice.isCoreAudio() ? 0.0 : monitor->getRestartOutputRate();
+    const auto period = openedDevice.isCoreAudio() ? 0 : monitor->getRestartOutputPeriod();
     monitor = std::make_unique<MonitorOutput>();
-    monitor->start (*type, openedDevice.output, input->getCurrentSampleRate(), input->getCurrentBufferSizeSamples(), period, rate);
-    publishedMonitor.store (monitor.get()); // a failed rebuild stays stopped and visible until the operator retries
-    openedDevice = getOpenDevice();
+    const auto error = monitor->start (*type, openedDevice.output, input->getCurrentSampleRate(), input->getCurrentBufferSizeSamples(), period, rate);
+    if (openedDevice.isCoreAudio())
+    {
+        monitorRetryMs = error.isEmpty() ? 0 : juce::Time::getMillisecondCounterHiRes() + 1000.0;
+        // Do not swallow a driver buffer change before takeDriverBufferChange()
+        // has passed it to the session. Recovery already needs the new size.
+        recoverDevice = getOpenDevice();
+        publishCoreAudioMonitor();
+    }
+    else
+    {
+        publishedMonitor.store (monitor.get());
+        openedDevice = getOpenDevice();
+    }
 }
 
 double MixEngine::getLatencyMs() const
 {
     return inputLatencyMs.load (std::memory_order_relaxed) + outputLatencyMs.load (std::memory_order_relaxed)
-           + (isSplitMonitor() && monitor != nullptr ? monitor->getLatencyMs() : 0.0);
+           + (isSplitMonitor() && monitor != nullptr && monitorRetryMs <= 0 ? monitor->getLatencyMs() : 0.0);
 }
 
 int MixEngine::getXRunCount() const
@@ -676,7 +842,7 @@ void MixEngine::prepare (double newSampleRate, int newBlockSize, const juce::Big
     chBuf.setSize (2, newBlockSize, false, true, true);
     preBuf.setSize (2, newBlockSize, false, true, true);
     masterBus.setSize (2, newBlockSize, false, true, true);
-    monitorStage.setSize (2, newBlockSize, false, true, true);
+    monitorStage.setSize (isSplitMonitor() && ! stereoOutputsOnly.load() ? maxDeviceChannels : 2, newBlockSize, false, true, true);
     studioPlayback.setSize (2, newBlockSize, false, true, true);
     studioSend.setSize (2, newBlockSize, false, true, true);
     partnerRawSend.setSize (2, newBlockSize, false, true, true);
@@ -743,7 +909,7 @@ void MixEngine::finishOutput (float* const* outputs, int numOutputs, int offset,
     using Route = collab::CollabAudio::Route;
     const auto route = collab.getRoute();
     const int first = outputFirst (route == Route::direct ? collab.getRouteFirst() : master.outputFirst.load (std::memory_order_relaxed));
-    const int count = splitBuffer != nullptr ? 2 : numOutputs;
+    const int count = splitBuffer != nullptr ? (monitorOutput != nullptr ? monitorOutput->getOutputChannels() : 2) : numOutputs;
     // renderMonitor resolves the configured route. Alias its requested pair to the
     // actual device pair, including the existing stereo-only split-output remap.
     std::array<float*, maxDeviceChannels> routed {};
@@ -754,7 +920,7 @@ void MixEngine::finishOutput (float* const* outputs, int numOutputs, int offset,
                 : (outputs[first + ch] != nullptr ? outputs[first + ch] + offset : nullptr);
     collab.renderMonitor (sources, routed.data(), maxDeviceChannels, requested);
     if (splitBuffer != nullptr && monitorOutput != nullptr)
-        monitorOutput->push (splitBuffer[0], splitBuffer[1], frames);
+        monitorOutput->pushChannels (splitBuffer, count, frames);
 }
 
 void MixEngine::addToOutputs (float* const* outputs, int numOutputs, int first, const juce::AudioBuffer<float>& source, int offset, int numSamples) noexcept
@@ -793,14 +959,30 @@ void MixEngine::renderBlock (const float* const* inputs, int numInputs, float* c
         for (int offset = 0; offset < numSamples; offset += chunk)
         {
             const int n = juce::jmin (chunk, numSamples - offset);
-            float* silence[2] { collabMonitorSilence[0].data(), collabMonitorSilence[1].data() };
             const bool split = isSplitMonitor();
-            if (split) { std::fill_n (silence[0], n, 0.0f); std::fill_n (silence[1], n, 0.0f); }
-            finishOutput (outputs, numOutputs, offset, collab.renderSources (n), split ? silence : nullptr, monitorOutput, {});
+            if (split) collabMonitorSilence.clear (0, n);
+            finishOutput (outputs, numOutputs, offset, collab.renderSources (n),
+                          split ? collabMonitorSilence.getArrayOfWritePointers() : nullptr, monitorOutput, {});
         }
         return; // the graph did not run: the sample clock does not advance
     }
 
+    auto* const* mixerInputs = inputs;
+    int mixerInputCount = numInputs;
+   #if JUCE_MAC
+    // The mixer patch uses physical numbers. JUCE omits inactive inputs from
+    // its pointer array. Direct Studio tracks already unpack that array.
+    std::array<const float*, maxDeviceChannels> physical {};
+    const auto active = studioEngine.activeDeviceInputs();
+    if (inputs != nullptr && numInputs < maxDeviceChannels && (active >> numInputs) != 0)
+    {
+        int packed = 0;
+        for (int i = 0; i < maxDeviceChannels && packed < numInputs; ++i)
+            if ((active >> i) & 1u) physical[(size_t) i] = inputs[packed++];
+        mixerInputs = physical.data();
+        mixerInputCount = maxDeviceChannels;
+    }
+   #endif
     const int chunkSize = juce::jmax (1, masterBus.getNumSamples());   // a driver may deliver more than announced: chunk, never grow
     transport.beginBlock(); // only the graph callback, after the early return on a busy graph
     const double sr = sampleRate.load (std::memory_order_relaxed);
@@ -815,7 +997,7 @@ void MixEngine::renderBlock (const float* const* inputs, int numInputs, float* c
         const bool split = isSplitMonitor();
         if (split) monitorStage.clear (0, n);
         auto* const* routedOutputs = split ? monitorStage.getArrayOfWritePointers() : outputs;
-        const int routedCount = split ? 2 : numOutputs;
+        const int routedCount = split ? (monitorOutput != nullptr ? monitorOutput->getOutputChannels() : 2) : numOutputs;
         const int routedOffset = split ? 0 : offset;
         masterBus.clear (0, n);
         const auto toMaster = [&] (OutputRoutes& route, const juce::AudioBuffer<float>& source)
@@ -859,7 +1041,7 @@ void MixEngine::renderBlock (const float* const* inputs, int numInputs, float* c
         for (auto& node : channels)
         {
             const bool stereo = node->stereo.load (std::memory_order_relaxed);
-            copyDeviceInput (chBuf, inputs, numInputs, node->inputFirst.load (std::memory_order_relaxed), stereo, offset, n);
+            copyDeviceInput (chBuf, mixerInputs, mixerInputCount, node->inputFirst.load (std::memory_order_relaxed), stereo, offset, n);
             studioEngine.captureRaw (node->id, chBuf);
             if (studioSource)
                 node->rawInputMeter.push (chBuf.getMagnitude (0, 0, n), chBuf.getMagnitude (1, 0, n));
@@ -1166,6 +1348,12 @@ void MixEngine::audioDeviceIOCallbackWithContext (const float* const* inputChann
                                                   float* const* outputChannelData, int numOutputChannels,
                                                   int numSamples, const juce::AudioIODeviceCallbackContext&)
 {
+    if (unexpectedDevice.load (std::memory_order_acquire))
+    {
+        for (int i = 0; i < numOutputChannels; ++i)
+            if (outputChannelData[i] != nullptr) juce::FloatVectorOperations::clear (outputChannelData[i], numSamples);
+        return;
+    }
     const auto t0 = juce::Time::getHighResolutionTicks();
     renderBlock (inputChannelData, numInputChannels, outputChannelData, numOutputChannels, numSamples);
     const double seconds = juce::Time::highResolutionTicksToSeconds (juce::Time::getHighResolutionTicks() - t0);
@@ -1176,6 +1364,18 @@ void MixEngine::audioDeviceIOCallbackWithContext (const float* const* inputChann
 
 void MixEngine::audioDeviceAboutToStart (juce::AudioIODevice* device)
 {
+    if (device->getTypeName() == "CoreAudio")
+    {
+        const auto setup = deviceManager.getAudioDeviceSetup();
+        const auto expectedOutput = isSplitMonitor() ? juce::String() : openedDevice.output;
+        if (setup.inputDeviceName != openedDevice.input || setup.outputDeviceName != expectedOutput)
+        {
+            unexpectedDevice.store (true);
+            deviceRunning.store (false);
+            return;
+        }
+    }
+    unexpectedDevice.store (false);
     const double sr = device->getCurrentSampleRate();
     const int bs = device->getCurrentBufferSizeSamples();
     const MonitorAccess monitorAccess (*this);
@@ -1194,11 +1394,14 @@ void MixEngine::audioDeviceAboutToStart (juce::AudioIODevice* device)
     outputLatencyMs.store (1000.0 * device->getOutputLatencyInSamples() / juce::jmax (1.0, sr), std::memory_order_relaxed);
     // prepare() publishes the new rate or rewinds the v2 source clock; the transport
     // must see the new device latency when it detects either restart signal.
-    collab.setDeviceLatencyMs (inputMs, juce::jmax (0.0, getLatencyMs() - inputMs));
+    const auto* output = monitorAccess.output;
+    collab.setDeviceLatencyMs (inputMs, outputLatencyMs.load() + (output ? output->getLatencyMs() : 0.0));
     const auto activeInputs = device->getActiveInputChannels();
     prepare (sr > 0.0 ? sr : 48000.0, bs > 0 ? bs : 256, activeInputs);
     numDeviceInputs.store (activeInputs.countNumberOfSetBits(), std::memory_order_relaxed);
-    numDeviceOutputs.store (isSplitMonitor() ? 2 : device->getActiveOutputChannels().countNumberOfSetBits(), std::memory_order_relaxed);
+    const auto outputs = isSplitMonitor() && monitorAccess.output != nullptr ? monitorAccess.output->getOutputChannels()
+                                                                           : device->getActiveOutputChannels().countNumberOfSetBits();
+    numDeviceOutputs.store (outputs, std::memory_order_relaxed);
     deviceRunning.store (device->isOpen(), std::memory_order_release);   // JUCE's ASIO reset starts the callback even when the reopen failed
     if (! device->isOpen()) studioEngine.deviceStopped();
 }
@@ -1272,11 +1475,15 @@ void MixEngine::applySession (const MixSession& session, juce::StringArray* erro
 {
     if (studioEngine.isRecording())
         for (const auto& old : channels)
-            if (const auto* next = session.findChannel (old->id); ! next || next->stereo != old->stereo.load())
+            if (const auto* next = session.findChannel (old->id); ! next || next->stereo != old->stereo.load()
+               #if JUCE_MAC
+                || ! studio::hasActiveInput (studioEngine.activeDeviceInputs(), next->inputFirst, next->stereo)
+               #endif
+                )
                 studioEngine.stopIfRecordingChannel (old->id);
 
     if (deviceManager.getCurrentAudioDevice() == nullptr)
-        stereoOutputsOnly.store (! session.device.isAsio(), std::memory_order_relaxed);
+        stereoOutputsOnly.store (AudioBackends::isWindows (session.device.type), std::memory_order_relaxed);
     const double sr = getSampleRate();
     const int bs = getBlockSize();
     const auto factory = pluginHost.makeFactory (sr, bs);
@@ -1645,7 +1852,11 @@ void MixEngine::setChannelInput (const juce::Uuid& id, int first, bool stereo)
 {
     if (auto* node = findChannel (id))
     {
-        if (node->stereo.load (std::memory_order_relaxed) != stereo)
+        if (node->stereo.load (std::memory_order_relaxed) != stereo
+           #if JUCE_MAC
+            || ! studio::hasActiveInput (studioEngine.activeDeviceInputs(), first, stereo)
+           #endif
+            )
             studioEngine.stopIfRecordingChannel (id);
         node->inputFirst.store (juce::jlimit (0, maxDeviceChannels - 1, first), std::memory_order_relaxed);
         node->stereo.store (stereo, std::memory_order_relaxed);

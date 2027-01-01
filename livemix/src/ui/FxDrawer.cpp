@@ -227,8 +227,8 @@ void FxDrawer::refresh()
         masterChip.setToggleState (f->output.master, juce::dontSendNotification);
         directChip.setToggleState (f->output.direct, juce::dontSendNotification);
         const auto runningDevice = document.getEngine().getOpenDevice();
-        const auto device = runningDevice.input.isNotEmpty() ? runningDevice : session.device;
-        fillDirectOutputCombo (directCombo, directChip, outputNames, device.isAsio(), device.output.isNotEmpty(),
+        const auto device = runningDevice.hasEndpoint() ? runningDevice : session.device;
+        fillDirectOutputCombo (directCombo, directChip, outputNames, device.hasOutputRouting(), device.output.isNotEmpty(),
                                f->output.directFirst, f->output.direct);
         monoChip.setToggleState (f->mono, juce::dontSendNotification);
         muteGroupChip.setToggleState (f->muteGroup, juce::dontSendNotification);
@@ -372,7 +372,7 @@ void FxDrawer::commitOutput (bool pairSelected)
     // The effective Windows pair is display-only. Toggle clicks always retain the saved ASIO pair. A pair the operator
     // picks on a running ASIO device is stored - even the device's only pair.
     auto& engine = document.getEngine();
-    if (pairSelected && sel > 0 && directCombo.isEnabled() && engine.isDeviceRunning() && engine.getOpenDevice().isAsio()
+    if (pairSelected && sel > 0 && directCombo.isEnabled() && engine.isDeviceRunning() && engine.getOpenDevice().hasOutputRouting()
         && sel + 1 <= engine.getNumDeviceOutputs())   // the pair must exist (an output-less ASIO device lists placeholders)
         output.directFirst = sel - 1;
     document.setFxOutput (selected, output);

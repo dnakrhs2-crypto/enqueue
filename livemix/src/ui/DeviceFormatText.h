@@ -70,6 +70,11 @@ inline SettingsText settings (const MixEngine::DeviceFormat& format, const MixDe
         return text;
     }
     const bool inputOpen = device.input.isNotEmpty(), outputOpen = device.output.isNotEmpty();
+    if (format.kind == Kind::coreAudio)
+    {
+        text.detail = directions (format, inputOpen, outputOpen, true);
+        return text;
+    }
     text.detail = directions (format, inputOpen, outputOpen, format.kind == Kind::windowsShared);
     if (format.kind == Kind::windowsShared)
     {

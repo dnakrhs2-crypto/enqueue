@@ -264,8 +264,8 @@ void MasterCard::refresh()
 {
     const juce::ScopedValueSetter<bool> guard (refreshing, true);
     const auto running = document.getEngine().getOpenDevice();
-    const auto device = running.input.isNotEmpty() ? running : document.getSession().device;
-    if (device.isAsio())
+    const auto device = running.hasEndpoint() ? running : document.getSession().device;
+    if (device.hasOutputRouting())
     {
         fillChannelCombo (outputCombo, outputNames, true, MixSession::maxDeviceChannels);
         selectSavedChannel (outputCombo, outputNames, document.getSession().master.outputFirst, true);

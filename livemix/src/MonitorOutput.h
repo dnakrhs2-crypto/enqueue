@@ -22,6 +22,8 @@ public:
     void stop();
     /** Null channels produce silence, including blocks skipped by a busy graph. Full FIFO drops this block. */
     void push (const float* left, const float* right, int frames) noexcept;
+    void pushChannels (const float* const* channels, int count, int frames) noexcept;
+    int getOutputChannels() const noexcept { return width; }
     double getLatencyMs() const noexcept { return latencyMs; }
     double getTargetMs() const noexcept { return 1000.0 * target / inputRate; }
     /** FIFO fill immediately before a pull is the drift controller's measurement point. */
@@ -41,11 +43,12 @@ public:
     int getRestartOutputPeriod() const noexcept { return restartOutputPeriod.load (std::memory_order_acquire); }
 
     /** Offline seam: no AudioIODevice. The nominal rates configure the ASRC; callers schedule independent clocks. */
-    void prepareForTest (double producerRate, int producerPeriod, double consumerRate, int consumerPeriod);
+    void prepareForTest (double producerRate, int producerPeriod, double consumerRate, int consumerPeriod, int channels = 2);
     void pullForTest (float* interleavedOutput, int frames) noexcept { pull (interleavedOutput, frames); }
 
 private:
     friend struct MonitorOutputTestAccess;
+    size_t sampleIndex (int frame, int channel = 0) const noexcept { return (size_t) frame * (size_t) width + (size_t) channel; }
     void prepare (double producerRate, int producerPeriod, double consumerRate, int consumerPeriod, int outputLatency);
     void resetConsumer() noexcept;
     void fadeOut (float* output, int made, int frames) noexcept;
@@ -65,7 +68,8 @@ private:
     double inputRate = 48000.0, outputRate = 48000.0, target = 0.0, latencyMs = 0.0;
     int inputPeriod = 256, outputPeriod = 256;
     int fadeFrames = 240, fadeInRemaining = 0, fadeOutRemaining = 0;
-    std::array<float, 2> lastOutput {}, tail {};
+    int width = 2;
+    std::vector<float> lastOutput, tail;
     std::uint64_t capacity = 0;
     std::atomic<std::uint64_t> writePosition { 0 };
     std::atomic<std::uint64_t> readPosition { 0 };

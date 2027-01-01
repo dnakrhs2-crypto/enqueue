@@ -43,6 +43,12 @@ bool validDeviceInput (juce::int64 first, bool stereo) noexcept
     return first >= 0 && first < MixSession::maxDeviceChannels - (stereo ? 1 : 0);
 }
 
+juce::uint64 inputMask (int first, bool stereo) noexcept
+{
+    static_assert (MixSession::maxDeviceChannels <= 64);
+    return validDeviceInput (first, stereo) ? juce::uint64 (stereo ? 3 : 1) << first : 0;
+}
+
 juce::String deviceTrackName (const Track& t)
 {
     return trackName (trf ("입력 {0}", deviceChannelLabel (t.deviceInputFirst, t.stereo)), t.duplicateNumber);
@@ -134,17 +140,27 @@ void fitFades (Clip& c)
 
 juce::uint64 Track::deviceInputMask() const noexcept
 {
-    static_assert (MixSession::maxDeviceChannels <= 64);
-    if (partner || ! validDeviceInput (deviceInputFirst, stereo)) return 0;
-    return juce::uint64 (stereo ? 3 : 1) << deviceInputFirst;
+    return partner ? 0 : inputMask (deviceInputFirst, stereo);
+}
+
+bool hasActiveInput (juce::uint64 activeDeviceInputs, int first, bool stereo) noexcept
+{
+    const auto mask = inputMask (first, stereo);
+    return mask != 0 && (activeDeviceInputs & mask) == mask;
 }
 
 bool Track::hasRecordingInput (juce::uint64 activeDeviceInputs) const noexcept
 {
     if (partner) return false; // only the controller knows the current connection
-    if (kind() != TrackKind::deviceInput) return hasChannel;
-    const auto mask = deviceInputMask();
-    return mask != 0 && (activeDeviceInputs & mask) == mask;
+    if (kind() == TrackKind::deviceInput)
+        return hasActiveInput (activeDeviceInputs, deviceInputFirst, stereo);
+   #if JUCE_MAC
+    // A CoreAudio callback may be playback-only. A mixer row can also name
+    // inputs above the current device's range. Its ON switch is unrelated.
+    return hasChannel && hasActiveInput (activeDeviceInputs, mixerInputFirst, stereo);
+   #else
+    return hasChannel;
+   #endif
 }
 
 Track* Session::findTrack (const juce::Uuid& id) noexcept
@@ -491,6 +507,13 @@ bool syncTracks (Session& s, const std::vector<ChannelInfo>& channels)
                 changed = true;
             }
             const auto name = trackName (ch.name, dest->duplicateNumber);
+           #if JUCE_MAC
+            if (dest->mixerInputFirst != ch.inputFirst)
+            {
+                dest->mixerInputFirst = ch.inputFirst;
+                changed = true;
+            }
+           #endif
             if (! dest->hasChannel || dest->name != name || dest->stereo != ch.stereo)
             {
                 dest->hasChannel = true;

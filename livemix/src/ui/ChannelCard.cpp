@@ -272,8 +272,8 @@ void ChannelCard::refresh()
     masterChip.setToggleState (c->output.master, juce::dontSendNotification);
     directChip.setToggleState (c->output.direct, juce::dontSendNotification);
     const auto runningDevice = document.getEngine().getOpenDevice();
-    const auto device = runningDevice.input.isNotEmpty() ? runningDevice : session.device;
-    fillDirectOutputCombo (directCombo, directChip, outputNames, device.isAsio(), device.output.isNotEmpty(),
+    const auto device = runningDevice.hasEndpoint() ? runningDevice : session.device;
+    fillDirectOutputCombo (directCombo, directChip, outputNames, device.hasOutputRouting(), device.output.isNotEmpty(),
                            c->output.directFirst, c->output.direct);
     muteGroupChip.setToggleState (c->muteGroup, juce::dontSendNotification);
     showMuted();
@@ -501,7 +501,7 @@ void ChannelCard::commitOutput (bool pairSelected)
     // picks on a running ASIO device is stored - even the device's only pair (a 2-output interface whose session asked
     // for 3-4 shows 없음 until 1-2 is chosen).
     auto& engine = document.getEngine();
-    if (pairSelected && sel > 0 && directCombo.isEnabled() && engine.isDeviceRunning() && engine.getOpenDevice().isAsio()
+    if (pairSelected && sel > 0 && directCombo.isEnabled() && engine.isDeviceRunning() && engine.getOpenDevice().hasOutputRouting()
         && sel + 1 <= engine.getNumDeviceOutputs())   // the pair must exist (an output-less ASIO device lists placeholders)
         output.directFirst = sel - 1;
     document.setChannelOutput (channelId, output);

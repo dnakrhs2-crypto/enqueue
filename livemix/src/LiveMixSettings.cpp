@@ -87,6 +87,7 @@ LiveMixSettings::LiveMixSettings (const juce::File& directory)
         if (auto xml = settings->getXmlValue (Keys::audioDeviceState); xml != nullptr && xml->hasTagName ("DEVICESETUP"))
         {
             MixDevice device;
+            device.type = "ASIO"; // legacy single-device Windows settings
             device.input = xml->getStringAttribute ("audioDeviceName");
             if (device.input.isEmpty()) device.input = xml->getStringAttribute ("audioInputDeviceName");
             if (device.input.isEmpty()) device.input = xml->getStringAttribute ("audioOutputDeviceName");
@@ -109,7 +110,7 @@ std::optional<MixDevice> LiveMixSettings::getLastDevice() const
     device.sampleRate = (double) value.getProperty ("sampleRate", 48000.0);
     device.sampleFormat = MixDevice::readSampleFormat (value.getProperty ("sampleFormat", {}));
     if (device.isAsio()) device.output = device.input;
-    return device.input.isEmpty() ? std::nullopt : std::optional<MixDevice> (device);
+    return device.hasEndpoint() ? std::optional<MixDevice> (device) : std::nullopt;
 }
 
 void LiveMixSettings::setLastDevice (const MixDevice& device)

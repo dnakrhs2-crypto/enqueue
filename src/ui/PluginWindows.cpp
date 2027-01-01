@@ -1,9 +1,9 @@
-#include "ui/ShortcutRouter.h"
 #include "ui/PluginWindows.h"
 
 #include "ui/UiUtils.h"
 
 #if JUCE_WINDOWS
+ #include "ui/ShortcutRouter.h"
  #include <windows.h>
 #endif
 
@@ -74,7 +74,10 @@ PluginEditorWindow::PluginEditorWindow (juce::AudioPluginInstance& p, const juce
       plugin (p),
       onClose (std::move (closeCallback))
 {
+   #if JUCE_WINDOWS
+    // Only Enqueue installs the desktop ShortcutRouter. LiveMix handles its own hotkeys.
     ShortcutRouter::setWindowScope (*this, ShortcutKeyContext::Window::nativePlugin);
+   #endif
     setUsingNativeTitleBar (true);
 
    #if JUCE_WINDOWS

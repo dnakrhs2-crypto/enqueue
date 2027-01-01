@@ -1,6 +1,7 @@
 #pragma once
 
 #include "audio/LoudnessMeter.h"
+#include "AudioBackends.h"
 #include "MixModel.h"
 #include "HostTransport.h"
 #include "ObsSender.h"
@@ -55,12 +56,14 @@ public:
     void setRecordingContext (bool collabOpen, const std::array<recording::TrackIdentity, 3>&);
     const std::array<juce::String, 2>& getPeerRingNames() const noexcept { return peerRingNames; }
 
-    /** Saved device, then first ASIO device, then the Windows default capture/render endpoints. */
+    /** Saved device, then the platform's defaults (ASIO first on Windows). */
     juce::String initialise (const MixDevice* saved);
+    MixDevice coreAudioDefaults();
     /** Opens the requested backend/endpoints. A failed change restores both devices and their channel masks.
         All device lifecycle methods run on the message thread. Non-positive rate/buffer use driver defaults. */
     juce::String openDevice (const MixDevice& wanted);
     MixDevice getOpenDevice() const;
+    juce::StringArray getOutputChannelNames() const;
     /** Message thread: how many times openDevice() ran - a device change the app asked for, unlike a driver reset. */
     int getOpenCount() const noexcept { return openCount; }
     /** Message thread, after a device change: true once when the driver of the open ASIO device moved it to another
@@ -69,7 +72,7 @@ public:
     bool takeDriverBufferChange();
     struct DeviceFormat
     {
-        enum class Kind { none, asio, windowsShared, windowsExclusive };
+        enum class Kind { none, asio, windowsShared, windowsExclusive, coreAudio };
         Kind kind = Kind::none;
         int inputBits = 0;   bool inputFloat = false;
         int outputBits = 0;  bool outputFloat = false;
@@ -80,6 +83,9 @@ public:
     };
     /** Message thread: the open directions' hardware format, including the independent monitor. */
     DeviceFormat getDeviceFormat() const;
+   #if JUCE_MAC
+    void refreshCoreAudioFormat();
+   #endif
    #if JUCE_WINDOWS && JUCE_WASAPI
     /** Pure mapping; the output info may come from the split monitor instead of the capture device. */
     static DeviceFormat describeDeviceFormat (DeviceFormat::Kind kind, const juce::WasapiFormatInfo& input,
@@ -315,6 +321,7 @@ private:
 
     juce::AudioIODeviceType* findType (const juce::String& name);
     void ensureCallback();
+    void publishCoreAudioMonitor();
     void removeCallback();
     struct MonitorAccess;
     void timerCallback() override; // device lifecycle work, never posted from either audio callback
@@ -336,7 +343,7 @@ private:
     uint32_t recordingFormatEpoch = 1;
     std::array<MeterCell, 2> collabMeters;
     // Busy-graph output must not touch buffers being resized by prepare().
-    std::array<std::array<float, 512>, 2> collabMonitorSilence {};
+    juce::AudioBuffer<float> collabMonitorSilence { maxDeviceChannels, 512 };
     bool callbackAdded = false;
     // Ownership stays on the message thread. Unpublish, then observe no readers before stop/destruction.
     // The graph and input lifecycle callbacks only use MonitorAccess; neither waits for a rebuild.
@@ -345,6 +352,11 @@ private:
     std::atomic<unsigned> monitorReaders { 0 };
     std::atomic<bool> monitorRestartRequested { false }; // an input restart while the monitor is unpublished
     MixDevice openedDevice;
+   #if JUCE_MAC
+    AudioBackends::CoreAudioEndpoint coreAudioInput, coreAudioOutput;
+    double nextFormatRefreshMs = 0;
+   #endif
+    double monitorRetryMs = 0;
     int openCount = 0;   // openDevice() calls (message thread)
     // The device last opened on purpose (at the buffer its driver moved it to since, takeDriverBufferChange), brought
     // back when it stops on its own and leaves no device open: an
@@ -372,6 +384,7 @@ private:
     std::atomic<double> sampleRate { 48000.0 };
     std::atomic<int> blockSize { 256 };
     std::atomic<bool> deviceRunning { false };
+    std::atomic<bool> unexpectedDevice { false }; // JUCE opened a default endpoint after unplug
     std::atomic<bool> skipChainWhenOff { true };
     std::atomic<bool> allChannelsMuted { false }, allFxMuted { false };   // the top bar's 마이크 뮤트 / FX 뮤트
     std::atomic<bool> monitorMuted { false };

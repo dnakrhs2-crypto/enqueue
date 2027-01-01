@@ -1,6 +1,8 @@
 #include "Localisation.h"
 #include "LiveMixSettings.h"
 #include "AppRestart.h"
+#include "AudioBackends.h"
+#include "Startup.h"
 #include <utility>
 #include "BundledPlugins.h"
 #include "CollabSession.h"
@@ -203,6 +205,10 @@ public:
             return;
         }
 
+       #if JUCE_MAC
+        safeMode = wantsSafeMode (commandLine, shiftHeldAtLaunch());
+        PluginHost::setSafeMode (safeMode);
+       #endif
         settings = std::make_unique<LiveMixSettings>();
         initialiseLanguage (settings->resolveLanguage (windowsDisplayLanguage(),
                             juce::SystemStats::getEnvironmentVariable ("LIVEMIX_LANGUAGE", {})));
@@ -228,12 +234,29 @@ public:
         // safe mode (Shift held at launch, or --safe-mode): the saved device is not opened (a hung driver would keep the
         // window from ever appearing) and plugins are not instantiated (a plugin that crashes on load would otherwise
         // take every launch down with it); the session's plugin settings survive untouched
-        safeMode = juce::ArgumentList ("LiveMix", commandLine).containsOption ("--safe-mode")
-                   || juce::ModifierKeys::getCurrentModifiersRealtime().isShiftDown();
+       #if ! JUCE_MAC
+        safeMode = wantsSafeMode (commandLine, juce::ModifierKeys::getCurrentModifiersRealtime().isShiftDown());
         PluginHost::setSafeMode (safeMode);
+       #endif
         host.setBundledPluginsDirectory (bundledPluginsDirectory());
         if (! safeMode) syncBundledPlugins (host, *settings);
 
+        startupFiles.add (commandLine);
+       #if JUCE_MAC
+        // Ask from the normal application only, before either the last device or
+        // the session can start I/O. The OS calls its completion on a private queue.
+        if (! safeMode && ! AudioBackends::coreAudioEndpoints (true).isEmpty()
+            && AudioBackends::requestMicrophoneIfNeeded ([this]
+            {
+                if (getInstance() == this && engine != nullptr) startMixer();
+            }))
+            return;
+       #endif
+        startMixer();
+    }
+
+    void startMixer()
+    {
         const auto savedDevice = settings->getLastDevice();
         const auto deviceError = safeMode ? juce::String() : engine->initialise (savedDevice ? &*savedDevice : nullptr);
         engine->getDeviceManager().addChangeListener (this);
@@ -254,7 +277,8 @@ public:
 
         // a session named on the command line that could not be opened keeps its notice: loading the last session
         // instead would look as if the double-clicked file had opened
-        const bool sessionNamed = main.openFromCommandLine (commandLine);
+        const auto files = std::exchange (startupFiles, {});
+        const bool sessionNamed = main.openSessionFiles (files);
 
         if (! sessionNamed && ! document->hasFile())
         {
@@ -262,7 +286,11 @@ public:
 
             if (last.existsAsFile())
                 main.openSession (last);
+           #if JUCE_MAC
+            else if (files.recording == juce::File()) // a Finder recording can use the in-memory mix
+           #else
             else
+           #endif
                 createDefaultSession (main);
         }
 
@@ -433,7 +461,14 @@ public:
 
     void anotherInstanceStarted (const juce::String& commandLine) override
     {
-        if (PluginScanWorker::isWorkerCommandLine (commandLine)) return;
+        if (scanWorker != nullptr || PluginScanWorker::isWorkerCommandLine (commandLine)) return;
+       #if JUCE_MAC
+        if (mainWindow == nullptr)
+        {
+            startupFiles.add (commandLine);
+            return;
+        }
+       #endif
         if (mainWindow != nullptr)
         {
             showWindow();
@@ -667,6 +702,7 @@ private:
     std::unique_ptr<ControlServer> controlServer;
     std::unique_ptr<TrayIcon> tray;
     juce::Time launchedAt, lastQuietCheck;
+    SessionFiles startupFiles;
     bool safeMode = false;
     bool restartRequested = false, restartParentWaited = false;
 };
