@@ -1,0 +1,41 @@
+diff --git a/modules/juce_core/native/juce_SharedCode_posix.h b/modules/juce_core/native/juce_SharedCode_posix.h
+index 4097e427aa9b428ace8c028ceb1efde77df3cb20..e4e1fbe3564e200ba8d9cf7f9bb120fd4fcfbd56 100644
+--- a/modules/juce_core/native/juce_SharedCode_posix.h
++++ b/modules/juce_core/native/juce_SharedCode_posix.h
+@@ -529,12 +529,36 @@ ssize_t FileOutputStream::writeInternal (const void* data, size_t numBytes)
+     if (! fileHandle.isValid())
+         return 0;
+
++   #if JUCE_MAC
++    size_t written = 0;
++
++    while (written < numBytes)
++    {
++        const auto result = ::write (fileHandle.get(), static_cast<const char*> (data) + written, numBytes - written);
++
++        if (result > 0)
++        {
++            written += (size_t) result;
++            continue;
++        }
++
++        if (result < 0 && errno == EINTR)
++            continue;
++
++        // flush() reports a failed buffer write only through the stream status.
++        status = result < 0 ? getResultForErrno() : Result::fail (String (strerror (EIO)));
++        return written == 0 ? -1 : (ssize_t) written;
++    }
++
++    return (ssize_t) written;
++   #else
+     auto result = ::write (fileHandle.get(), data, numBytes);
+
+     if (result == -1)
+         status = getResultForErrno();
+
+     return (ssize_t) result;
++   #endif
+ }
+
+ #ifndef JUCE_ANDROID

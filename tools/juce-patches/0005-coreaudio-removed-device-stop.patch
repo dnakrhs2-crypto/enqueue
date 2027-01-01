@@ -1,0 +1,39 @@
+diff --git a/modules/juce_audio_devices/native/juce_CoreAudio_mac.cpp b/modules/juce_audio_devices/native/juce_CoreAudio_mac.cpp
+index 7210e15c9d1b8814c870497a9eab6dab5073e7cd..f95c8a5b1be962c26e75a2b412f985c70bebf7ea 100644
+--- a/modules/juce_audio_devices/native/juce_CoreAudio_mac.cpp
++++ b/modules/juce_audio_devices/native/juce_CoreAudio_mac.cpp
+@@ -741,6 +741,34 @@ public:
+
+         if (scopedProcID.get() != nullptr && (deviceID != 0) && ! leaveInterruptRunning)
+         {
++            const auto deviceGone = [this]
++            {
++                // Don't hold callbackLock across a HAL query. Unlike isDeviceAlive(), distinguish
++                // a removed device ID from a failed property read on a working device.
++                const ScopedUnlock ul (callbackLock);
++                const AudioObjectPropertyAddress address { kAudioDevicePropertyDeviceIsAlive,
++                                                           kAudioObjectPropertyScopeGlobal,
++                                                           juceAudioObjectPropertyElementMain };
++                UInt32 alive = 1;
++                UInt32 size = sizeof (alive);
++                const auto status = AudioObjectGetPropertyData (deviceID, &address, 0, nullptr, &size, &alive);
++
++                return status == kAudioHardwareBadObjectError || status == kAudioHardwareBadDeviceError
++                    || (status == noErr && size == sizeof (alive) && alive == 0);
++            }();
++
++            if (deviceGone)
++            {
++                // No further IOProc is expected to acknowledge the stop. Detach under the
++                // lock, then let CoreAudio finish any in-flight IOProc without blocking it.
++                audioDeviceStopPending = false;
++                playing = false;
++                auto proc = std::move (scopedProcID);
++                const ScopedUnlock ul (callbackLock);
++                proc = {};
++                return result;
++            }
++
+             audioDeviceStopPending = true;
+
+             // wait until AudioDeviceStop() has been called on the IO thread
