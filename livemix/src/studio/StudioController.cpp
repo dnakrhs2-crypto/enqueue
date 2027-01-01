@@ -234,8 +234,10 @@ struct StudioController::Impl : private juce::ChangeListener, juce::Timer
         for (auto i = before; i < session.tracks.size(); ++i) rememberPartner (session.tracks[i]);
 
         // Cancel departed, replaced and deleted sources before matching the new occupants.
-        for (auto& [id, p] : partners)
+        for (auto& entry : partners)
         {
+            const auto& id = entry.first;
+            auto& p = entry.second;
             if (! p.state.participantId) continue;
             if (session.findTrack (id) && std::any_of (links.begin(), links.end(), [&] (const auto& l) {
                 return l.trackId == id && l.peer.participantId == p.state.participantId && l.peer.connection == p.connection;
@@ -332,7 +334,7 @@ struct StudioController::Impl : private juce::ChangeListener, juce::Timer
         engine.clearTakeQuality();
         session = std::move (next);
         backupFile = backup;
-        working = {};
+        working = juce::File();
         gesture.reset();
         history.clear();
         clipboard = {};
@@ -641,14 +643,14 @@ juce::Result StudioController::saveAs (const juce::File& file)
         if (file.getParentDirectory() != impl->file.getParentDirectory()) impl->exportFolder = juce::File();
         impl->rememberFile (file);
     }
-    impl->backupFile = {};
+    impl->backupFile = juce::File();
     impl->saved = impl->session;
     if (move && changeFolder)
     {
         removeEmptyDirectory (working.getChildFile ("Audio Files"));
         removeEmptyDirectory (working);
     }
-    impl->working = {};
+    impl->working = juce::File();
     impl->publish();
     return result;
 }
