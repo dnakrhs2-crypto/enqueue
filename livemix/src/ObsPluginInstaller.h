@@ -12,9 +12,10 @@ struct ObsPluginInstaller
 {
     struct Roots
     {
-        juce::File programData, obsInstallDir, bundledPlugin; // bundledPlugin is the livemix-obs directory
+        // macOS: user Application Support, OBS.app, and LiveMix's nested livemix-obs.plugin.
+        juce::File programData, obsInstallDir, bundledPlugin;
         std::function<bool()> isObsRunning;
-        // Optional fault-injection seam: CopyFileW(..., TRUE) semantics, returning a Win32 error (0 = success).
+        // Tests may inject a copy error (Win32 file or macOS bundle, 0 = success).
         std::function<juce::uint32 (const juce::File&, const juce::File&)> copyFile;
     };
     enum class Result { alreadyCurrent, installed, installedRestartObs, needsElevation, obsBusyCloseIt, noBundledFiles, failed };

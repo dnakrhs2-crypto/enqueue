@@ -3,6 +3,7 @@
 #include "LiveMixCollabUdpPeer.h"
 #include "app/AppVersion.h"
 #include "lm_obs_metadata.h"
+#include "LiveMixObsTestMapping.h"
 #include "ui/UiUtils.h"
 #include "ui/CollabWindow.h"
 namespace gocue::tests
@@ -860,12 +861,9 @@ public:
 struct SessionMetadataView
 {
     explicit SessionMetadataView (const juce::String& ring)
-    {
-        handle = OpenFileMappingW (FILE_MAP_READ, FALSE, (ring + ".Metadata").toWideCharPointer());
-        if (handle) data = (const lm_obs_metadata*) MapViewOfFile (handle, FILE_MAP_READ, 0, 0, 256);
-    }
-    ~SessionMetadataView() { if (data) UnmapViewOfFile (data); if (handle) CloseHandle (handle); }
-    HANDLE handle = nullptr; const lm_obs_metadata* data = nullptr;
+        : mapping (ring + ".Metadata", LM_OBS_METADATA_BYTES) {}
+    ObsTestMapping mapping;
+    const lm_obs_metadata* data = static_cast<const lm_obs_metadata*> (mapping.data);
 };
 }
 

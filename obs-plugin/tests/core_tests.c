@@ -3,9 +3,12 @@
 #include "lm_obs_protocol.h"
 #include "ring-names.h"
 #include "source-names.h"
+#include "test-platform.h"
 
 #include <math.h>
+#ifdef _WIN32
 #include <sddl.h>
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <wchar.h>
@@ -22,14 +25,14 @@ typedef struct fixture {
 	volatile int64_t now;
 	lm_connection *connection;
 	lm_receiver *receiver;
-	HANDLE mapping;
+	void *mapping;
 	lm_obs_ring_header *header;
 	float *pcm;
 	double rate, fraction, ppm;
 	float value, left[TEST_FRAMES], right[TEST_FRAMES];
 	bool threaded, position_signal;
 	bool capture_logs, in_audio, audio_logged;
-	DWORD audio_thread;
+	uintptr_t audio_thread;
 	int events[EVENT_COUNT], summaries, log_calls, suppressed, repeats, previous_sum;
 	const char *previous_format;
 	bool repeated_format;
@@ -58,7 +61,7 @@ static void capture_log(void *opaque, enum lm_log_level level, const char *forma
 	(void)level;
 	if (!f->capture_logs)
 		return;
-	if (GetCurrentThreadId() == f->audio_thread && f->in_audio)
+	if (test_thread_id() == f->audio_thread && f->in_audio)
 		f->audio_logged = true;
 	char rendered[1024];
 	snprintf(rendered, sizeof(rendered), format, message);
@@ -102,8 +105,8 @@ static bool fixture_open(fixture *f)
 	f->now = 20 * TEST_QPC;
 	f->rate = TEST_RATE;
 	f->value = 0.5f;
-	f->audio_thread = GetCurrentThreadId();
-	swprintf(f->ring_name, 128, L"Local\\LiveMix.ObsCoreTests.%lu.%u", GetCurrentProcessId(), ++name_serial);
+	f->audio_thread = test_thread_id();
+	swprintf(f->ring_name, 128, L"Local\\LiveMix.ObsCoreTests.%lu.%u", (unsigned long)lm_obs_pid(), ++name_serial);
 	swprintf(f->readers_name, 144, L"%ls.Readers", f->ring_name);
 	lm_connection_config config = {0};
 	config.ring_name = f->ring_name;
@@ -119,12 +122,9 @@ static bool fixture_open(fixture *f)
 	return f->receiver != NULL;
 }
 
-static bool writer_open(fixture *f, DWORD bytes)
+static bool writer_open(fixture *f, uint32_t bytes)
 {
-	f->mapping = CreateFileMappingW(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, bytes, f->ring_name);
-	if (!f->mapping)
-		return false;
-	f->header = MapViewOfFile(f->mapping, FILE_MAP_ALL_ACCESS, 0, 0, bytes);
+	f->header = test_map(&f->mapping, f->ring_name, bytes, TEST_CREATE);
 	if (!f->header)
 		return false;
 	memset(f->header, 0, bytes);
@@ -137,7 +137,7 @@ static bool writer_open(fixture *f, DWORD bytes)
 	h->capacity_frames = LM_OBS_CAPACITY_FRAMES;
 	lm_obs_store_release(&h->sample_rate, (int64_t)f->rate);
 	lm_obs_store_release(&h->qpc_frequency, TEST_QPC);
-	lm_obs_store_release(&h->writer_pid, GetCurrentProcessId());
+	lm_obs_store_release(&h->writer_pid, lm_obs_pid());
 	lm_obs_store_release(&h->epoch, 1);
 	lm_obs_store_release(&h->send_enabled, 1);
 	h->magic = LM_OBS_MAGIC;
@@ -149,10 +149,7 @@ static void fixture_close(fixture *f)
 {
 	lm_receiver_destroy(f->receiver);
 	lm_connection_destroy(f->connection);
-	if (f->header)
-		UnmapViewOfFile(f->header);
-	if (f->mapping)
-		CloseHandle(f->mapping);
+	test_close(f->mapping, f->header);
 }
 
 static void writer_restart(fixture *f, double rate, float value)
@@ -255,7 +252,7 @@ static bool test_late_connect(void)
 		tick(&f, false, true);
 		CHECK(silent(&f));
 	}
-	CHECK(writer_open(&f, (DWORD)RING_BYTES));
+	CHECK(writer_open(&f, RING_BYTES));
 	CHECK(warm_up(&f));
 	lm_receiver_stats stats;
 	lm_receiver_get_stats(f.receiver, &stats);
@@ -271,16 +268,12 @@ static bool test_restart_fade(void)
 	fixture f;
 	bool ok = true;
 	CHECK(fixture_open(&f));
-	CHECK(writer_open(&f, (DWORD)RING_BYTES));
+	CHECK(writer_open(&f, RING_BYTES));
 	CHECK(warm_up(&f));
 	float previous = f.left[TEST_FRAMES - 1];
 	/* Closing the writer's handles leaves the receiver's read-only view alive. */
-	UnmapViewOfFile(f.header);
-	CloseHandle(f.mapping);
-	f.header = NULL;
-	f.mapping = OpenFileMappingW(FILE_MAP_ALL_ACCESS, FALSE, f.ring_name);
-	CHECK(f.mapping != NULL);
-	f.header = MapViewOfFile(f.mapping, FILE_MAP_ALL_ACCESS, 0, 0, RING_BYTES);
+	test_close(f.mapping, f.header);
+	f.header = test_map(&f.mapping, f.ring_name, RING_BYTES, TEST_REOPEN);
 	CHECK(f.header != NULL);
 	f.pcm = (float *)((unsigned char *)f.header + sizeof(*f.header));
 	writer_restart(&f, TEST_RATE, -0.5f);
@@ -306,7 +299,7 @@ static bool test_rate_change(void)
 	fixture f;
 	bool ok = true;
 	CHECK(fixture_open(&f));
-	CHECK(writer_open(&f, (DWORD)RING_BYTES));
+	CHECK(writer_open(&f, RING_BYTES));
 	CHECK(warm_up(&f));
 	writer_restart(&f, 44100.0, 0.25f);
 	for (int i = 0; i < 1000; ++i)
@@ -334,7 +327,7 @@ static bool test_stall_and_recovery(void)
 	fixture f;
 	bool ok = true;
 	CHECK(fixture_open(&f));
-	CHECK(writer_open(&f, (DWORD)RING_BYTES));
+	CHECK(writer_open(&f, RING_BYTES));
 	f.ppm = 100.0;
 	for (int i = 0; i < 3000; ++i)
 		tick(&f, true, true);
@@ -385,7 +378,7 @@ static bool test_clock_retention(double ppm)
 	bool ok = true;
 	lm_receiver_stats before, previous, stats;
 	CHECK(fixture_open(&f));
-	CHECK(writer_open(&f, (DWORD)RING_BYTES));
+	CHECK(writer_open(&f, RING_BYTES));
 	f.ppm = ppm;
 	for (int i = 0; i < 9000; ++i)
 		tick(&f, true, true);
@@ -425,7 +418,7 @@ static bool test_recurring_stalls(void)
 	lm_receiver_stats stats = {0};
 	double max_target = 0.0, max_ppm = 0.0;
 	CHECK(fixture_open(&f));
-	CHECK(writer_open(&f, (DWORD)RING_BYTES));
+	CHECK(writer_open(&f, RING_BYTES));
 	f.ppm = 100.0;
 	for (int i = 0; i < 30000; ++i) {
 		bool stalled = i >= 2000 && i % 2000 < 100;
@@ -456,7 +449,7 @@ static bool test_phase_locked_blocks(void)
 	lm_receiver_stats previous = {0}, stats = {0};
 	double min_ppm = 1000.0, max_ppm = -1000.0, max_step = 0.0;
 	CHECK(fixture_open(&f));
-	CHECK(writer_open(&f, (DWORD)RING_BYTES));
+	CHECK(writer_open(&f, RING_BYTES));
 	for (int i = 0; i < TEST_FRAMES; ++i)
 		samples[i] = f.value;
 	int64_t origin = f.now, block = 1;
@@ -497,7 +490,7 @@ static bool test_headroom_grace(void)
 	fixture f;
 	bool ok = true;
 	CHECK(fixture_open(&f));
-	CHECK(writer_open(&f, (DWORD)RING_BYTES));
+	CHECK(writer_open(&f, RING_BYTES));
 	/* The connection first sees the mapping at one second: playback has
 	 * just started, although ample audio is already in the ring. */
 	for (int i = 0; i < 100; ++i)
@@ -550,7 +543,7 @@ static bool test_live_underrun_wait(void)
 	fixture f;
 	bool ok = true;
 	CHECK(fixture_open(&f));
-	CHECK(writer_open(&f, (DWORD)RING_BYTES));
+	CHECK(writer_open(&f, RING_BYTES));
 	CHECK(warm_up(&f));
 	lm_receiver_stats stats;
 	/* This writer remains alive but provides no PCM. Prefill cannot grow
@@ -584,7 +577,7 @@ static bool test_overrun(void)
 	fixture f;
 	bool ok = true;
 	CHECK(fixture_open(&f));
-	CHECK(writer_open(&f, (DWORD)RING_BYTES));
+	CHECK(writer_open(&f, RING_BYTES));
 	CHECK(warm_up(&f));
 	f.value = -0.5f;
 	for (int i = 0; i < 100; ++i)
@@ -605,7 +598,7 @@ static bool test_reader_resync(int pause_ticks, bool explicit_resync)
 	bool ok = true;
 	lm_receiver_stats before, previous, stats;
 	CHECK(fixture_open(&f));
-	CHECK(writer_open(&f, (DWORD)RING_BYTES));
+	CHECK(writer_open(&f, RING_BYTES));
 	f.ppm = 300.0;
 	f.position_signal = true;
 	for (int i = 0; i < 9000; ++i)
@@ -655,7 +648,7 @@ static bool test_clock_rate_reset(void)
 	bool ok = true;
 	lm_receiver_stats stats;
 	CHECK(fixture_open(&f));
-	CHECK(writer_open(&f, (DWORD)RING_BYTES));
+	CHECK(writer_open(&f, RING_BYTES));
 	f.ppm = 300.0;
 	for (int pass = 0; pass < 2; ++pass) {
 		for (int i = 0; i < 9000; ++i)
@@ -684,7 +677,7 @@ static bool test_send_disabled(void)
 	fixture f;
 	bool ok = true;
 	CHECK(fixture_open(&f));
-	CHECK(writer_open(&f, (DWORD)RING_BYTES));
+	CHECK(writer_open(&f, RING_BYTES));
 	CHECK(warm_up(&f));
 	lm_obs_store_release(&f.header->send_enabled, 0);
 	for (int i = 0; i < 100; ++i) {
@@ -711,7 +704,7 @@ static bool test_invalid_mapping(void)
 	bool ok = true;
 	fixture f;
 	CHECK(fixture_open(&f));
-	CHECK(writer_open(&f, (DWORD)RING_BYTES));
+	CHECK(writer_open(&f, RING_BYTES));
 	uint32_t *fields[] = {&f.header->magic, &f.header->protocol_major, &f.header->header_bytes,
 		&f.header->mapping_bytes, &f.header->data_offset, &f.header->channels, &f.header->capacity_frames};
 	for (size_t i = 0; i < sizeof(fields) / sizeof(fields[0]); ++i) {
@@ -757,20 +750,18 @@ done:
 static bool test_reader_presence(void)
 {
 	fixture f;
-	HANDLE mapping = NULL;
+	void *mapping = NULL;
 	lm_obs_readers *readers = NULL;
 	bool ok = true;
 	CHECK(fixture_open(&f));
-	CHECK(writer_open(&f, (DWORD)RING_BYTES));
+	CHECK(writer_open(&f, RING_BYTES));
 	CHECK(warm_up(&f));
-	mapping = OpenFileMappingW(FILE_MAP_ALL_ACCESS, FALSE, f.readers_name);
-	CHECK(mapping != NULL);
-	readers = MapViewOfFile(mapping, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(*readers));
+	readers = test_map(&mapping, f.readers_name, sizeof(*readers), TEST_READ_WRITE);
 	CHECK(readers && readers->magic == LM_OBS_MAGIC && readers->slot_count == LM_OBS_MAX_READERS);
 	lm_obs_reader_slot *slot = NULL;
 	int claimed = 0;
 	for (int i = 0; i < LM_OBS_MAX_READERS; ++i) {
-		if (lm_obs_load_acquire(&readers->slot[i].pid) == GetCurrentProcessId()) {
+		if (lm_obs_load_acquire(&readers->slot[i].pid) == lm_obs_pid()) {
 			slot = &readers->slot[i];
 			++claimed;
 		}
@@ -789,25 +780,39 @@ static bool test_reader_presence(void)
 	lm_obs_store_release(&slot->heartbeat_qpc, f.now - 11 * TEST_QPC);
 	for (int i = 0; i < 200; ++i)
 		tick(&f, true, true);
-	CHECK(lm_obs_load_acquire(&slot->pid) == GetCurrentProcessId());
+	CHECK(lm_obs_load_acquire(&slot->pid) == lm_obs_pid());
 	lm_receiver_destroy(f.receiver);
 	f.receiver = NULL;
 	lm_connection_destroy(f.connection);
 	f.connection = NULL;
 	CHECK(lm_obs_load_acquire(&slot->pid) == 0);
 done:
-	if (readers)
-		UnmapViewOfFile(readers);
-	if (mapping)
-		CloseHandle(mapping);
+	test_close(mapping, readers);
 	fixture_close(&f);
 	return ok;
 }
 
+#ifdef __APPLE__
+static bool test_writer_ownership(void)
+{
+	fixture f;
+	bool ok = true;
+	lm_obs_mac_mapping *second = NULL;
+	CHECK(fixture_open(&f));
+	CHECK(writer_open(&f, RING_BYTES) && warm_up(&f));
+	second = lm_obs_mac_open(f.ring_name, RING_BYTES, LM_OBS_WRITE);
+	CHECK(!second && errno == EBUSY);
+	CHECK(warm_up(&f));
+done:
+	lm_obs_mac_close(second);
+	fixture_close(&f);
+	return ok;
+}
+#else
 static bool test_presence_security(void)
 {
 	fixture f;
-	HANDLE mapping = NULL;
+	void *mapping = NULL;
 	bool ok = true;
 	BYTE security[4096], interactive[SECURITY_MAX_SID_SIZE];
 	DWORD bytes = 0, sid_bytes = sizeof(interactive);
@@ -861,7 +866,7 @@ static bool test_presence_optional(void)
 	CHECK(f.connection != NULL);
 	f.receiver = lm_receiver_create(f.connection, TEST_RATE);
 	CHECK(f.receiver != NULL);
-	CHECK(writer_open(&f, (DWORD)RING_BYTES));
+	CHECK(writer_open(&f, RING_BYTES));
 	CHECK(warm_up(&f) && lm_receiver_connected(f.receiver));
 done:
 	if (denied)
@@ -874,12 +879,14 @@ done:
 	return ok;
 }
 
+#endif
+
 static bool test_heartbeat_boundaries(void)
 {
 	fixture f;
 	bool ok = true;
 	CHECK(fixture_open(&f));
-	CHECK(writer_open(&f, (DWORD)RING_BYTES));
+	CHECK(writer_open(&f, RING_BYTES));
 	CHECK(warm_up(&f));
 	lm_receiver_stats before, after;
 	lm_receiver_get_stats(f.receiver, &before);
@@ -902,12 +909,12 @@ static bool test_independent_receivers(void)
 {
 	fixture f;
 	lm_receiver *second = NULL;
-	HANDLE mapping = NULL;
+	void *mapping = NULL;
 	lm_obs_readers *readers = NULL;
 	float left[441], right[441];
 	bool ok = true;
 	CHECK(fixture_open(&f));
-	CHECK(writer_open(&f, (DWORD)RING_BYTES));
+	CHECK(writer_open(&f, RING_BYTES));
 	second = lm_receiver_create(f.connection, 44100.0);
 	CHECK(second != NULL);
 	for (int i = 0; i < 300; ++i) {
@@ -928,20 +935,15 @@ static bool test_independent_receivers(void)
 	CHECK(first_stats.overruns == 1 && second_stats.overruns == 0 && second_stats.underruns == 0);
 	CHECK(settled(&f, 0.5f) && fabsf(left[440] - 0.5f) < 0.002f);
 	CHECK(fabs(second_stats.fill_ms - 30.0) < 5.0);
-	mapping = OpenFileMappingW(FILE_MAP_READ, FALSE, f.readers_name);
-	CHECK(mapping != NULL);
-	readers = MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, sizeof(*readers));
+	readers = test_map(&mapping, f.readers_name, sizeof(*readers), TEST_READ);
 	CHECK(readers != NULL);
 	int claimed = 0;
 	for (int i = 0; i < LM_OBS_MAX_READERS; ++i)
-		if (lm_obs_load_acquire(&readers->slot[i].pid) == GetCurrentProcessId())
+		if (lm_obs_load_acquire(&readers->slot[i].pid) == lm_obs_pid())
 			++claimed;
 	CHECK(claimed == 1);
 done:
-	if (readers)
-		UnmapViewOfFile(readers);
-	if (mapping)
-		CloseHandle(mapping);
+	test_close(mapping, readers);
 	lm_receiver_destroy(second);
 	fixture_close(&f);
 	return ok;
@@ -951,13 +953,13 @@ static bool test_independent_connections(void)
 {
 	fixture streams[2] = {0};
 	fixture *master = &streams[0], *peer = &streams[1];
-	HANDLE mappings[2] = {0};
+	void *mappings[2] = {0};
 	lm_obs_readers *readers[2] = {0};
 	lm_obs_reader_slot *slots[2] = {0};
 	bool ok = true;
 	CHECK(fixture_open(master));
 	CHECK(fixture_open(peer));
-	CHECK(writer_open(master, (DWORD)RING_BYTES));
+	CHECK(writer_open(master, RING_BYTES));
 	/* The master works while the partner's ring has not been created yet. */
 	for (int i = 0; i < 300; ++i) {
 		tick(master, true, true);
@@ -968,7 +970,7 @@ static bool test_independent_connections(void)
 
 	peer->rate = 44100;
 	peer->value = -0.25f;
-	CHECK(writer_open(peer, (DWORD)RING_BYTES));
+	CHECK(writer_open(peer, RING_BYTES));
 	for (int i = 0; i < 300; ++i) {
 		tick(master, true, true);
 		tick(peer, true, true);
@@ -977,13 +979,11 @@ static bool test_independent_connections(void)
 	CHECK(lm_receiver_connected(peer->receiver) && settled(peer, -0.25f));
 	/* Each connection derives its own <ring_name>.Readers and process slot. */
 	for (int stream = 0; stream < 2; ++stream) {
-		mappings[stream] = OpenFileMappingW(FILE_MAP_READ, FALSE, streams[stream].readers_name);
-		CHECK(mappings[stream] != NULL);
-		readers[stream] = MapViewOfFile(mappings[stream], FILE_MAP_READ, 0, 0, sizeof(lm_obs_readers));
+		readers[stream] = test_map(&mappings[stream], streams[stream].readers_name, sizeof(lm_obs_readers), TEST_READ);
 		CHECK(readers[stream] != NULL);
 		int claimed = 0;
 		for (int i = 0; i < LM_OBS_MAX_READERS; ++i) {
-			if (lm_obs_load_acquire(&readers[stream]->slot[i].pid) == GetCurrentProcessId()) {
+			if (lm_obs_load_acquire(&readers[stream]->slot[i].pid) == lm_obs_pid()) {
 				slots[stream] = &readers[stream]->slot[i];
 				++claimed;
 			}
@@ -1022,15 +1022,12 @@ static bool test_independent_connections(void)
 		tick(peer, true, true);
 	CHECK(lm_receiver_connected(peer->receiver) && settled(peer, 0.25f));
 	CHECK(lm_obs_load_acquire(&slots[0]->pid) == 0);
-	CHECK(lm_obs_load_acquire(&slots[1]->pid) == GetCurrentProcessId());
+	CHECK(lm_obs_load_acquire(&slots[1]->pid) == lm_obs_pid());
 	CHECK(peer->now - lm_obs_load_acquire(&slots[1]->heartbeat_qpc) <= TEST_QPC);
 done:
 	for (int stream = 0; stream < 2; ++stream) {
 		fixture_close(&streams[stream]);
-		if (readers[stream])
-			UnmapViewOfFile(readers[stream]);
-		if (mappings[stream])
-			CloseHandle(mappings[stream]);
+		test_close(mappings[stream], readers[stream]);
 	}
 	return ok;
 }
@@ -1042,7 +1039,7 @@ static bool test_large_pull(void)
 	const int frames = 9001;
 	bool ok = true;
 	CHECK(fixture_open(&f));
-	CHECK(writer_open(&f, (DWORD)RING_BYTES));
+	CHECK(writer_open(&f, RING_BYTES));
 	CHECK(warm_up(&f));
 	left = malloc((size_t)(frames + 2) * sizeof(float));
 	right = malloc((size_t)(frames + 2) * sizeof(float));
@@ -1071,7 +1068,7 @@ static bool test_threaded_format_handoff(void)
 	fixture f;
 	bool ok = true;
 	CHECK(fixture_open(&f));
-	CHECK(writer_open(&f, (DWORD)RING_BYTES));
+	CHECK(writer_open(&f, RING_BYTES));
 	CHECK(warm_up(&f));
 	CHECK(lm_connection_start(f.connection));
 	f.threaded = true;
@@ -1083,12 +1080,12 @@ static bool test_threaded_format_handoff(void)
 		tick(&f, true, true);
 		for (int j = 0; j < TEST_FRAMES; ++j)
 			CHECK(isfinite(f.left[j]) && fabsf(f.left[j]) < 0.6f);
-		Sleep(1);
+		test_wait_ms();
 	}
 	writer_restart(&f, 44100.0, 0.25f);
 	for (int i = 0; i < 300; ++i) {
 		tick(&f, true, true);
-		Sleep(1);
+		test_wait_ms();
 	}
 	CHECK(settled(&f, 0.25f));
 	lm_receiver_stats stats;
@@ -1105,7 +1102,7 @@ static bool test_source_events(void)
 	bool ok = true;
 	CHECK(fixture_open(&f));
 	f.capture_logs = true;
-	CHECK(writer_open(&f, (DWORD)RING_BYTES));
+	CHECK(writer_open(&f, RING_BYTES));
 	CHECK(warm_up(&f));
 	lm_connection_poll(f.connection);
 	int calls = f.log_calls;
@@ -1163,7 +1160,7 @@ static bool test_source_summaries(void)
 	CHECK(fixture_open(&f));
 	int64_t created = f.now;
 	f.capture_logs = true;
-	CHECK(writer_open(&f, (DWORD)RING_BYTES));
+	CHECK(writer_open(&f, RING_BYTES));
 	CHECK(warm_up(&f));
 	lm_connection_poll(f.connection);
 	f.now = created + 600 * TEST_QPC - 1;
@@ -1255,7 +1252,7 @@ static bool test_adaptive_blocks(double input_rate, int writer_frames, int reade
 	bool ok = true;
 	CHECK(fixture_open(&f));
 	f.rate = input_rate;
-	CHECK(writer_open(&f, (DWORD)RING_BYTES));
+	CHECK(writer_open(&f, RING_BYTES));
 	lm_receiver_stats stats;
 	CHECK(simulate_blocks(&f, writer_frames, reader_frames, 60, starvation_ms, &stats));
 	if (starvation_ms) {
@@ -1294,7 +1291,7 @@ static bool test_target_resets(void)
 	lm_receiver_stats stats;
 	lm_receiver_get_stats(f.receiver, &stats);
 	CHECK(stats.target_ms == 30.0);
-	CHECK(writer_open(&f, (DWORD)RING_BYTES));
+	CHECK(writer_open(&f, RING_BYTES));
 	CHECK(warm_up(&f));
 	CHECK(grow_target(&f));
 	writer_restart(&f, TEST_RATE, 0.25f);
@@ -1340,7 +1337,7 @@ static bool test_target_slew(void)
 	fixture f;
 	bool ok = true;
 	CHECK(fixture_open(&f));
-	CHECK(writer_open(&f, (DWORD)RING_BYTES));
+	CHECK(writer_open(&f, RING_BYTES));
 	f.ppm = 200.0;
 	for (int i = 0; i < 3000; ++i)
 		tick(&f, true, true);
@@ -1373,7 +1370,7 @@ static bool test_target_cap(void)
 	fixture f;
 	bool ok = true;
 	CHECK(fixture_open(&f));
-	CHECK(writer_open(&f, (DWORD)RING_BYTES));
+	CHECK(writer_open(&f, RING_BYTES));
 	CHECK(warm_up(&f));
 	double previous_target = 30.0;
 	lm_receiver_stats stats = {0};
@@ -1398,7 +1395,7 @@ static bool test_soak(double ppm)
 	fixture f;
 	bool ok = true;
 	CHECK(fixture_open(&f));
-	CHECK(writer_open(&f, (DWORD)RING_BYTES));
+	CHECK(writer_open(&f, RING_BYTES));
 	f.ppm = ppm;
 	lm_receiver_stats locked = {0}, stats = {0};
 	double low = 1000.0, high = 0.0;
@@ -1438,10 +1435,19 @@ static bool test_soak_negative(void) { return test_soak(-1000.0); }
 static bool test_peer_ring_names(void)
 {
 	const wchar_t *keys[] = {L"LIVEMIX_OBS_RING", L"LIVEMIX_OBS_PEER_RING", L"LIVEMIX_OBS_PEER2_RING"};
+#ifdef __APPLE__
+	const char *variables[3] = {"LIVEMIX_OBS_RING", "LIVEMIX_OBS_PEER_RING", "LIVEMIX_OBS_PEER2_RING"};
+	char *saved[3] = {0};
+#else
 	wchar_t *saved[3] = {0};
+#endif
 	lm_ring_names names;
 	bool ok = true;
 	for (int i = 0; i < 3; ++i) {
+#ifdef __APPLE__
+		const char *value = getenv(variables[i]);
+		saved[i] = value ? strdup(value) : NULL;
+#else
 		DWORD size = GetEnvironmentVariableW(keys[i], NULL, 0);
 		if (size) {
 			saved[i] = calloc(size, sizeof(wchar_t));
@@ -1449,38 +1455,51 @@ static bool test_peer_ring_names(void)
 				abort();
 			GetEnvironmentVariableW(keys[i], saved[i], size);
 		}
-		SetEnvironmentVariableW(keys[i], NULL);
+#endif
+		test_setenv(keys[i], NULL);
 	}
 	lm_resolve_ring_names(&names);
 	CHECK(wcscmp(names.master, LM_OBS_RING_NAME) == 0);
 	CHECK(wcscmp(names.peer[0], LM_OBS_PEER_RING_NAME) == 0);
 	CHECK(wcscmp(names.peer[1], LM_OBS_PEER2_RING_NAME) == 0);
-	CHECK(SetEnvironmentVariableW(keys[0], L"Local\\R7.Base.Peer.Inside"));
+#ifdef __APPLE__
+	CHECK(setenv("LIVEMIX_OBS_RING", "lm.qa.송신", 1) == 0);
+	lm_resolve_ring_names(&names);
+	CHECK(wcscmp(names.master, L"lm.qa.송신") == 0);
+	CHECK(wcscmp(names.peer[0], L"lm.qa.송신.Peer") == 0);
+	CHECK(wcscmp(names.peer[1], L"lm.qa.송신.Peer2") == 0);
+#endif
+	CHECK(test_setenv(keys[0], L"Local\\R7.Base.Peer.Inside"));
 	lm_resolve_ring_names(&names);
 	CHECK(wcscmp(names.master, L"Local\\R7.Base.Peer.Inside") == 0);
 	CHECK(wcscmp(names.peer[0], L"Local\\R7.Base.Peer.Inside.Peer") == 0);
 	CHECK(wcscmp(names.peer[1], L"Local\\R7.Base.Peer.Inside.Peer2") == 0);
-	CHECK(SetEnvironmentVariableW(keys[1], L"Local\\R7.ExplicitOne"));
+	CHECK(test_setenv(keys[1], L"Local\\R7.ExplicitOne"));
 	lm_resolve_ring_names(&names);
 	CHECK(wcscmp(names.peer[0], L"Local\\R7.ExplicitOne") == 0);
 	CHECK(wcscmp(names.peer[1], L"Local\\R7.Base.Peer.Inside.Peer2") == 0);
-	CHECK(SetEnvironmentVariableW(keys[2], L"Local\\R7.ExplicitTwo"));
+	CHECK(test_setenv(keys[2], L"Local\\R7.ExplicitTwo"));
 	lm_resolve_ring_names(&names);
 	CHECK(wcscmp(names.peer[0], L"Local\\R7.ExplicitOne") == 0);
 	CHECK(wcscmp(names.peer[1], L"Local\\R7.ExplicitTwo") == 0);
-	CHECK(SetEnvironmentVariableW(keys[1], L""));
+	CHECK(test_setenv(keys[1], L""));
 	lm_resolve_ring_names(&names);
 	CHECK(wcscmp(names.peer[0], L"Local\\R7.Base.Peer.Inside.Peer") == 0);
 	CHECK(wcscmp(names.peer[1], L"Local\\R7.ExplicitTwo") == 0);
-	CHECK(SetEnvironmentVariableW(keys[0], L""));
-	CHECK(SetEnvironmentVariableW(keys[2], L""));
+	CHECK(test_setenv(keys[0], L""));
+	CHECK(test_setenv(keys[2], L""));
 	lm_resolve_ring_names(&names);
 	CHECK(wcscmp(names.master, LM_OBS_RING_NAME) == 0);
 	CHECK(wcscmp(names.peer[0], LM_OBS_PEER_RING_NAME) == 0);
 	CHECK(wcscmp(names.peer[1], LM_OBS_PEER2_RING_NAME) == 0);
 done:
 	for (int i = 0; i < 3; ++i) {
-		SetEnvironmentVariableW(keys[i], saved[i]);
+#ifdef __APPLE__
+		if (saved[i]) setenv(variables[i], saved[i], 1);
+		else unsetenv(variables[i]);
+#else
+		test_setenv(keys[i], saved[i]);
+#endif
 		free(saved[i]);
 	}
 	return ok;
@@ -1488,20 +1507,17 @@ done:
 
 typedef struct metadata_fixture {
 	fixture audio;
-	HANDLE mapping;
+	void *mapping;
 	lm_obs_metadata *metadata;
 } metadata_fixture;
 
 static bool metadata_open(metadata_fixture *f, unsigned slot)
 {
-	if (!fixture_open(&f->audio) || !writer_open(&f->audio, (DWORD)RING_BYTES) || !warm_up(&f->audio))
+	if (!fixture_open(&f->audio) || !writer_open(&f->audio, RING_BYTES) || !warm_up(&f->audio))
 		return false;
 	wchar_t name[144];
 	swprintf(name, 144, L"%ls.Metadata", f->audio.ring_name);
-	f->mapping = CreateFileMappingW(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, LM_OBS_METADATA_BYTES, name);
-	if (!f->mapping)
-		return false;
-	f->metadata = MapViewOfFile(f->mapping, FILE_MAP_ALL_ACCESS, 0, 0, LM_OBS_METADATA_BYTES);
+	f->metadata = test_map(&f->mapping, name, LM_OBS_METADATA_BYTES, TEST_CREATE);
 	if (!f->metadata)
 		return false;
 	lm_obs_metadata *m = f->metadata;
@@ -1515,7 +1531,7 @@ static bool metadata_open(metadata_fixture *f, unsigned slot)
 	m->stream_epoch = 1;
 	m->state = LM_OBS_PARTICIPANT_CONNECTED;
 	m->kind = LM_OBS_PARTICIPANT_WEB;
-	m->writer_pid = GetCurrentProcessId();
+	m->writer_pid = lm_obs_pid();
 	memcpy(m->nickname_utf8, "Guest", 6);
 	m->nickname_bytes = 5;
 	lm_obs_store_release(&m->sequence, 2);
@@ -1524,10 +1540,7 @@ static bool metadata_open(metadata_fixture *f, unsigned slot)
 
 static void metadata_close(metadata_fixture *f)
 {
-	if (f->metadata)
-		UnmapViewOfFile(f->metadata);
-	if (f->mapping)
-		CloseHandle(f->mapping);
+	test_close(f->mapping, f->metadata);
 	fixture_close(&f->audio);
 }
 
@@ -1541,7 +1554,7 @@ static bool test_metadata_snapshots(void)
 		CHECK(lm_connection_read_metadata(f[i].audio.connection, i + 1, &snapshot));
 		CHECK(snapshot.slot == i + 1 && snapshot.participant_id == i + 2);
 		CHECK(snapshot.sequence == 2 && snapshot.session == 77 && snapshot.stream_epoch == 1);
-		CHECK(snapshot.writer_pid == GetCurrentProcessId());
+		CHECK(snapshot.writer_pid == lm_obs_pid());
 		CHECK(snapshot.state == LM_OBS_PARTICIPANT_CONNECTED && snapshot.kind == LM_OBS_PARTICIPANT_WEB);
 		CHECK(snapshot.nickname_bytes == 5 && strcmp(snapshot.nickname_utf8, "Guest") == 0);
 		CHECK(!lm_connection_read_metadata(f[i].audio.connection, 2 - i, &snapshot));
@@ -1579,9 +1592,9 @@ static bool test_metadata_writer(void)
 	++f.metadata->writer_pid;
 	CHECK(!lm_connection_read_metadata(f.audio.connection, 1, &snapshot));
 	--f.metadata->writer_pid;
-	lm_obs_store_release(&f.audio.header->writer_pid, GetCurrentProcessId() + 1);
+	lm_obs_store_release(&f.audio.header->writer_pid, lm_obs_pid() + 1);
 	CHECK(!lm_connection_read_metadata(f.audio.connection, 1, &snapshot));
-	lm_obs_store_release(&f.audio.header->writer_pid, GetCurrentProcessId());
+	lm_obs_store_release(&f.audio.header->writer_pid, lm_obs_pid());
 	lm_obs_store_release(&f.audio.header->heartbeat_qpc, 0);
 	CHECK(!lm_connection_read_metadata(f.audio.connection, 1, &snapshot));
 	lm_obs_store_release(&f.audio.header->heartbeat_qpc, f.audio.now - 3 * TEST_QPC);
@@ -1602,7 +1615,7 @@ static bool test_metadata_empty(void)
 	lm_obs_metadata snapshot;
 	bool ok = true;
 	CHECK(fixture_open(&f.audio));
-	CHECK(writer_open(&f.audio, (DWORD)RING_BYTES));
+	CHECK(writer_open(&f.audio, RING_BYTES));
 	CHECK(warm_up(&f.audio));
 	/* A 0.15/0.16 writer has audio and no metadata. */
 	CHECK(!lm_connection_read_metadata(f.audio.connection, 1, &snapshot));
@@ -2071,8 +2084,12 @@ int main(int argc, char **argv)
 	run_test("invalid mapping metadata", test_invalid_mapping);
 	run_test("truncated mapping", test_short_mapping);
 	run_test("reader slot activity, reclamation and unload", test_reader_presence);
+#ifdef __APPLE__
+	run_test("a live writer owns its ring exclusively", test_writer_ownership);
+#else
 	run_test("readers mapping grants interactive users full access", test_presence_security);
 	run_test("audio continues when readers mapping access is denied", test_presence_optional);
+#endif
 	run_test("concurrent heartbeat and stale buffered audio", test_heartbeat_boundaries);
 	run_test("independent receivers sharing one process slot", test_independent_receivers);
 	run_test("independent master and peer connections use separate rings and reader slots", test_independent_connections);

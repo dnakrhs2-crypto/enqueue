@@ -33,7 +33,7 @@
     },
     "platformConfig": {
         "macos": {
-            "bundleId": "com.example.plugintemplate-for-obs"
+            "bundleId": "com.gomtwigim.livemix-obs"
         }
     },
     "name": "livemix-obs",

@@ -1,13 +1,20 @@
-#include "MixEngine.h"
 #include "ObsSender.h"
-#include "TestGainPlugin.h"
 #include "lm_obs_protocol.h"
+#if ! defined (LM_OBS_TEST_CORE_ONLY)
+ #include "MixEngine.h"
+ #include "TestGainPlugin.h"
+#endif
 
 #include <array>
 #include <thread>
-#include <sddl.h>
-#include <aclapi.h>
+#if JUCE_MAC
+ #include "lm_obs_mac.h"
+#else
+ #include <sddl.h>
+ #include <aclapi.h>
+#endif
 
+#if ! defined (LM_OBS_TEST_CORE_ONLY)
 namespace gocue::livemix
 {
 struct MixEngineTestAccess
@@ -15,6 +22,7 @@ struct MixEngineTestAccess
     static juce::CriticalSection& graphLock (MixEngine& engine) { return engine.lock; }
 };
 }
+#endif
 
 namespace gocue::tests
 {
@@ -29,19 +37,33 @@ namespace
     {
         Mapping (const juce::String& name, size_t bytes, bool create = false, bool readOnly = false)
         {
+           #if JUCE_MAC
+            const auto mode = bytes == sizeof (lm_obs_readers) && ! readOnly ? LM_OBS_PRESENCE
+                              : create ? LM_OBS_WRITE : LM_OBS_READ;
+            if (auto* mapping = lm_obs_mac_open (name.toWideCharPointer(), bytes, mode))
+            {
+                handle = mapping;
+                view = mapping->data;
+            }
+           #else
             const DWORD access = readOnly ? FILE_MAP_READ : FILE_MAP_READ | FILE_MAP_WRITE;
             handle = create ? CreateFileMappingW (INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, (DWORD) bytes, name.toWideCharPointer())
                             : OpenFileMappingW (access, FALSE, name.toWideCharPointer());
             if (handle != nullptr) view = MapViewOfFile (handle, access, 0, 0, bytes);
+           #endif
         }
+       #if JUCE_MAC
+        ~Mapping() { lm_obs_mac_close (handle); }
+       #else
         ~Mapping() { if (view != nullptr) UnmapViewOfFile (view); if (handle != nullptr) CloseHandle (handle); }
+       #endif
         lm_obs_ring_header* header() const { return static_cast<lm_obs_ring_header*> (view); }
         float* pcm() const { return reinterpret_cast<float*> (static_cast<char*> (view) + sizeof (lm_obs_ring_header)); }
-        HANDLE handle = nullptr;
+        void* handle = nullptr;
         void* view = nullptr;
     };
 
-    int64_t nowQpc() { LARGE_INTEGER now {}; QueryPerformanceCounter (&now); return now.QuadPart; }
+    int64_t nowQpc() { return lm_obs_ticks(); }
 }
 
 class LiveMixObsSenderTests : public juce::UnitTest
@@ -51,6 +73,22 @@ public:
 
     void runTest() override
     {
+       #if JUCE_MAC
+        beginTest ("a second sender cannot disable or overwrite a running sender");
+        {
+            const auto name = mappingName();
+            ObsSender owner (name), other (name);
+            owner.setEnabled (true);
+            other.setEnabled (true);
+            expect (owner.isEnabled() && ! other.isEnabled() && other.getError().isNotEmpty());
+            owner.writeSilence (480);
+            other.writeSilence (960);
+            Mapping ring (name, ringBytes, false, true);
+            expect (ring.view != nullptr);
+            if (ring.view != nullptr)
+                expectEquals (lm_obs_load_acquire (&ring.header()->write_frames), int64_t (480));
+        }
+       #else
         beginTest ("a denied readers mapping never prevents the audio ring from sending");
         {
             const auto testName = mappingName();
@@ -110,6 +148,7 @@ public:
             }
         }
 
+       #endif
         beginTest ("read-only mapping exposes the complete v1 header; OFF retains it and ON increments the epoch");
         {
             const auto testName = mappingName();
@@ -132,9 +171,8 @@ public:
                 expectEquals ((int) h->channels, LM_OBS_CHANNELS);
                 expectEquals ((int) h->capacity_frames, (int) LM_OBS_CAPACITY_FRAMES);
                 expectEquals (lm_obs_load_acquire (&h->sample_rate), int64_t (44100));
-                expectEquals (lm_obs_load_acquire (&h->writer_pid), int64_t (GetCurrentProcessId()));
-                LARGE_INTEGER frequency {}; QueryPerformanceFrequency (&frequency);
-                expectEquals (lm_obs_load_acquire (&h->qpc_frequency), int64_t (frequency.QuadPart));
+                expectEquals (lm_obs_load_acquire (&h->writer_pid), int64_t (lm_obs_pid()));
+                expectEquals (lm_obs_load_acquire (&h->qpc_frequency), lm_obs_frequency());
                 const auto epoch = lm_obs_load_acquire (&h->epoch);
                 expect (epoch > 0);
                 const std::array<float, 3> left { 0.2f, 0.3f, 0.4f }, right { -0.1f, -0.2f, -0.3f };
@@ -142,7 +180,7 @@ public:
                 expectEquals (lm_obs_load_acquire (&h->write_frames), int64_t (3));
                 expectEquals (lm_obs_load_acquire ((const volatile int64_t*) h->reserved), int64_t (3));
                 const auto beat = lm_obs_load_acquire (&h->heartbeat_qpc);
-                expect (beat > 0 && nowQpc() - beat < frequency.QuadPart / 2);
+                expect (beat > 0 && nowQpc() - beat < lm_obs_frequency() / 2);
                 for (int i = 0; i < 3; ++i)
                 {
                     expectEquals (ring.pcm()[i * 2], left[(size_t) i]);
@@ -168,6 +206,7 @@ public:
             }
         }
 
+       #if ! defined (LM_OBS_TEST_CORE_ONLY)
         beginTest ("busy graph renders three unequal blocks of OBS silence without stalling the audio clock");
         {
             const auto testName = mappingName();
@@ -208,29 +247,38 @@ public:
             }
         }
 
+       #endif
         beginTest ("a surviving OBS handle preserves the old epoch and reader slots across sender restarts");
         {
             const auto testName = mappingName();
+           #if JUCE_MAC
+            auto initial = std::make_unique<Mapping> (testName, ringBytes, true);
+            expect (initial->view != nullptr);
+            if (initial->view != nullptr) lm_obs_store_release (&initial->header()->epoch, 81);
+            Mapping oldRing (testName, ringBytes, false, true), readers (testName + ".Readers", sizeof (lm_obs_readers), true);
+            initial.reset(); // OBS pins the read-only view while the exclusive writer restarts.
+           #else
             Mapping oldRing (testName, ringBytes, true), readers (testName + ".Readers", sizeof (lm_obs_readers), true);
+            if (oldRing.view != nullptr) lm_obs_store_release (&oldRing.header()->epoch, 81);
+           #endif
             expect (oldRing.view != nullptr && readers.view != nullptr);
             if (oldRing.view != nullptr && readers.view != nullptr)
             {
-                lm_obs_store_release (&oldRing.header()->epoch, 81);
                 auto* presence = static_cast<lm_obs_readers*> (readers.view);
                 presence->magic = LM_OBS_MAGIC; presence->protocol_major = LM_OBS_PROTOCOL_MAJOR;
                 presence->slot_count = LM_OBS_MAX_READERS;
-                lm_obs_store_release (&presence->slot[3].pid, GetCurrentProcessId());
+                lm_obs_store_release (&presence->slot[3].pid, lm_obs_pid());
                 lm_obs_store_release (&presence->slot[3].heartbeat_qpc, nowQpc());
                 {
                     ObsSender sender (testName);
-                    sender.setReaderProcessCheck ([] (juce::uint32 pid) { return pid == GetCurrentProcessId(); });
+                    sender.setReaderProcessCheck ([] (juce::uint32 pid) { return pid == lm_obs_pid(); });
                     sender.setEnabled (true);
                     expectEquals (lm_obs_load_acquire (&oldRing.header()->epoch), int64_t (82));
                     expect (sender.readerState() == ObsSender::ReaderState::connected);
                     sender.writeSilence (9);
                 }
                 ObsSender restarted (testName);
-                restarted.setReaderProcessCheck ([] (juce::uint32 pid) { return pid == GetCurrentProcessId(); });
+                restarted.setReaderProcessCheck ([] (juce::uint32 pid) { return pid == lm_obs_pid(); });
                 restarted.setEnabled (true);
                 expectEquals (lm_obs_load_acquire (&oldRing.header()->epoch), int64_t (83));
                 expectEquals (lm_obs_load_acquire (&oldRing.header()->write_frames), int64_t (0));
@@ -248,7 +296,7 @@ public:
             if (readers.view != nullptr)
             {
                 auto& slot = static_cast<lm_obs_readers*> (readers.view)->slot[0];
-                lm_obs_store_release (&slot.pid, GetCurrentProcessId());
+                lm_obs_store_release (&slot.pid, lm_obs_pid());
                 for (const auto beat : { int64_t (0), nowQpc() })
                 {
                     lm_obs_store_release (&slot.heartbeat_qpc, beat);
@@ -257,6 +305,7 @@ public:
             }
         }
 
+       #if JUCE_WINDOWS
         beginTest ("the native identity check accepts a live OBS64.EXE and rejects it after exit");
         {
             const auto directory = juce::File::createTempFile ("-obs-process");
@@ -297,30 +346,31 @@ public:
             expect (directory.deleteRecursively());
         }
 
+       #endif
         beginTest ("presence distinguishes idle plugins, pulling readers and dead processes");
         {
             const auto testName = mappingName();
             ObsSender sender (testName); sender.setEnabled (true);
-            sender.setReaderProcessCheck ([] (juce::uint32 pid) { return pid == GetCurrentProcessId(); });
+            sender.setReaderProcessCheck ([] (juce::uint32 pid) { return pid == lm_obs_pid(); });
             Mapping readers (testName + ".Readers", sizeof (lm_obs_readers));
             expect (readers.view != nullptr);
             if (readers.view != nullptr)
             {
                 auto& slot = static_cast<lm_obs_readers*> (readers.view)->slot[0];
                 expect (sender.readerState() == ObsSender::ReaderState::none);
-                lm_obs_store_release (&slot.pid, GetCurrentProcessId());
+                lm_obs_store_release (&slot.pid, lm_obs_pid());
                 expect (sender.readerState() == ObsSender::ReaderState::idle);
                 lm_obs_store_release (&slot.heartbeat_qpc, nowQpc());
                 expect (sender.readerState() == ObsSender::ReaderState::connected);
-                LARGE_INTEGER frequency {}; QueryPerformanceFrequency (&frequency);
-                lm_obs_store_release (&slot.heartbeat_qpc, nowQpc() - 3 * frequency.QuadPart);
+                lm_obs_store_release (&slot.heartbeat_qpc, nowQpc() - 3 * lm_obs_frequency());
                 expect (sender.readerState() == ObsSender::ReaderState::idle);
                 auto& active = static_cast<lm_obs_readers*> (readers.view)->slot[1];
-                lm_obs_store_release (&active.pid, GetCurrentProcessId());
+                lm_obs_store_release (&active.pid, lm_obs_pid());
                 lm_obs_store_release (&active.heartbeat_qpc, nowQpc());
                 expect (sender.readerState() == ObsSender::ReaderState::connected); // an earlier idle slot cannot hide it
                 lm_obs_store_release (&active.pid, 0);
                 sender.setReaderProcessCheck ({});
+               #if JUCE_WINDOWS
                 // Hold a finished process handle so Windows cannot reuse its pid during this assertion.
                 wchar_t systemPath[MAX_PATH] {}; GetSystemDirectoryW (systemPath, MAX_PATH);
                 const auto executable = juce::String (systemPath) + "\\cmd.exe";
@@ -340,6 +390,7 @@ public:
                     expect (sender.readerState() == ObsSender::ReaderState::none);
                     CloseHandle (process.hThread); CloseHandle (process.hProcess);
                 }
+               #endif
             }
         }
 

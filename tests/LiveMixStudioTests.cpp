@@ -6,7 +6,7 @@
 #include "CollabTransport.h"
 #include "TestGainPlugin.h"
 #include "livemix017/r5/RecorderChecks.h"
-#include "lm_obs_protocol.h"
+#include "LiveMixObsTestMapping.h"
 #include <cstring>
 #include <set>
 #include <windows.h>
@@ -138,12 +138,7 @@ struct RecordingSession
 
 struct ObsRing
 {
-    explicit ObsRing (const juce::String& name)
-    {
-        handle = OpenFileMappingW (FILE_MAP_READ, FALSE, name.toWideCharPointer());
-        if (handle) header = static_cast<const lm_obs_ring_header*> (MapViewOfFile (handle, FILE_MAP_READ, 0, 0, 0));
-    }
-    ~ObsRing() { if (header) UnmapViewOfFile (header); if (handle) CloseHandle (handle); }
+    explicit ObsRing (const juce::String& name) : mapping (name) {}
     bool silent() const
     {
         if (! header) return false;
@@ -151,8 +146,8 @@ struct ObsRing
         const auto* pcm = reinterpret_cast<const float*> (reinterpret_cast<const char*> (header) + header->data_offset);
         return n > 0 && std::all_of (pcm, pcm + 2 * std::min<int64_t> (n, LM_OBS_CAPACITY_FRAMES), [] (float v) { return v == 0; });
     }
-    HANDLE handle = nullptr;
-    const lm_obs_ring_header* header = nullptr;
+    ObsTestMapping mapping;
+    const lm_obs_ring_header* header = static_cast<const lm_obs_ring_header*> (mapping.data);
 };
 // The split device's staging pair before its independent output callback, exercised offline.
 template <typename Tag, typename Tag::Type field> struct Field { friend typename Tag::Type member (Tag) { return field; } };

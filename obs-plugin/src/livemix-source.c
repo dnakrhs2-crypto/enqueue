@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "livemix-obs.h"
 #include "source-names.h"
+#include "worker.h"
 #include <util/platform.h>
 #include <util/dstr.h>
 
@@ -18,10 +19,10 @@ typedef struct livemix_source {
 	lm_receiver *receiver;
 	lm_connection *connection;
 	unsigned slot; /* 0 master, 1/2 collab partner */
-	HANDLE thread;
-	volatile LONG stop;
+	lm_thread thread;
+	lm_flag stop;
 	uint64_t name_last_poll; /* Video thread only. */
-	volatile LONG name_task_pending;
+	lm_flag name_task_pending;
 	uint64_t name_empty_since; /* UI thread only; never persisted across OBS runs. */
 	lm_source_name_state name_state; /* Initialized and changed only by UI name tasks. */
 	float left[LM_SOURCE_MAX_FRAMES], right[LM_SOURCE_MAX_FRAMES];
@@ -107,7 +108,7 @@ static void peer_source_name_task(void *opaque)
 	if (s) {
 		if (!obs_source_removed(source))
 			peer_source_update_name(s);
-		InterlockedExchange(&s->name_task_pending, 0);
+		lm_flag_exchange(&s->name_task_pending, 0);
 	}
 	obs_source_release(source);
 }
@@ -120,7 +121,7 @@ static void peer_source_tick(void *data, float seconds)
 	if (now - s->name_last_poll < LM_NAME_POLL_NS)
 		return;
 	s->name_last_poll = now;
-	if (obs_source_removed(s->source) || InterlockedCompareExchange(&s->name_task_pending, 1, 0))
+	if (obs_source_removed(s->source) || lm_flag_exchange(&s->name_task_pending, 1))
 		return;
 	/* OBS ticks audio-only sources too. Only the UI task reads metadata and
 	 * changes names/private settings; queued work holds no source or instance pointer.
@@ -133,13 +134,16 @@ static uint64_t frames_to_ns(uint64_t frames, uint32_t rate)
 	return (frames / rate) * LM_NANOSECONDS + (frames % rate) * LM_NANOSECONDS / rate;
 }
 
-static DWORD WINAPI source_worker(void *opaque)
+static LM_THREAD_RESULT source_worker(void *opaque)
 {
+#ifdef __APPLE__
+	pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+#endif
 	livemix_source *s = opaque;
 	uint32_t rate = 0;
 	uint64_t t0 = os_gettime_ns(), sent = 0;
 	bool connected = false;
-	while (!InterlockedCompareExchange(&s->stop, 0, 0)) {
+	while (!lm_flag_get(&s->stop)) {
 		audio_t *obs_audio = obs_get_audio();
 		uint32_t current_rate = obs_audio ? audio_output_get_sample_rate(obs_audio) : 0;
 		if (current_rate < 8000 || current_rate > 384000) {
@@ -154,7 +158,7 @@ static DWORD WINAPI source_worker(void *opaque)
 		uint32_t frames = rate / 100;
 		uint64_t deadline = t0 + frames_to_ns(sent + frames, rate);
 		os_sleepto_ns(deadline);
-		if (InterlockedCompareExchange(&s->stop, 0, 0))
+		if (lm_flag_get(&s->stop))
 			break;
 		uint64_t now = os_gettime_ns();
 		if (now > deadline && now - deadline > LM_NANOSECONDS / 10) {
@@ -213,9 +217,8 @@ static void source_destroy(void *data)
 	if (!s)
 		return;
 	if (s->thread) {
-		InterlockedExchange(&s->stop, 1);
-		WaitForSingleObject(s->thread, INFINITE);
-		CloseHandle(s->thread);
+		lm_flag_exchange(&s->stop, 1);
+		lm_join_thread(s->thread);
 	}
 	lm_receiver_destroy(s->receiver);
 	lm_source_name_state_free(&s->name_state);
@@ -234,7 +237,7 @@ static void *source_create_for_connection(obs_source_t *source, lm_connection *c
 	uint32_t rate = audio ? audio_output_get_sample_rate(audio) : 48000;
 	s->receiver = lm_receiver_create(connection, rate);
 	if (s->receiver)
-		s->thread = CreateThread(NULL, 0, source_worker, s, 0, NULL);
+		s->thread = lm_start_thread(source_worker, s);
 	if (!s->thread) {
 		source_destroy(s);
 		return NULL;
