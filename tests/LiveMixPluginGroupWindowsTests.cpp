@@ -6,6 +6,8 @@
 
 #if JUCE_WINDOWS
  #include <windows.h>
+#elif JUCE_MAC
+ #include <CoreFoundation/CoreFoundation.h>
 #endif
 
 namespace gocue::tests
@@ -46,6 +48,23 @@ namespace
         TemporaryFolder() { path.createDirectory(); }
         ~TemporaryFolder() { path.deleteRecursively(); }
     };
+
+    template <typename Predicate>
+    bool waitForWindowState (Predicate matches)
+    {
+       #if JUCE_MAC
+        // AppKit completes ordering, miniaturisation and restoration on the main run loop.
+        const auto deadline = juce::Time::getMillisecondCounterHiRes() + 3000.0;
+        while (! matches() && juce::Time::getMillisecondCounterHiRes() < deadline)
+            CFRunLoopRunInMode (kCFRunLoopDefaultMode, 0.02, false);
+       #endif
+        return matches();
+    }
+
+    bool hasMinimisedState (juce::DocumentWindow& window, bool minimised)
+    {
+        return waitForWindowState ([&] { return window.isMinimised() == minimised; });
+    }
 
     PluginEditorWindow* editorFor (const juce::AudioPluginInstance& plugin)
     {
@@ -395,6 +414,9 @@ public:
             host.setContentNonOwned (rig.main.get(), true);
             host.setVisible (true);
             host.setMinimised (true);
+           #if JUCE_MAC
+            expect (hasMinimisedState (host, true));
+           #endif
             rig.press();
             expect (host.isMinimised());
             auto* window = editorFor (first);
@@ -404,9 +426,9 @@ public:
                 rig.press();
                 expect (editorFor (first) == window);
                 window->setMinimised (true);
-                expect (window->isMinimised());
+                expect (hasMinimisedState (*window, true));
                 rig.press();
-                expect (editorFor (first) == window && ! window->isMinimised());
+                expect (editorFor (first) == window && hasMinimisedState (*window, false));
                 expect (rig.windows().closeByUser (second));
                 host.setVisible (false);
                 rig.press();
@@ -586,12 +608,18 @@ public:
             expect (editorFor (first) == firstWindow && editorFor (second) == secondWindow);
             rig.active = nullptr;
             expect (! rig.windows().isInFront (first));   // the test predicate overrides the OS Z order too
-            if (firstWindow != nullptr) firstWindow->setMinimised (true);
+            if (firstWindow != nullptr)
+            {
+                firstWindow->setMinimised (true);
+               #if JUCE_MAC
+                expect (hasMinimisedState (*firstWindow, true));
+               #endif
+            }
             expect (rig.windows().closeByUser (second));
             windowResult (rig, { 1, {}, {} }, true, 2);
             expectEquals (rig.foregroundInputs, 3);
             expect (editorFor (first) == firstWindow);
-            if (firstWindow != nullptr) expect (! firstWindow->isMinimised());
+            if (firstWindow != nullptr) expect (hasMinimisedState (*firstWindow, false));
             expect (rig.windows().closeByUser (second));
             windowResult (rig, { 1, rig.mic(), false }, false, 1);
             windowResult (rig, { 1, {}, false }, false, 0);
@@ -723,6 +751,30 @@ public:
                 expect (dynamic_cast<juce::GenericAudioProcessorEditor*> (window->getContentComponent()) != nullptr);
             expect (windows.closeByUser (plugin));
             expectEquals (hiddenStaticPopupCount(), before);
+        }
+       #elif JUCE_MAC
+        beginTest ("fixed and resizable group editors return to the front after minimisation");
+        {
+            for (const bool resizable : { false, true })
+            {
+                WindowPlugin plugin;
+                plugin.resizable = resizable;
+                PluginWindowManager windows;
+                windows.openInForeground (plugin, "Group editor");
+                auto* window = editorFor (plugin);
+                expect (window != nullptr);
+                if (window == nullptr) continue;
+                const auto inFront = [&] { return windows.isInUse (plugin) && windows.isInFront (plugin); };
+                expect (waitForWindowState (inFront));
+                window->setMinimised (true);
+                expect (hasMinimisedState (*window, true));
+                expect (! windows.isInUse (plugin) && ! windows.isInFront (plugin));
+                windows.openInForeground (plugin, "Group editor");
+                expect (editorFor (plugin) == window && hasMinimisedState (*window, false));
+                expect (waitForWindowState (inFront));
+                expect (! window->isAlwaysOnTop());
+                expect (windows.closeByUser (plugin));
+            }
         }
        #endif
 

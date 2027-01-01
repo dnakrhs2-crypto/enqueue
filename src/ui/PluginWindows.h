@@ -27,7 +27,17 @@ public:
     const juce::AudioPluginInstance& getPlugin() const noexcept { return plugin; }
     void closeButtonPressed() override;
 
+   #if JUCE_MAC
+    void orderFrontOnMac (bool focusIfActive);
+    bool isInFrontOnMac() const;
+   #endif
+
 private:
+   #if JUCE_MAC
+    void visibilityChanged() override;
+    bool raiseAfterRestore = false;
+   #endif
+
     juce::AudioPluginInstance& plugin;
     std::function<void (PluginEditorWindow&)> onClose;
 

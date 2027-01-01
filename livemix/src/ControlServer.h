@@ -20,8 +20,9 @@ public:
         bool enabled = false;
         int preferredPort = ControlSocket::preferredPort;
         juce::String appVersion;       // empty uses this target's application version
-        juce::File discoveryDirectory; // empty -> %APPDATA%/LiveMix/control; otherwise the exact directory
-        juce::File logDirectory;       // empty -> %APPDATA%/LiveMix/logs; tests use an isolated directory
+        juce::File discoveryDirectory; // empty -> LiveMix profile/control; otherwise the exact directory
+        juce::File logDirectory;       // empty -> LiveMix profile/logs
+        void useDefaultDirectories();
     };
     struct Status
     {

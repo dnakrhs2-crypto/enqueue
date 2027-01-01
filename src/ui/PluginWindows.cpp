@@ -39,14 +39,19 @@ namespace
     };
    #endif
 
-    void claimForeground (PluginEditorWindow& window)
+    void bringEditorToFront (PluginEditorWindow& window, bool fromGroup)
     {
        #if JUCE_WINDOWS
-        if (auto* peer = window.getPeer())
-            SetForegroundWindow ((HWND) peer->getNativeHandle());
+        if (fromGroup)
+            if (auto* peer = window.getPeer())
+                SetForegroundWindow ((HWND) peer->getNativeHandle());
+       #elif JUCE_MAC
+        if (fromGroup)
+            return window.orderFrontOnMac (true);
        #else
-        juce::ignoreUnused (window);
+        juce::ignoreUnused (fromGroup);
        #endif
+        window.toFront (true);
     }
 
     bool hasReachableTitleBar (PluginEditorWindow& window, juce::Point<int> position)
@@ -105,9 +110,7 @@ PluginEditorWindow::PluginEditorWindow (juce::AudioPluginInstance& p, const juce
     if (placeWindow)
         placeWindow (*this);
     setVisible (true);
-    if (activateFromHotkey)
-        claimForeground (*this);
-    toFront (true);
+    bringEditorToFront (*this, activateFromHotkey);
 }
 
 PluginEditorWindow::~PluginEditorWindow()
@@ -179,6 +182,8 @@ bool PluginWindowManager::isInUse (const juce::AudioPluginInstance& plugin) cons
             return true;
     }
     return false;
+   #elif JUCE_MAC
+    return window->isInFrontOnMac();
    #else
     return window->isActiveWindow();
    #endif
@@ -215,6 +220,8 @@ void PluginWindowManager::raiseWithoutActivating (juce::AudioPluginInstance& plu
         constexpr UINT flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
         SetWindowPos (handle, HWND_TOPMOST, 0, 0, 0, 0, flags);
         SetWindowPos (handle, HWND_NOTOPMOST, 0, 0, 0, 0, flags);
+       #elif JUCE_MAC
+        window->orderFrontOnMac (false);
        #else
         window->toFront (false);
        #endif
@@ -243,9 +250,7 @@ void PluginWindowManager::openWindow (juce::AudioPluginInstance& plugin, const j
     if (auto* window = findWindow (plugin))
     {
         window->setName (title);
-        if (activateFromHotkey)
-            claimForeground (*window);
-        window->toFront (true);
+        bringEditorToFront (*window, activateFromHotkey);
         return;
     }
 

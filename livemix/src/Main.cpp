@@ -288,8 +288,7 @@ public:
         ControlServer::Options controlOptions;
         controlOptions.enabled = settings->getExternalControlEnabled();
         controlOptions.appVersion = getApplicationVersion();
-        controlOptions.discoveryDirectory = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
-                                                .getChildFile ("LiveMix/control");
+        controlOptions.useDefaultDirectories();
         controlServer->start (std::move (controlOptions));
 
         // in the window, not a modal alert: a modal would freeze the frame (no resizing) and the mic buttons until

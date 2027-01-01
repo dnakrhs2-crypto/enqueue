@@ -19,6 +19,12 @@
   #define NOMINMAX
  #endif
  #include <windows.h>
+#elif JUCE_MAC
+ #include <CoreFoundation/CoreFoundation.h>
+ #include <sys/ioctl.h>
+ #include <sys/socket.h>
+ #include <sys/stat.h>
+ #include <unistd.h>
 #endif
 
 namespace gocue::tests
@@ -51,6 +57,12 @@ namespace
                     DispatchMessageW (&message);
                 }
             }
+           #elif JUCE_MAC
+            // JUCE's callAsync and Timer share a source on the main CFRunLoop.
+            if (pump)
+                for (int i = 0; i < 32 && now() < deadline; ++i)
+                    if (CFRunLoopRunInMode (kCFRunLoopDefaultMode, 0, true) != kCFRunLoopRunHandledSource)
+                        break;
            #else
             juce::ignoreUnused (pump);
            #endif
@@ -64,6 +76,15 @@ namespace
     std::string wire (const juce::var& value) { return juce::JSON::toString (value, true).toStdString() + "\n"; }
     juce::var readDiscovery (const juce::File& directory) { return juce::JSON::parse (directory.getChildFile ("discovery.json").loadFileAsString()); }
 
+   #if JUCE_MAC
+    bool privateFile (const juce::File& file)
+    {
+        struct stat info {};
+        return ::stat (file.getFullPathName().toRawUTF8(), &info) == 0 && S_ISREG (info.st_mode)
+            && info.st_uid == ::geteuid() && (info.st_mode & 0777) == 0600;
+    }
+   #endif
+
     struct Client
     {
         explicit Client (int receiveBytes = 65536) : socket (juce::SocketOptions().withReceiveBufferSize (receiveBytes)) {}
@@ -75,7 +96,16 @@ namespace
         bool eof = false, malformed = false;
         int readSize = 4096;
 
-        bool open (int port) { return port > 0 && socket.connect ("127.0.0.1", port, 500); }
+        bool open (int port)
+        {
+            if (port <= 0 || ! socket.connect ("127.0.0.1", port, 500)) return false;
+           #if JUCE_MAC
+            const int on = 1;
+            return ::setsockopt (socket.getRawSocketHandle(), SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof (on)) == 0;
+           #else
+            return true;
+           #endif
+        }
         bool send (const std::string& text, size_t chunk = 4096)
         {
             size_t sent = 0;
@@ -1079,16 +1109,30 @@ void ControlServerTests::framingAndSlowReader()
         if (! start (f)) return;
         Client slow (512), healthy;
         if (! authenticate (f, slow) || ! authenticate (f, healthy)) return;
-        const auto began = now();
-        // Fill the initial Windows TCP receive window as well as the sender's kernel buffer. A single 60 KiB
-        // frame can be accepted entirely by TCP even with SO_RCVBUF=512; that is real send progress, not a stall.
-        // Four frames remain below the application's 256 KiB FIFO limit, isolating the two-second timeout.
-        for (const auto* letter : { "s", "t", "u", "v" })
+        constexpr int payload = 60000;
+        const auto publish = [&] (const char* letter)
         {
-            const auto channelName = juce::String::repeatedString (letter, 60000);
+            const auto channelName = juce::String::repeatedString (letter, payload);
             f.document.renameChannel (f.channel(), channelName);
             expectEquals (healthy.take ("stateDelta")["changes"]["channels"][0]["name"].toString(), channelName);
+        };
+       #if JUCE_MAC
+        // macOS grows the loopback receive window even with SO_RCVBUF=512. Measure without
+        // draining it. Leave two frames outstanding, well below the 256 KiB application FIFO.
+        for (int sent = 1; sent <= 32; ++sent)
+        {
+            publish (sent % 2 == 0 ? "s" : "t");
+            int unread = 0;
+            expect (::ioctl (slow.socket.getRawSocketHandle(), FIONREAD, &unread) == 0);
+            if (sent * payload - unread >= 2 * payload) break;
         }
+        const auto began = now();
+       #else
+        const auto began = now();
+        // Fill the initial Windows TCP receive window as well as the sender's kernel buffer.
+        // Four frames remain below the application's 256 KiB FIFO limit, isolating the two-second timeout.
+        for (const auto* letter : { "s", "t", "u", "v" }) publish (letter);
+       #endif
         for (int id = 2; id <= 6; ++id)
         {
             expect (healthy.send (healthy.ping (id)));
@@ -1097,6 +1141,10 @@ void ControlServerTests::framingAndSlowReader()
         }
         expect (until ([&] { return f.server->getStatus().connectedCount == 1; }, 1000), "Slow reader must be isolated");
         expect (now() - began >= 2000 && now() - began < 4000);
+       #if JUCE_MAC
+        expect (until ([&] { return f.options.logDirectory.getChildFile ("control.log").loadFileAsString()
+                                 .contains ("code=SLOW_CLIENT"); }));
+       #endif
         expect (f.server->getStatus().enabled);
         expect (healthy.send (healthy.toggle (7, f.channel())));
         expectEquals (healthy.take ("ack", "7")["type"].toString(), juce::String ("ack"));
@@ -1152,13 +1200,23 @@ void ControlServerTests::discoveryAndPorts()
         expectEquals ((int) discovery["schemaVersion"], 1); expectEquals ((int) discovery["leaseMs"], 15000);
         expectEquals (discovery["app"].toString(), juce::String ("LiveMix"));
         expectEquals (discovery["appVersion"].toString(), juce::String ("0.5.3"));
-        expect ((juce::int64) discovery["pid"] > 0); expect (discovery["updatedAt"].toString().endsWithChar ('Z'));
+       #if JUCE_MAC
+        expectEquals ((juce::int64) discovery["pid"], (juce::int64) ::getpid());
+        expect (privateFile (f.directory.getChildFile ("discovery.json")));
+       #else
+        expect ((juce::int64) discovery["pid"] > 0);
+       #endif
+        expect (discovery["updatedAt"].toString().endsWithChar ('Z'));
         logMessage ("Verified 127.0.0.1:49721 collision -> 127.0.0.1:" + juce::String (status.port)
                     + "; discovery port matches (preferred port held by " + (held ? juce::String ("test") : juce::String ("existing listener")) + ")");
         Client c; expect (authenticate (f, c));
         const auto beforeHeartbeat = (juce::int64) readDiscovery (f.directory)["heartbeat"];
         expect (until ([&] { return (juce::int64) readDiscovery (f.directory)["heartbeat"] > beforeHeartbeat; }, 5500, false));
         expectEquals (readDiscovery (f.directory)["state"].toString(), juce::String ("ready"));
+       #if JUCE_MAC
+        expect (privateFile (f.directory.getChildFile ("discovery.json")));
+        expect (readDiscovery (f.directory)["token"].toString() == discovery["token"].toString());
+       #endif
         f.server->stop();
         auto stopped = readDiscovery (f.directory);
         expectEquals (stopped["state"].toString(), juce::String ("stopped"));
@@ -1206,7 +1264,8 @@ void ControlServerTests::discoveryAndPorts()
             while (! done)
             {
                 const auto json = readDiscovery (f.directory);
-                if (! json.isObject() || (int) json["schemaVersion"] != 1 || json["state"].toString() != "disabled") ++invalidReads;
+                if (! json.isObject() || (int) json["schemaVersion"] != 1 || json["state"].toString() != "disabled"
+                    || json.hasProperty ("token") || json.hasProperty ("port")) ++invalidReads;
                 ++reads;
                 juce::Thread::sleep (1);
             }
@@ -1218,6 +1277,8 @@ void ControlServerTests::discoveryAndPorts()
         expect (until ([&] { return readDiscovery (f.directory)["appVersion"].toString() == "79"; }));
         done = true; reader.join(); publisher.stop (status);
         expect (reads.load() > 0 && writes.load() > 2); expectEquals (invalidReads.load(), 0); expectEquals (failures.load(), 0);
+        logMessage ("Verified discovery writes=" + juce::String (writes.load()) + " concurrent reads=" + juce::String (reads.load())
+                    + " invalid=" + juce::String (invalidReads.load()) + " failed writes=" + juce::String (failures.load()));
     }
     {
         Fixture f;
@@ -1495,6 +1556,9 @@ void ControlServerTests::logging()
         f.main->onExternalControlEnabled (false);
         expect (c.closed());
         f.server->stop();   // flush and join the log worker as in the application
+       #if JUCE_MAC
+        expect (privateFile (f.options.logDirectory.getChildFile ("control.log")));
+       #endif
         const auto log = f.options.logDirectory.getChildFile ("control.log").loadFileAsString();
         for (const auto* event : { "INFO start app=0.5.3 protocol=1", "INFO enable", "INFO disable", "INFO stop",
                                   "client_connected clients=1", "client_disconnected clients=0", "code=AUTH_FAILED count=1",
