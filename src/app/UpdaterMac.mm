@@ -1,5 +1,6 @@
 #include "app/Updater.h"
 
+#import <AppKit/AppKit.h>
 #import <DiskArbitration/DiskArbitration.h>
 #import <Sparkle/Sparkle.h>
 
@@ -35,7 +36,7 @@ bool needsMove (NSURL* bundle)
 
 // SPUUserDriver runs on the main thread. Keep Sparkle's UI and wrap only the
 // choices that can immediately send a quit event (including a resumed install).
-@interface LMUpdateDriver : SPUStandardUserDriver <SPUUpdaterDelegate>
+@interface LMUpdateDriver : SPUStandardUserDriver <SPUUpdaterDelegate, SPUStandardUserDriverDelegate>
 {
 @public
     gocue::Updater::Callbacks callbacks;
@@ -98,6 +99,41 @@ bool needsMove (NSURL* bundle)
                                    reply:state.stage == SPUUserUpdateStageInstalling ? [self askingBeforeInstall:reply] : reply];
 }
 
+// Sparkle keeps an offer found by the quiet check until the app is next activated.
+// The click that brings LiveMix back then raises the mixer window over the offer, so
+// show it here: at once while LiveMix is in front, otherwise just after that click.
+- (BOOL)supportsGentleScheduledUpdateReminders
+{
+    return YES;
+}
+
+- (BOOL)standardUserDriverShouldHandleShowingScheduledUpdate:(SUAppcastItem*)item andInImmediateFocus:(BOOL)immediateFocus
+{
+    return immediateFocus;
+}
+
+- (void)standardUserDriverWillHandleShowingUpdate:(BOOL)handledBySparkle forUpdate:(SUAppcastItem*)item
+                                            state:(SPUUserUpdateState*)state
+{
+    if (! handledBySparkle)
+        [self showOffer];
+}
+
+- (void)showOffer
+{
+    if (NSApp.active)
+        [self showUpdateInFocus];
+    else
+        [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(appReturned:)
+                                                   name:NSApplicationDidBecomeActiveNotification object:NSApp];
+}
+
+- (void)appReturned:(NSNotification*)notification
+{
+    [NSNotificationCenter.defaultCenter removeObserver:self name:NSApplicationDidBecomeActiveNotification object:NSApp];
+    [self performSelector:@selector(showOffer) withObject:nil afterDelay:0.3];
+}
+
 - (void)updaterWillRelaunchApplication:(SPUUpdater*)updater
 {
     // Sparkle sends the quit event. Do not quit from here or on willInstallUpdate:
@@ -153,7 +189,8 @@ void Updater::initialise (const juce::String&, const juce::String&, const juce::
         return;
     }
 
-    driver = [[LMUpdateDriver alloc] initWithHostBundle:bundle delegate:nil];
+    LMUpdateDriver* created = [LMUpdateDriver alloc];
+    driver = [created initWithHostBundle:bundle delegate:created];
     driver->callbacks = std::move (callbacks);
     updater = [[SPUUpdater alloc] initWithHostBundle:bundle applicationBundle:bundle userDriver:driver delegate:driver];
     NSError* error = nil;
