@@ -16,6 +16,11 @@ namespace gocue::livemix
 
 namespace
 {
+    juce::Result pluginReadError()
+    {
+        return juce::Result::fail (tr ("플러그인 설정을 읽지 못해 저장하지 않았습니다 (플러그인이 오류를 냈습니다). 다시 시도하거나 그 플러그인을 체인에서 빼세요."));
+    }
+
     std::map<juce::Uuid, std::vector<PluginSlotState>> pluginStates (const MixSession& session)
     {
         std::map<juce::Uuid, std::vector<PluginSlotState>> result;
@@ -164,6 +169,18 @@ juce::Result MixDocument::save (const juce::File& newFile)
     return save (newFile, nullptr);
 }
 
+#if JUCE_MAC
+juce::Result MixDocument::saveForUpdate (const juce::File& target)
+{
+    // Reading directly into session could replace some chains before another
+    // plugin fails. Keep the live edits and the document intact in that case.
+    pollPluginEdits();
+    std::optional<MixSession> captured;
+    checkPluginStates (&captured);
+    return captured ? save (target, &*captured) : pluginReadError();
+}
+#endif
+
 juce::Result MixDocument::save (const juce::File& newFile, const MixSession* captureForSave)
 {
     // the name is left exactly as it is: a session with none goes by whatever file it is saved into, and one the
@@ -184,7 +201,7 @@ juce::Result MixDocument::save (const juce::File& newFile, const MixSession* cap
             session.master.chain = captureForSave->master.chain;
         }
         else if (! engine.captureLivePluginStates (session))
-            return juce::Result::fail (tr ("플러그인 설정을 읽지 못해 저장하지 않았습니다 (플러그인이 오류를 냈습니다). 다시 시도하거나 그 플러그인을 체인에서 빼세요."));
+            return pluginReadError();
 
         session.sanitise();
         const auto result = session.save (newFile);

@@ -17,6 +17,7 @@
 namespace gocue
 {
 
+#if ! defined (GOCUE_HAS_SPARKLE)
 namespace
 {
     Updater::Callbacks storedCallbacks;
@@ -45,6 +46,12 @@ bool Updater::isAvailable()
 {
     return GOCUE_HAS_WINSPARKLE != 0 && isConfigured();
 }
+
+#if JUCE_MAC
+bool Updater::takeInstallRequest() { return false; }
+bool Updater::confirmInstallQuit() { return false; }
+#endif
+#endif
 
 juce::String Updater::getAppcastUrl()
 {
@@ -83,6 +90,7 @@ bool Updater::askOnMessageThread (std::function<void (std::function<void (bool)>
     return answer->proceed;
 }
 
+#if ! defined (GOCUE_HAS_SPARKLE)
 void Updater::initialise (const juce::String& companyName, const juce::String& appName,
                           const juce::String& version, Callbacks callbacks, const juce::String& registryPath,
                           const juce::String& language)
@@ -143,5 +151,6 @@ void Updater::shutdown()
 
     storedCallbacks = {};
 }
+#endif
 
 } // namespace gocue

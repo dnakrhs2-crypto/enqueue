@@ -72,10 +72,11 @@ public:
     void withSessionSecured (std::function<void()> action);
     /** Message thread: ask once before the installer runs; discarding waits for its shutdown request. */
     void askSaveBeforeUpdate (std::function<void (bool proceed)> reply);
+    bool isUpdateSavePending() const noexcept { return updateSavePending; }
     void applyUpdateDecisionBeforeQuit();
-    /** Quitting: the LiveMix session secured (withSessionSecured), then the recording session (its window asks when
-        it has unsaved changes, a take running stopped first) - then 'action'. A cancel anywhere stops there. */
-    void secureBeforeQuit (std::function<void()> action);
+    /** Secure the mix and recording before running 'action'. A cancel anywhere stops there.
+        On a Sparkle relaunch, keep declined edits until both documents allow the quit. */
+    void secureBeforeQuit (std::function<void()> action, bool installing = false);
     /** Shutdown's last save of the recording session, as saveIfDirty for the LiveMix one: only one with a file. */
     void saveRecordingIfDirty();
     /** The 레코딩 window (made on first use, kept hidden when closed). */
@@ -196,8 +197,11 @@ private:
     void showCollabWindow();
     void showRecordingWindow();   // 간단 레코딩 (the master card's button)
     void showStudioWindow();      // 레코딩 (the menu bar, right of 도움말)
+    void secureMixForUpdate (std::function<void (bool)> reply, bool quitting);
+    bool saveMixForUpdate (const MixSession* captured = nullptr);
     /** The update installer's question about the recording session, after the LiveMix one; as askSaveBeforeUpdate. */
     void askSaveRecordingBeforeUpdate (std::function<void (bool proceed)> reply);
+    bool updateBlocked() const;
     void showPluginGroups (const juce::Uuid& channelId);   // a mic channel's plugin groups (the card's button)
     void chooseDevice (const juce::String& name);
     void reopenIfStopped (const juce::String& name);
@@ -286,6 +290,9 @@ private:
     std::unique_ptr<juce::FileChooser> chooser;
     juce::Component::SafePointer<juce::AlertWindow> updateSaveDialog;
     bool updateSavePending = false, discardForUpdate = false, discardRecordingForUpdate = false;
+   #if JUCE_MAC
+    bool quittingForUpdate = false;
+   #endif
     // LiveMix has no app-wide TooltipWindow: each window owns one (it shows only its own window's tips), so every
     // setTooltip() of the main window - top bar, cards, drawers - shows through this
     juce::TooltipWindow tooltips { this, 700 };

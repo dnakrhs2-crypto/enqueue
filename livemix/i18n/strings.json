@@ -2982,6 +2982,12 @@
     "where": "livemix/src/ui/MainComponent.cpp:1197"
   },
   {
+    "ko": "LiveMix를 응용 프로그램 폴더로 옮긴 뒤 다시 열어 주세요.",
+    "en": "Move LiveMix to the Applications folder, then open it again.",
+    "ja": "LiveMixを「アプリケーション」フォルダに移動してから、もう一度開いてください。",
+    "where": "livemix/src/Main.cpp:342"
+  },
+  {
     "ko": "예",
     "en": "Yes",
     "ja": "はい",
