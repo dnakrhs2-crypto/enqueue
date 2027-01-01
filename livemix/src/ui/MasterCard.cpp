@@ -17,7 +17,7 @@ static int recordSlotWidth()
 MasterCard::MasterCard (MixDocument& doc) : document (doc)
 {
     badge.setText ("M", juce::dontSendNotification);
-    badge.setFont (juce::Font (juce::FontOptions (pt (14.0f), juce::Font::bold)));
+    badge.setFont (juce::Font (uiFontOptions (pt (14.0f), juce::Font::bold)));
     badge.setJustificationType (juce::Justification::centred);
     badge.setColour (juce::Label::backgroundColourId, Palette::text);
     badge.setColour (juce::Label::textColourId, Palette::background);
@@ -74,7 +74,7 @@ MasterCard::MasterCard (MixDocument& doc) : document (doc)
 
     styleCaption (latencyCaption, tr ("지연"));
     addAndMakeVisible (latencyCaption);
-    latencyValue.setFont (juce::Font (juce::FontOptions (pt (26.0f), juce::Font::bold)));
+    latencyValue.setFont (juce::Font (uiFontOptions (pt (26.0f), juce::Font::bold)));
     latencyValue.setText ("-", juce::dontSendNotification);
     addAndMakeVisible (latencyValue);
     styleCaption (latencyNote, "");
@@ -174,7 +174,7 @@ int MasterCard::obsToggleWidthFor (const juce::String& text) const
 {
     // Match LiveMixLookAndFeel::drawToggleButton: 18 px text at this row height, tick + left/right margins.
     const float size = juce::jmin (pt (15.0f), (float) obsRowHeight * 0.75f);
-    return juce::GlyphArrangement::getStringWidthInt (juce::Font (juce::FontOptions (size)), text)
+    return juce::GlyphArrangement::getStringWidthInt (juce::Font (uiFontOptions (size)), text)
            + juce::roundToInt (size * 1.1f) + 12;
 }
 

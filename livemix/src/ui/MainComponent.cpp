@@ -657,11 +657,25 @@ void MainComponent::resized()
     auto status = area.removeFromBottom (30);
     const bool narrowStatus = getWidth() < 700;   // portrait: a short tray hint, the rest of the line for the status
     const bool showTray = settings.getMinimiseToTray() && (! narrowStatus || (! settings.getCloseAsk() && settings.getCloseToTray()));
+   #if JUCE_MAC
+    statusRight.setText (showTray ? (narrowStatus ? tr ("최소화·닫기 → 메뉴 막대") : tr ("최소화하면 메뉴 막대에서 계속 동작합니다"))
+                                  : juce::String(), juce::dontSendNotification);
+   #else
     statusRight.setText (showTray ? (narrowStatus ? tr ("최소화·X → 트레이") : tr ("최소화하면 트레이에서 계속 동작합니다"))
                                   : juce::String(), juce::dontSendNotification);
+   #endif
     auto statusR = status.reduced (16, 0);
     statusR.removeFromRight (18);   // room for the grip
-    statusRight.setBounds (statusR.removeFromRight (narrowStatus ? 124 : statusR.getWidth() / 2));
+    int narrowWidth = 124;
+   #if JUCE_MAC
+    if (narrowStatus && showTray)
+    {
+        const auto width = juce::GlyphArrangement::getStringWidthInt (statusRight.getFont(), statusRight.getText())
+                         + statusRight.getBorderSize().getLeftAndRight();
+        narrowWidth = juce::jlimit (124, juce::jmax (124, statusR.getWidth() / 2), width);
+    }
+   #endif
+    statusRight.setBounds (statusR.removeFromRight (narrowStatus ? narrowWidth : statusR.getWidth() / 2));
     statusLeft.setBounds (statusR);
 
     if (cornerGrip != nullptr)
@@ -1231,8 +1245,12 @@ void MainComponent::timerCallback()
 bool MainComponent::saveIfDirty()
 {
     std::optional<MixSession> captured;
+   #if JUCE_MAC
+    if (! document.hasFile() || ! document.needsSaveWithPluginStates (captured))
+   #else
     document.checkPluginStates (&captured);
     if (! document.isDirty() || ! document.hasFile())
+   #endif
         return true;   // nothing to write
 
     const auto result = document.saveIfPossible (captured ? &*captured : nullptr);
@@ -1331,10 +1349,18 @@ bool MainComponent::keyPressed (const juce::KeyPress& key, juce::Component*)
     // the session shortcuts, wherever the focus is in the window (a text field lets them through)
     const auto mods = key.getModifiers();
 
+   #if JUCE_MAC
+    if (! mods.isCommandDown() || mods.isCtrlDown() || mods.isAltDown())
+   #else
     if (! mods.isCtrlDown() || mods.isAltDown())
+   #endif
         return false;
 
+   #if JUCE_MAC
+    const auto code = GlobalHotkeys::physicalKey (key).getKeyCode();
+   #else
     const auto code = key.getKeyCode();
+   #endif
 
     if (code == 'S' || code == 's')
     {
@@ -1643,9 +1669,13 @@ void MainComponent::withSessionSecured (std::function<void()> action)
 {
     document.pollPluginEdits();   // a knob turned since the last timer tick counts
     std::optional<MixSession> captured;
+   #if JUCE_MAC
+    if (! document.needsSaveWithPluginStates (captured))
+   #else
     document.checkPluginStates (&captured);
 
     if (! document.isDirty())
+   #endif
     {
         action();
         return;
@@ -1914,7 +1944,11 @@ juce::PopupMenu MainComponent::getMenuForIndex (int topLevelMenuIndex, const juc
     {
         juce::PopupMenu::Item item (text);
         item.itemID = id;
+       #if JUCE_MAC
+        item.shortcutKeyDescription = GlobalHotkeys::displayName (shortcut.replace ("Ctrl", "Command"));
+       #else
         item.shortcutKeyDescription = shortcut;
+       #endif
         return item;
     };
 
@@ -2060,7 +2094,11 @@ void MainComponent::renameSessionDialog()
 void MainComponent::showAbout()
 {
     juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "LiveMix " + juce::JUCEApplication::getInstance()->getApplicationVersion(),
+                                           #if JUCE_MAC
+                                            tr ("방송용 라이브 마이크 VST3 호스트\n곰튀김\n\nVST is a trademark of Steinberg Media Technologies GmbH."), tr ("확인"));
+                                           #else
                                             tr ("방송용 라이브 마이크 VST3 · VST2 호스트\n곰튀김\n\nVST is a trademark of Steinberg Media Technologies GmbH."), tr ("확인"));
+                                           #endif
 }
 
 void MainComponent::showBackupDialog()
@@ -2119,7 +2157,11 @@ void MainComponent::setHotkey (juce::StringArray& failures, int id, const juce::
     juce::String error;
 
     if (! hotkeys.set (id, juce::KeyPress::createFromDescription (description), error))
+       #if JUCE_MAC
+        failures.add (trf ("{0} 핫키({1}) 등록 실패: {2}", what, GlobalHotkeys::displayName (description), error));
+       #else
         failures.add (trf ("{0} 핫키({1}) 등록 실패: {2}", what, description, error));
+       #endif
 }
 
 void MainComponent::registerHotkeys()
@@ -2147,6 +2189,10 @@ void MainComponent::registerHotkeys()
 
 void MainComponent::registerTrackHotkeys()
 {
+   #if JUCE_MAC
+    if (capturingHotkey)
+        return; // the settings window restores all current tracks when capture ends
+   #endif
     auto failures = applyTrackHotkeys();
 
     if (failures == trackKeyFailures)
@@ -2446,6 +2492,9 @@ void MainComponent::showSettingsDialog()
                           {
                               if (safe == nullptr) return;
                               // the key being chosen must not fire its current action
+                             #if JUCE_MAC
+                              safe->capturingHotkey = capturing;
+                             #endif
                               if (capturing)
                                   for (int id = 1; id <= lastHotkeyId; ++id)
                                       safe->hotkeys.clear (id);

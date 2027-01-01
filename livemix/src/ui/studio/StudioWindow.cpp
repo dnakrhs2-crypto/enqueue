@@ -263,7 +263,7 @@ public:
         timeline.setBounds (r);
     }
 
-    bool keyPressed (const juce::KeyPress& key) override
+    bool keyPressed (const juce::KeyPress& eventKey) override
     {
         using Key = juce::KeyPress;
         constexpr int ctrl = juce::ModifierKeys::commandModifier, shift = juce::ModifierKeys::shiftModifier,
@@ -272,6 +272,11 @@ public:
         auto* focus = juce::Component::getCurrentlyFocusedComponent();
         if (dynamic_cast<juce::TextInputTarget*> (focus) || (focus && focus->findParentComponentOfClass<juce::TextEditor>()))
             return false;
+       #if JUCE_MAC
+        const auto key = GlobalHotkeys::physicalKey (eventKey);
+       #else
+        const auto& key = eventKey;
+       #endif
         if (key.getKeyCode() == Key::spaceKey && ! key.getModifiers().isAnyModifierKeyDown())
         {
             if (! std::exchange (spaceHeld, true))   // a held Space repeats: one toggle per press
@@ -421,7 +426,11 @@ public:
             juce::PopupMenu::Item i (text);
             i.itemID = id;
             i.isEnabled = free;
+           #if JUCE_MAC
+            i.shortcutKeyDescription = GlobalHotkeys::displayName (juce::String (shortcut).replace ("Ctrl", "Command"));
+           #else
             i.shortcutKeyDescription = shortcut;
+           #endif
             return i;
         };
 

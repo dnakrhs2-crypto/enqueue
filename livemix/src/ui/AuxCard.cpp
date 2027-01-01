@@ -22,7 +22,7 @@ AuxCard::AuxCard (MixDocument& doc, const juce::Uuid& id) : document (doc), auxI
     masterChip.setButtonText (tr ("마스터"));
     directChip.setButtonText (tr ("직접 출력"));
 
-    badge.setFont (juce::Font (juce::FontOptions (pt (12.5f), juce::Font::bold)));
+    badge.setFont (juce::Font (uiFontOptions (pt (12.5f), juce::Font::bold)));
     badge.setJustificationType (juce::Justification::centred);
     badge.setColour (juce::Label::textColourId, Palette::accent);
     badge.setColour (juce::Label::backgroundColourId, Palette::card2);
@@ -31,7 +31,7 @@ AuxCard::AuxCard (MixDocument& doc, const juce::Uuid& id) : document (doc), auxI
     addAndMakeVisible (badge);
 
     name.onRenamed = [this] (const juce::String& text) { document.renameAux (auxId, text); };
-    name.setTwoLineFont (juce::Font (juce::FontOptions (pt (13.0f), juce::Font::bold)));
+    name.setTwoLineFont (juce::Font (uiFontOptions (pt (13.0f), juce::Font::bold)));
     addAndMakeVisible (name);
 
     menuButton.setWantsKeyboardFocus (false);
@@ -95,7 +95,7 @@ AuxCard::AuxCard (MixDocument& doc, const juce::Uuid& id) : document (doc), auxI
             document.setAuxPan (auxId, panSlider.getValue());
     };
     addAndMakeVisible (panSlider);
-    panValue.setFont (juce::Font (juce::FontOptions (pt (20.0f), juce::Font::bold)));
+    panValue.setFont (juce::Font (uiFontOptions (pt (20.0f), juce::Font::bold)));
     panValue.setJustificationType (juce::Justification::centredRight);
     panValue.setMinimumHorizontalScale (1.0f);
     addAndMakeVisible (panValue);
@@ -379,7 +379,7 @@ void AuxCard::resized()
         auto captionRow = r.removeFromTop (26);
         const auto chipWidth = [] (const Chip& chip)
         {
-            const juce::Font font (juce::FontOptions (pt (13.0f), juce::Font::bold));   // Chip::paintButton's
+            const juce::Font font (uiFontOptions (pt (13.0f), juce::Font::bold));   // Chip::paintButton's
             return juce::jmax (58, juce::GlyphArrangement::getStringWidthInt (font, chip.getButtonText()) + 24);
         };
         stereoChip.setBounds (captionRow.removeFromRight (chipWidth (stereoChip)).reduced (0, 1));

@@ -247,7 +247,7 @@ private:
         g.setFont (captionFont());
         g.drawText (caption, r.removeFromTop (18), juce::Justification::centredLeft, true);
 
-        const juce::Font valueFont (juce::FontOptions (pt (valuePt), juce::Font::bold));
+        const juce::Font valueFont (uiFontOptions (pt (valuePt), juce::Font::bold));
         const int valueH = (int) std::ceil (valueFont.getHeight()) + 2;
         auto row = r.removeFromTop (valueH);
         g.setFont (valueFont);
@@ -268,7 +268,7 @@ private:
 
     static int valueRowHeight (float valuePt)
     {
-        return 18 + (int) std::ceil (juce::Font (juce::FontOptions (pt (valuePt), juce::Font::bold)).getHeight()) + 2;
+        return 18 + (int) std::ceil (juce::Font (uiFontOptions (pt (valuePt), juce::Font::bold)).getHeight()) + 2;
     }
 
     void paintReadouts (juce::Graphics& g, const LoudnessValue& m, const LoudnessValue& s, const LoudnessValue& i,
@@ -334,7 +334,7 @@ private:
         g.setColour (Palette::meterBg);
         g.fillRoundedRectangle (plot, 6.0f);
 
-        g.setFont (juce::Font (juce::FontOptions (pt (10.5f))));
+        g.setFont (juce::Font (uiFontOptions (pt (10.5f))));
 
         for (int db = (int) scaleMin; db <= (int) scaleMax; db += 10)
         {
@@ -416,7 +416,7 @@ private:
         g.setColour (Palette::dimText);
         g.setFont (captionFont());
         g.drawText (tr ("단기 라우드니스 (S)  ·  최근 3분"), plot.toNearestInt().reduced (10, 6), juce::Justification::topLeft, true);
-        g.setFont (juce::Font (juce::FontOptions (pt (10.5f))));
+        g.setFont (juce::Font (uiFontOptions (pt (10.5f))));
         g.drawText (tr ("3분 전"), axis.withX (area.getX()).withWidth (60), juce::Justification::centredLeft, false);
         g.drawText (tr ("지금"), axis.withLeft (area.getRight() - 60), juce::Justification::centredRight, false);
     }
@@ -465,7 +465,7 @@ private:
         }
 
         g.setColour (Palette::dimText);
-        g.setFont (juce::Font (juce::FontOptions (pt (10.5f))));
+        g.setFont (juce::Font (uiFontOptions (pt (10.5f))));
 
         for (int db = (int) scaleMin; db <= (int) scaleMax; db += 10)
         {

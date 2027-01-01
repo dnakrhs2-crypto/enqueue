@@ -3,6 +3,12 @@
 
 #if JUCE_WINDOWS
  #include <windows.h>
+#elif JUCE_MAC
+ #include <cerrno>
+ #include <crt_externs.h>
+ #include <spawn.h>
+ #include <sys/event.h>
+ #include <unistd.h>
 #endif
 
 namespace gocue::livemix
@@ -34,16 +40,54 @@ void waitForRestartParent (const juce::String& commandLine)
             WaitForSingleObject (process, 20000);
             CloseHandle (process);
         }
+   #elif JUCE_MAC
+    // Only the process that spawned this copy. If it has already exited we
+    // have been reparented. Wait before JUCE tests its single-instance lock.
+    const auto pid = restartAfterPid (commandLine);
+    if (! pid || *pid != static_cast<std::uint32_t> (getppid()))
+        return;
+
+    const int queue = kqueue();
+    struct kevent change {}, exited {};
+    EV_SET (&change, *pid, EVFILT_PROC, EV_ADD | EV_ONESHOT, NOTE_EXIT, 0, nullptr);
+    int result;
+    do
+    {
+        result = kevent (queue, &change, 1, &exited, 1, nullptr);
+    }
+    while (result < 0 && errno == EINTR);
+    if (queue >= 0)
+        close (queue);
+    if ((result < 1 || (exited.flags & EV_ERROR) != 0) && *pid == static_cast<std::uint32_t> (getppid()))
+        _exit (1); // a failed wait must never start a second mixer
    #else
     juce::ignoreUnused (commandLine);
    #endif
 }
 
-bool launchRestart()
+bool launchRestart (bool safeMode)
 {
+   #if ! JUCE_MAC
+    juce::ignoreUnused (safeMode);
+   #endif
    #if JUCE_WINDOWS
     const auto exe = juce::File::getSpecialLocation (juce::File::currentExecutableFile);
     return exe.startAsProcess ("--restart-after " + juce::String ((juce::int64) GetCurrentProcessId()));
+   #elif JUCE_MAC
+    // Execute this binary directly, including on a translocated volume.
+    // LaunchServices would send an open request back to the old instance.
+    auto path = juce::File::getSpecialLocation (juce::File::currentExecutableFile).getFullPathName().toStdString();
+    auto parent = std::to_string (getpid());
+    char wait[] = "--restart-after", safe[] = "--safe-mode";
+    char* args[] { path.data(), wait, parent.data(), safeMode ? safe : nullptr, nullptr };
+    posix_spawnattr_t attributes;
+    if (posix_spawnattr_init (&attributes) != 0)
+        return false;
+    pid_t child = 0;
+    const bool launched = posix_spawnattr_setflags (&attributes, POSIX_SPAWN_CLOEXEC_DEFAULT) == 0
+                       && posix_spawn (&child, path.c_str(), nullptr, &attributes, args, *_NSGetEnviron()) == 0;
+    posix_spawnattr_destroy (&attributes);
+    return launched;
    #else
     return false;
    #endif

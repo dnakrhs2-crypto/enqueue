@@ -161,7 +161,7 @@ private:
             g.setColour (info.off ? Palette::danger : Palette::card2);
             g.fillRoundedRectangle (badge, 6.0f);
             g.setColour (juce::Colours::white);
-            g.setFont (juce::Font (juce::FontOptions (pt (12.0f), juce::Font::bold)));
+            g.setFont (juce::Font (uiFontOptions (pt (12.0f), juce::Font::bold)));
             g.drawText (juce::String (row + 1), badge.toNearestInt(), juce::Justification::centred, false);
 
             g.setColour (Palette::text);

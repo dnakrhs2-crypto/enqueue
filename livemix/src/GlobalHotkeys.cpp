@@ -9,6 +9,8 @@
 
 #if JUCE_WINDOWS
  #include <windows.h>
+#elif JUCE_MAC
+ #include "ui/studio/StudioKeys.h"
 #endif
 
 namespace gocue::livemix
@@ -104,7 +106,7 @@ private:
     std::vector<int> registered;
 };
 
-#else
+#elif ! JUCE_MAC
 
 class GlobalHotkeys::Window
 {
@@ -117,6 +119,13 @@ public:
 #endif
 
 //==============================================================================
+#if JUCE_MAC
+juce::String GlobalHotkeys::registrationError (int status, bool duplicate)
+{
+    return duplicate ? tr ("다른 프로그램이 이미 쓰는 키입니다.")
+                     : trf ("macOS가 이 키를 핫키로 등록해 주지 않았습니다 (오류 {0})", status);
+}
+#else
 GlobalHotkeys::GlobalHotkeys() : window (std::make_unique<Window> (*this)) {}
 GlobalHotkeys::~GlobalHotkeys() = default;
 
@@ -142,6 +151,7 @@ void GlobalHotkeys::clear (int id)
 {
     window->unregisterKey (id);
 }
+#endif
 
 bool GlobalHotkeys::toWindowsHotkey (const juce::KeyPress& key, unsigned int& modifiers, unsigned int& virtualKey)
 {
@@ -176,6 +186,19 @@ juce::String GlobalHotkeys::reasonToRefuse (const juce::KeyPress& key)
 {
     unsigned int modifiers = 0, vk = 0;
 
+   #if JUCE_MAC
+    if (! toMacHotkey (key, modifiers, vk))
+        return tr ("F 키, 숫자 패드, 또는 Control/Option/Shift/Command + 글자·숫자만 됩니다.");
+
+    const auto code = key.getKeyCode();
+    const bool standalone = (code >= juce::KeyPress::F1Key && code <= juce::KeyPress::F20Key)
+                         || (code >= juce::KeyPress::numberPad0 && code <= juce::KeyPress::numberPad9);
+    if (! standalone && modifiers == 0)
+        return tr ("글자·숫자·스페이스는 Control, Option, Shift 또는 Command와 함께 쓰세요 (다른 프로그램에서 못 치게 됩니다).");
+
+    if (studio::windowUsesKey (juce::KeyPress (code, key.getModifiers().withoutMouseButtons(), 0)))
+        return tr ("다른 핫키가 쓰는 키입니다.");
+   #else
     if (! toWindowsHotkey (key, modifiers, vk))
         return tr ("F 키, 숫자 패드, 또는 Ctrl/Alt/Shift + 글자·숫자만 됩니다.");
 
@@ -183,12 +206,17 @@ juce::String GlobalHotkeys::reasonToRefuse (const juce::KeyPress& key)
 
     if (plainCharacter && modifiers == 0)
         return tr ("글자·숫자·스페이스는 Ctrl, Alt 또는 Shift와 함께 쓰세요 (다른 프로그램에서 못 치게 됩니다).");
+   #endif
 
     return {};
 }
 
 juce::KeyPress GlobalHotkeys::withNumberPad (const juce::KeyPress& key, const std::function<bool (int virtualKey)>& isDown)
 {
+   #if JUCE_MAC
+    if (! isDown)
+        return physicalKey (key);
+   #endif
     const int code = key.getKeyCode();
 
     if (code < '0' || code > '9')

@@ -224,6 +224,9 @@ private:
     ControlServer* controlServer = nullptr;
     juce::Uuid sessionGeneration = document.getSessionGeneration();
     GlobalHotkeys hotkeys;
+   #if JUCE_MAC
+    bool capturingHotkey = false;
+   #endif
     int hotkeysHeld = 0;   // > 0: a session is going into the engine (see HotkeysHeld)
     PluginWindowManager windows;
     static void sendPluginWindowMouseInput();

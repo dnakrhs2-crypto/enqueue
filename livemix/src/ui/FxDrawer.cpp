@@ -30,7 +30,7 @@ struct FxDrawer::SenderRow : public juce::Label
 {
     SenderRow()
     {
-        setFont (juce::Font (juce::FontOptions (pt (14.0f), juce::Font::bold)));
+        setFont (juce::Font (uiFontOptions (pt (14.0f), juce::Font::bold)));
         value.setFont (getFont());
         value.setJustificationType (juce::Justification::centredRight);
         value.setMinimumHorizontalScale (1.0f);
@@ -113,7 +113,7 @@ FxDrawer::FxDrawer (MixDocument& doc) : document (doc)
             document.setFxReturn (selected, returnSlider.getValue() / 100.0);
     };
     addAndMakeVisible (returnSlider);
-    returnValue.setFont (juce::Font (juce::FontOptions (pt (22.0f), juce::Font::bold)));
+    returnValue.setFont (juce::Font (uiFontOptions (pt (22.0f), juce::Font::bold)));
     returnValue.setJustificationType (juce::Justification::centredRight);
     returnValue.setMinimumHorizontalScale (1.0f);
     addAndMakeVisible (returnValue);
