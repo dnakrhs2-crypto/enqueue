@@ -44,7 +44,7 @@ bool WavSink::close()
 {
     if (!stream) return true;
     writer.reset(); // destructor updates header; the borrowed stream stays alive
-    const bool ok = recovery.checkpoint(*stream, written);
+    const bool ok = recovery.finish(*stream, written);
     lastError = stream->error();
     stream.reset();
     return ok;

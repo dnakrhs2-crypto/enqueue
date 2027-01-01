@@ -1,5 +1,8 @@
 #include "StudioModel.h"
 #include "../Localisation.h"
+#if JUCE_MAC
+ #include "../recording/RecordingRecovery.h"
+#endif
 
 #include <algorithm>
 #include <cmath>
@@ -23,7 +26,7 @@ juce::String markerName (const juce::String& name)
 {
     juce::String line;
     for (auto c : name.replace ("\r\n", "\n"))
-        line += (c >= '\t' && c <= '\r') || c == 0x85 || c == 0x2028 || c == 0x2029 ? ' ' : c;
+        line += (c >= '\t' && c <= '\r') || c == 0x85 || c == 0x2028 || c == 0x2029 ? juce::juce_wchar (' ') : c;
     return line.trim().substring (0, 100).trimEnd();
 }
 
@@ -627,10 +630,18 @@ bool writeUtf8Atomically (const juce::File& file, const juce::String& text)
     if (file == juce::File() || file.getParentDirectory().createDirectory().failed()) return false;
     juce::TemporaryFile temp (file);
     {
+       #if JUCE_MAC
+        // A buffered flush can report success after a short write. Check the entire file before replacing the original.
+        recording::RecordingRecovery::Stream out (temp.getFile());
+        if (! out.ok() || ! out.write (text.toRawUTF8(), text.getNumBytesAsUTF8())) return false;
+        out.close();
+        if (! out.ok()) return false;
+       #else
         auto out = temp.getFile().createOutputStream();
         if (! out || ! out->write (text.toRawUTF8(), text.getNumBytesAsUTF8())) return false;
         out->flush();
         if (out->getStatus().failed()) return false;
+       #endif
     }
     return temp.overwriteTargetFileWithTemporary();
 }

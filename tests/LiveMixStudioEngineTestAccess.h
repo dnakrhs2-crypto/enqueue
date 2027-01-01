@@ -11,6 +11,10 @@ struct StudioEngineTestAccess
     static_assert (! std::is_convertible_v<collab::contracts::AudioSourceView, PartnerRawBlock>);
     static_assert (! std::is_invocable_v<decltype (&StudioEngine::capturePartnerRaw), StudioEngine&,
                                          const collab::contracts::RenderedSources&>);
+    static void prepare (StudioEngine& engine, double rate, int block)
+    {
+        engine.prepare (rate, block, juce::BigInteger (3));
+    }
     static void chunk (StudioEngine& engine, const MixSession& mixer, const juce::AudioBuffer<float>& mic,
                        const PartnerRawBlocks& raw, juce::AudioBuffer<float>& playback)
     {

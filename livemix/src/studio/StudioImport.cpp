@@ -2,7 +2,9 @@
 #include "StudioAudio.h"
 #include "../Localisation.h"
 #include "audio/HighQualityResampler.h"
-#include "audio/MediaFoundationAudioFormat.h"
+#if JUCE_WINDOWS
+ #include "audio/MediaFoundationAudioFormat.h"
+#endif
 #include <cmath>
 #include <limits>
 
@@ -12,9 +14,11 @@ namespace
 {
 void registerFormats (juce::AudioFormatManager& formats)
 {
-    formats.registerBasicFormats();
+    formats.registerBasicFormats(); // Includes CoreAudioFormat and its system extensions on macOS.
+   #if JUCE_WINDOWS
     if (MediaFoundationAudioFormat::isAvailable())
         formats.registerFormat (new MediaFoundationAudioFormat(), false);
+   #endif
 }
 
 // r8brain can pull past EOF for its filter tail. Propagate decoder failures separately from that silence.
@@ -137,7 +141,7 @@ bool StudioImport::placeIn (Session& session)
     for (auto& [row, clip] : takes)
         if (Edit::placeTake (session, row, clip))
         {
-            clip.file = {};
+            clip.file = juce::File();
             placed = true;
         }
     if (placed) session.sampleRate = sampleRate;

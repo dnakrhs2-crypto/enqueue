@@ -235,8 +235,10 @@ struct StudioController::Impl : private juce::ChangeListener, juce::Timer
         for (auto i = before; i < session.tracks.size(); ++i) rememberPartner (session.tracks[i]);
 
         // Cancel departed, replaced and deleted sources before matching the new occupants.
-        for (auto& [id, p] : partners)
+        for (auto& entry : partners)
         {
+            const auto& id = entry.first;
+            auto& p = entry.second;
             if (! p.state.participantId) continue;
             if (session.findTrack (id) && std::any_of (links.begin(), links.end(), [&] (const auto& l) {
                 return l.trackId == id && l.peer.participantId == p.state.participantId && l.peer.connection == p.connection;

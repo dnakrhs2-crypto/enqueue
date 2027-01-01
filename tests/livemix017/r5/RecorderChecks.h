@@ -418,7 +418,7 @@ struct Mp3
     std::uint64_t mpegFrames = 0;
     juce::AudioBuffer<float> audio;
 };
-inline Mp3 mp3(Result& r, const juce::File& file, unsigned expectedRate, unsigned expectedKbps)
+inline Mp3 mp3(Result& r, const juce::File& file, unsigned expectedRate, unsigned expectedKbps, unsigned channels = 2)
 {
     juce::MemoryBlock bytes; r.require(file.loadFileAsData(bytes), "read MP3 bytes");
     const auto* data = static_cast<const unsigned char*>(bytes.getData());
@@ -431,16 +431,17 @@ inline Mp3 mp3(Result& r, const juce::File& file, unsigned expectedRate, unsigne
         if (data[pos] != 0xff || (data[pos+1] & 0xfe) != 0xfa) { headers = false; break; }
         result.rate = rates[(data[pos+2] >> 2) & 3]; result.kbps = bitrates[data[pos+2] >> 4];
         if (!result.rate || !result.kbps) { headers = false; break; }
-        headers = headers && result.rate == expectedRate && result.kbps == expectedKbps && (data[pos+3] >> 6) != 3;
+        headers = headers && result.rate == expectedRate && result.kbps == expectedKbps
+            && ((data[pos+3] >> 6) == 3 ? 1u : 2u) == channels;
         pos += 144000 * result.kbps / result.rate + ((data[pos+2] >> 1) & 1);
         result.mpegFrames += 1152;
     }
-    r.require(headers && pos == bytes.getSize(), "every MPEG frame: requested rate / bitrate / stereo; complete tail");
+    r.require(headers && pos == bytes.getSize(), "every MPEG frame: requested rate / bitrate / channels; complete tail");
     juce::MP3AudioFormat format;
     std::unique_ptr<juce::AudioFormatReader> reader(format.createReaderFor(file.createInputStream().release(), true));
     r.require(reader != nullptr, "independent JUCE MP3 decoder opens output");
-    r.require(reader->numChannels == 2 && reader->sampleRate == expectedRate, "decoded stereo / rate");
-    result.audio.setSize(2, static_cast<int>(reader->lengthInSamples));
+    r.require(reader->numChannels == channels && reader->sampleRate == expectedRate, "decoded channels / rate");
+    result.audio.setSize(static_cast<int>(channels), static_cast<int>(reader->lengthInSamples));
     r.require(reader->read(&result.audio, 0, result.audio.getNumSamples(), 0, true, true), "decode all MP3 samples");
     return result;
 }

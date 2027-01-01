@@ -8,10 +8,16 @@
 #include <cmath>
 #include <mutex>
 #include <thread>
-#ifndef NOMINMAX
- #define NOMINMAX
+#if JUCE_MAC
+ #include <mach/mach.h>
+ #include <pthread.h>
+ #include <stdio.h>
+#else
+ #ifndef NOMINMAX
+  #define NOMINMAX
+ #endif
+ #include <windows.h>
 #endif
-#include <windows.h>
 
 namespace gocue::livemix::recording
 {
@@ -31,10 +37,29 @@ juce::String cleanNickname(const std::string& name, unsigned track)
 }
 std::uint64_t threadCpuTicks()
 {
+   #if JUCE_MAC
+    // Under Rosetta the thread clock can report native ticks as nanoseconds.
+    // Mach supplies seconds and microseconds on both CPUs. Keep GetThreadTimes' 100 ns units.
+    thread_basic_info_data_t cpu {};
+    mach_msg_type_number_t count = THREAD_BASIC_INFO_COUNT;
+    if (thread_info(pthread_mach_thread_np(pthread_self()), THREAD_BASIC_INFO,
+                    reinterpret_cast<thread_info_t>(&cpu), &count) != KERN_SUCCESS) return 0;
+    auto ticks = [](time_value_t t) { return std::uint64_t(t.seconds) * 10000000 + std::uint64_t(t.microseconds) * 10; };
+    return ticks(cpu.user_time) + ticks(cpu.system_time);
+   #else
     FILETIME creation {}, end {}, kernel {}, user {};
     if (!GetThreadTimes(GetCurrentThread(), &creation, &end, &kernel, &user)) return 0;
     auto ticks = [](FILETIME t) { return (static_cast<std::uint64_t>(t.dwHighDateTime) << 32) | t.dwLowDateTime; };
     return ticks(kernel) + ticks(user);
+   #endif
+}
+bool moveWithoutReplacing(const juce::File& from, const juce::File& to)
+{
+   #if JUCE_MAC
+    return renamex_np(from.getFullPathName().toRawUTF8(), to.getFullPathName().toRawUTF8(), RENAME_EXCL) == 0;
+   #else
+    return MoveFileW(from.getFullPathName().toWideCharPointer(), to.getFullPathName().toWideCharPointer()) != 0;
+   #endif
 }
 }
 struct Recorder::Impl
@@ -289,17 +314,15 @@ struct Recorder::Impl
                 }
             if (!available) continue;
             std::size_t moved = 0;
-            // MoveFileW never replaces an existing destination, unlike File::moveFileTo.
+            // The move itself must exclude an existing destination, including on rollback.
             for (; moved < renames.size(); ++moved)
-                if (!MoveFileW(renames[moved].first.getFullPathName().toWideCharPointer(),
-                               renames[moved].second.getFullPathName().toWideCharPointer())) break;
+                if (!moveWithoutReplacing(renames[moved].first, renames[moved].second)) break;
             if (moved != renames.size())
             {
                 while (moved > 0)
                 {
                     --moved;
-                    MoveFileW(renames[moved].second.getFullPathName().toWideCharPointer(),
-                              renames[moved].first.getFullPathName().toWideCharPointer());
+                    moveWithoutReplacing(renames[moved].second, renames[moved].first);
                 }
                 continue; // best effort; rename failure does not turn a completed take into an error
             }

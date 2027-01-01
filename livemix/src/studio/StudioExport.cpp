@@ -102,7 +102,9 @@ ExportResult exportTracks (const Session& session, const ExportOptions& options,
         recording::MfMp3Sink mp3 (channels);
         if (wav ? ! wave.open (file, session.sampleRate, channels) : ! mp3.open (file, session.sampleRate, options.mp3Kbps))
         {
-            if (wav && ! wave.createdFile()) result.files.removeLast();
+            // Cleanup owns only files this export created.
+            if (wav ? ! wave.createdFile() : mp3.errorCode() == recording::Error::openFailed)
+                result.files.removeLast();
             result.result = error (file);
             break;
         }
