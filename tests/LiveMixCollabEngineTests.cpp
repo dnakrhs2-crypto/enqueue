@@ -1,9 +1,9 @@
+#include "LiveMixCollabPlatform.h"
 #include "MixEngine.h"
 #include "MonitorOutput.h"
 #include "CollabTransport.h"
 #include "LiveMixCollabTestHelpers.h"
 #include "TestGainPlugin.h"
-#include "lm_obs_protocol.h"
 #include <deque>
 #include <thread>
 #include "LiveMixObsTestMapping.h"
@@ -204,8 +204,8 @@ public:
                 const char* name;
                 juce::String old;
                 explicit Environment (const char* key) : name (key), old (juce::SystemStats::getEnvironmentVariable (key, {})) {}
-                ~Environment() { SetEnvironmentVariableA (name, old.isEmpty() ? nullptr : old.toRawUTF8()); }
-                void set (const juce::String& value) { SetEnvironmentVariableA (name, value.isEmpty() ? nullptr : value.toRawUTF8()); }
+                ~Environment() { set (old); }
+                void set (const juce::String& value) { setEnvironment (name, value); }
             } base ("LIVEMIX_OBS_RING"), peer1 ("LIVEMIX_OBS_PEER_RING"), peer2 ("LIVEMIX_OBS_PEER2_RING");
             base.set (mappingBase + ".Env"); peer1.set (mappingBase + ".ExplicitOne"); peer2.set (mappingBase + ".ExplicitTwo");
             {

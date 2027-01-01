@@ -135,7 +135,7 @@ public:
         expect (installed.apply (r, 2) == CollabRoster::Result::ignored);
         next.revision = 3; next.members[1].streamEpoch = 1;
         expect (installed.apply (next, 2) == CollabRoster::Result::rejected);
-        expectEquals (installed.snapshot().revision, 2u);
+        expectEquals<juce::uint64> (installed.snapshot().revision, 2u);
     }
 };
 static LiveMixCollabRosterTests liveMixCollabRosterTests;

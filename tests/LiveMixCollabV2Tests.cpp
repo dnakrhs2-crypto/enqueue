@@ -1,8 +1,4 @@
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <winsock2.h>
-#include <ws2tcpip.h>
+#include "CollabSocket.h"
 #include "CollabTransport.h"
 #include "CollabAudio.h"
 #include <chrono>
@@ -154,19 +150,19 @@ struct Raw
     Raw()
     {
         socket = ::socket (AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-        sockaddr_in a {}; a.sin_family = AF_INET; a.sin_addr.s_addr = htonl (INADDR_LOOPBACK);
-        bind (socket, (const sockaddr*) &a, sizeof (a)); int length = sizeof (a);
+        auto a = net::ipv4 (0, true);
+        bind (socket, (const sockaddr*) &a, sizeof (a)); net::Length length = sizeof (a);
         getsockname (socket, (sockaddr*) &a, &length); port = ntohs (a.sin_port);
-        u_long nonblocking = 1; ioctlsocket (socket, FIONBIO, &nonblocking);
+        net::nonblocking (socket);
     }
     ~Raw() { close(); }
-    SOCKET socket = INVALID_SOCKET;
+    net::Socket socket = net::invalid;
     int port = 0;
     std::array<uint8_t, 1200> data {};
-    void close() { if (socket != INVALID_SOCKET) { closesocket (socket); socket = INVALID_SOCKET; } }
+    void close() { if (socket != net::invalid) { net::closeSocket (socket); socket = net::invalid; } }
     void send (int toPort, const uint8_t* p, size_t bytes)
     {
-        sockaddr_in a {}; a.sin_family = AF_INET; a.sin_addr.s_addr = htonl (INADDR_LOOPBACK); a.sin_port = htons ((u_short) toPort);
+        auto a = net::ipv4 (toPort, true);
         sendto (socket, (const char*) p, (int) bytes, 0, (const sockaddr*) &a, sizeof (a));
     }
     void send (int toPort, const Header& h, const uint8_t* p = nullptr)
@@ -425,7 +421,7 @@ public:
                 && b.trace->origins[1] >= 30 && b.trace->origins[3] >= 30 && d.trace->origins[1] >= 30 && d.trace->origins[2] >= 30; }));
             for (auto* n : { &host, &b, &d })
             {
-                expectEquals (n->trace->errors.load(), 0u); expectEquals (n->trace->origins[n->id].load(), 0u);
+                expectEquals<juce::uint64> (n->trace->errors.load(), 0u); expectEquals<juce::uint64> (n->trace->origins[n->id].load(), 0u);
                 const auto count = n->trace->size.load();
                 bool headersValid = true;
                 for (size_t k = 0; k < count; ++k)
@@ -442,7 +438,7 @@ public:
             const auto before = b.trace->origins[1].load(); d.transport.stop();
             expect (until ([&] { return host.trace->members == 2 && b.trace->members == 2; }));
             expect (host.transport.getState() == CollabTransport::State::connected && b.transport.getState() == CollabTransport::State::connected);
-            pump ({ &host, &b }); expectGreaterThan (b.trace->origins[1].load(), before + 20);
+            pump ({ &host, &b }); expectGreaterThan<juce::uint64> (b.trace->origins[1].load(), before + 20);
             Node e (4); expect (e.transport.open (0, true).isEmpty());
             r.members[2].participantId = 4; r.members[2].nickname = "replacement"; r.revision = host.trace->revision.load() + 1;
             host.transport.updateRoster (r); host.transport.updatePeers ({ { 2, 22, { b.address() } }, { 4, 44, { e.address() } } });
@@ -450,8 +446,8 @@ public:
             expect (until ([&] { return host.transport.getStats (4).v2 && b.trace->revision == r.revision && e.transport.getStats (1).v2; }));
             const auto departed = b.trace->origins[3].load(); pump ({ &host, &b, &e });
             expect (until ([&] { return b.trace->origins[4] >= 30 && e.trace->origins[2] >= 30 && host.trace->origins[4] >= 30; }));
-            expectEquals (b.trace->origins[3].load(), departed);
-            expectEquals (b.trace->errors.load() + e.trace->errors.load() + host.trace->errors.load(), 0u);
+            expectEquals<juce::uint64> (b.trace->origins[3].load(), departed);
+            expectEquals<juce::uint64> (b.trace->errors.load() + e.trace->errors.load() + host.trace->errors.load(), 0u);
         }
 
         beginTest ("web roster retries/ACK, individual stereo downlinks, original mono relay, congestion isolation and web bye");
@@ -464,7 +460,7 @@ public:
             host.transport.setWebLink (3, 33, web->senders());
             expect (until ([&] { return host.transport.getStats (2).v2 && web->rosters >= 3; }));
             pump ({ &host, &b });
-            expectEquals (web->trace->origins[1].load() + web->trace->origins[2].load(), 0u);
+            expectEquals<juce::uint64> (web->trace->origins[1].load() + web->trace->origins[2].load(), 0u);
             web->holdAck = false;
             expect (until ([&] { return host.transport.getStats (3).v2; }));
             const auto recording = b.transport.requestPartnerRaw (1);
@@ -490,17 +486,17 @@ public:
             const auto* relay = b.trace->find (3, 73); expect (relay != nullptr);
             if (relay) expect (relay->h.flags == c::Flags::monoPcm16 && relay->h.linkSender == 1 && relay->h.streamEpoch == 1
                 && relay->h.firstFrame == mono.firstFrame && std::equal (pcm.begin(), pcm.begin() + 240, relay->payload.begin()));
-            expectEquals (web->trace->origins[3].load(), 0u);
+            expectEquals<juce::uint64> (web->trace->origins[3].load(), 0u);
             // A slow DataChannel does not stall the UDP link; the web output ring
             // drops its oldest packets and sends recent audio on recovery.
             web->congested = true; const auto before = b.trace->origins[1].load();
             pump ({ &host, &b }, 100);
-            expectGreaterThan (b.trace->origins[1].load(), before + 80);
+            expectGreaterThan<juce::uint64> (b.trace->origins[1].load(), before + 80);
             expect (host.transport.getStats (3).droppedAudio > 0);
             expectEquals ((int) host.transport.getStats (2).droppedAudio, 0);
             const auto webBefore = web->trace->origins[1].load(); web->congested = false; pump ({ &host, &b });
-            expectGreaterThan (web->trace->origins[1].load(), webBefore + 20);
-            expectEquals (web->trace->errors.load() + host.trace->errors.load() + b.trace->errors.load(), 0u);
+            expectGreaterThan<juce::uint64> (web->trace->origins[1].load(), webBefore + 20);
+            expectEquals<juce::uint64> (web->trace->errors.load() + host.trace->errors.load() + b.trace->errors.load(), 0u);
             web->inject (control (c::Kind::bye, r, 3));
             expect (until ([&] { return host.trace->members == 2 && b.trace->members == 2; }));
             expect (host.transport.getState() == CollabTransport::State::connected);
@@ -532,7 +528,7 @@ public:
                 const auto label = "block " + juce::String (block);
                 expect (until ([&] { return web->trace->origins[1].load() >= expected; }), label);
                 expectEquals ((int) host.transport.getStats (3).droppedAudio, 0, label);
-                expectEquals (web->trace->errors.load(), 0u, label);
+                expectEquals<juce::uint64> (web->trace->errors.load(), 0u, label);
                 host.transport.stop(); web.reset();
             }
         }
@@ -699,8 +695,8 @@ public:
             expect (until ([&] { return guest.trace->origins[1] == 2; }));
             expect (guest.transport.getState() == CollabTransport::State::connected && guest.transport.getStats (1).v2);
             expect (guest.trace->rosterCalls == 1 && guest.trace->revision == 1 && guest.trace->members == 2);
-            expectEquals (guest.trace->errors.load(), 0u);
-            expectEquals (guest.trace->timeLimitCalls.load(), 0u);
+            expectEquals<juce::uint64> (guest.trace->errors.load(), 0u);
+            expectEquals<juce::uint64> (guest.trace->timeLimitCalls.load(), 0u);
 
             beginTest ("a duplicate and a late running update cannot restore a cleared limit");
             const auto running = timeLimitPacket();
@@ -713,7 +709,7 @@ public:
             host.send (port, (const uint8_t*) running.getData(), running.getSize());
             host.send (port, audioHeader (r, 1, 2), pcm.data());
             expect (until ([&] { return guest.trace->origins[1] == 3; }));
-            expectEquals (guest.trace->timeLimitCalls.load(), 2u);
+            expectEquals<juce::uint64> (guest.trace->timeLimitCalls.load(), 2u);
             expect (guest.trace->limitState == c::TimeLimit::State::none);
         }
 
@@ -784,7 +780,7 @@ public:
             forged = sound; forged.linkSender = 1; stranger.send (b.transport.getLocalPort(), forged, pcm.data());
             raw.send (host.transport.getLocalPort(), sound, pcm.data());
             expect (until ([&] { return host.trace->origins[3] == 2 && b.trace->origins[3] == 1; }));
-            expectEquals (host.trace->origins[2].load(), 0u);
+            expectEquals<juce::uint64> (host.trace->origins[2].load(), 0u);
             Header old; old.session = r.session; old.sender = 3; old.seq = 61; old.firstFrame = 7320; old.frames = 120; old.payloadBytes = 720;
             raw.send (host.transport.getLocalPort(), old, pcm.data()); // no v1 after initial v2 activation
 
@@ -792,17 +788,17 @@ public:
             StreamRestartV2 settings { 44100, 2000, 4000 }; std::array<uint8_t, 12> settingBytes {};
             writeStreamRestartV2 (settingBytes.data(), settingBytes.size(), settings);
             raw.send (host.transport.getLocalPort(), restart, settingBytes.data());
-            expect (raw.v2 (c::Kind::roster, rosterHeader, 2000, 2)); expectEquals (rosterHeader.rosterRevision, 2u);
+            expect (raw.v2 (c::Kind::roster, rosterHeader, 2000, 2)); expectEquals<juce::uint64> (rosterHeader.rosterRevision, 2u);
             expect (until ([&] { return b.trace->revision == 2; }));
             raw.send (host.transport.getLocalPort(), restart, settingBytes.data());
-            expect (raw.v2 (c::Kind::roster, repeated, 2000, 2)); expectEquals (repeated.rosterRevision, 2u); expectEquals (repeated.seq, rosterHeader.seq);
+            expect (raw.v2 (c::Kind::roster, repeated, 2000, 2)); expectEquals<juce::uint64> (repeated.rosterRevision, 2u); expectEquals<juce::uint64> (repeated.seq, rosterHeader.seq);
             sound.streamEpoch = 2; sound.seq = 0; sound.firstFrame = 0; sound.rosterRevision = 2;
             raw.send (host.transport.getLocalPort(), sound, pcm.data()); // new epoch before ACK is dropped
             const auto before = b.trace->origins[1].load(); pump ({ &host, &b });
             expect (until ([&] { return b.trace->origins[1] >= before + 30; }));
             // The unchanged host stream keeps the RAW receiver's old ACK revision.
-            expect (raw.v2 (c::Kind::audio, repeated)); expectEquals (repeated.rosterRevision, 1u);
-            expectEquals (host.trace->origins[3].load(), 2u); expectEquals (b.trace->origins[3].load(), 1u);
+            expect (raw.v2 (c::Kind::audio, repeated)); expectEquals<juce::uint64> (repeated.rosterRevision, 1u);
+            expectEquals<juce::uint64> (host.trace->origins[3].load(), 2u); expectEquals<juce::uint64> (b.trace->origins[3].load(), 1u);
             rosterAck.seq = rosterHeader.seq; rosterAck.rosterRevision = rosterHeader.rosterRevision;
             raw.send (host.transport.getLocalPort(), rosterAck);
             expect (until ([&] { return host.transport.getStats (3).rosterRevision == 2; }));
@@ -818,9 +814,9 @@ public:
             const auto stillPlaying = b.trace->origins[1].load(); pump ({ &host, &b }, 1150);
             expect (until ([&] { return host.trace->members == 2 && b.trace->members == 2; }));
             expect (host.transport.getState() == CollabTransport::State::connected && b.transport.getState() == CollabTransport::State::connected);
-            expectGreaterThan (b.trace->origins[1].load(), stillPlaying + 500);
-            expectEquals (host.trace->origins[3].load(), 3u); expectEquals (b.trace->origins[3].load(), 2u);
-            expectEquals (host.trace->errors.load() + b.trace->errors.load(), 0u);
+            expectGreaterThan<juce::uint64> (b.trace->origins[1].load(), stillPlaying + 500);
+            expectEquals<juce::uint64> (host.trace->origins[3].load(), 3u); expectEquals<juce::uint64> (b.trace->origins[3].load(), 2u);
+            expectEquals<juce::uint64> (host.trace->errors.load() + b.trace->errors.load(), 0u);
         }
 
         beginTest ("legacy2 with no capabilities retains v1 hello/welcome and 756-byte audio");

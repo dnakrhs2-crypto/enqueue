@@ -43,7 +43,7 @@ public:
                 std::array<float, 240> pcm; unpackPcm24 (data, pcm.data(), 120);
                 silent = silent && std::all_of (pcm.begin(), pcm.end(), [] (float v) { return v == 0; });
             });
-            expect (numbered && silent); expectEquals (sequence, uint32_t (2));
+            expect (numbered && silent); expectEquals<juce::uint64> (sequence, uint32_t (2));
         }
 
         beginTest ("44.1 kHz capture -> 48 kHz packets -> 96 kHz playout: pitch and images");

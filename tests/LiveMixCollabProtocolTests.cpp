@@ -99,7 +99,7 @@ public:
                 const auto total = writePacket (packet.data(), packet.size(), control, pcm.data());
                 expect (readPacket (packet.data(), total, read, payload));
                 expect (readPeerInfo (payload, read.payloadBytes, copy));
-                expectEquals (copy.wireRate, rate); expectEquals (copy.deviceRate, 44100u);
+                expectEquals<juce::uint64> (copy.wireRate, rate); expectEquals<juce::uint64> (copy.deviceRate, 44100u);
             }
             for (uint32_t invalid : { 0u, 32000u, 96000u })
             {

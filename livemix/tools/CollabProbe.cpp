@@ -23,8 +23,12 @@
 #include "CollabSession.h"
 #include "LiveMixSettings.h"
 #include <juce_events/juce_events.h>
-#include <windows.h>
-#include <avrt.h>
+#if JUCE_WINDOWS
+ #include <windows.h>
+ #include <avrt.h>
+#else
+ #include "CollabProbeMac.h"
+#endif
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -88,12 +92,16 @@ void pump (int ms)
     const double until = nowMs() + ms;
     do
     {
+       #if JUCE_WINDOWS
         MSG message;
         for (int n = 0; n < 64 && PeekMessageW (&message, nullptr, 0, 0, PM_REMOVE); ++n)
         {
             TranslateMessage (&message); DispatchMessageW (&message);
         }
         Sleep (5);
+       #else
+        CFRunLoopRunInMode (kCFRunLoopDefaultMode, 0.005, false);
+       #endif
     } while (nowMs() < until);
 }
 const char* stateName (State s)
@@ -128,21 +136,45 @@ public:
     {
         left.resize ((size_t) block); right.resize ((size_t) block);
         sendLeft.resize ((size_t) block); sendRight.resize ((size_t) block);
+        sent.reserve (17); // at most 16 previous markers and one new marker per block
         record.reserve (recordLimit);
     }
     Second take()
     {
-        const juce::SpinLock::ScopedLockType hold (lock);
-        Second result = std::move (current);
-        current = {};
+        Second result;
+        result.lateBlocks = lateBlocks.exchange (0);
+        const auto ready = reports.read (reports.getNumReady());
+        ready.forEach ([&] (int i)
+        {
+            const auto& item = observations[(size_t) i];
+            if (item.marker)
+            {
+                ++result.markers;
+                if (item.loop >= 0) result.loopMs.push_back (item.loop);
+                return;
+            }
+            ++result.windows;
+            result.minLevel = std::min (result.minLevel, item.level);
+            result.maxLevel = std::max (result.maxLevel, item.level);
+            if (item.level < 0.1) ++result.quiet;
+            else if (item.jump >= 0)
+            {
+                result.maxJump = std::max (result.maxJump, item.jump);
+                if (item.jump > 0.35 || item.level < 0.7 || item.level > 1.3) ++result.jumps;
+            }
+        });
         return result;
     }
     void stopJudging() { judging = false; }
+    int droppedObservations() const noexcept { return dropped.load(); }
     std::vector<float> takeRecording() { return std::move (record); }   // after stopThread
 
 private:
     void run() override
     {
+       #if JUCE_MAC
+        runProbeClock (*this, blockSize, deviceRate, [this] { process(); }, [this] { ++lateBlocks; });
+       #else
         DWORD taskIndex = 0;
         const auto task = AvSetMmThreadCharacteristicsW (L"Pro Audio", &taskIndex);
         HANDLE timer = CreateWaitableTimerExW (nullptr, nullptr, 0x00000002 /* high resolution */, TIMER_ALL_ACCESS);
@@ -166,13 +198,14 @@ private:
             }
             else if (wait < -period)
             {
-                { const juce::SpinLock::ScopedLockType hold (lock); ++current.lateBlocks; }   // a device would have glitched
+                ++lateBlocks;   // a device would have glitched
                 if (wait < -0.25) next = now();   // after a long stall, do not race through the backlog
             }
             process();
         }
         if (timer != nullptr) CloseHandle (timer); else timeEndPeriod (1);
         if (task != nullptr) AvRevertMmThreadCharacteristics (task);
+       #endif
     }
 
     void process()
@@ -217,9 +250,7 @@ private:
                             if (f - *it < markerPeriod - markerLength) loop = (double) (f - *it) * 1000.0 / deviceRate;
                             break;
                         }
-                const juce::SpinLock::ScopedLockType hold (lock);
-                ++current.markers;
-                if (loop >= 0) current.loopMs.push_back (loop);
+                observe ({ true, loop, 0, 0 });
             }
         }
         for (int i = 0; i < n; ++i)
@@ -231,16 +262,7 @@ private:
             re = im = 0; filled = 0;
             if (! toneSeen && level > 0.5) { toneSeen = true; toneSeenAt = frame + i; }
             if (! settled (frame + i) || ! judging.load()) { lastAngle = angle; haveAngle = level >= 0.1; continue; }
-            const juce::SpinLock::ScopedLockType hold (lock);
-            ++current.windows;
-            current.minLevel = std::min (current.minLevel, level); current.maxLevel = std::max (current.maxLevel, level);
-            if (level < 0.1) ++current.quiet;
-            else if (haveAngle)
-            {
-                const double jump = std::abs (wrap (angle - lastAngle));
-                current.maxJump = std::max (current.maxJump, jump);
-                if (jump > 0.35 || level < 0.7 || level > 1.3) ++current.jumps;
-            }
+            observe ({ false, 0, level, haveAngle ? std::abs (wrap (angle - lastAngle)) : -1.0 });
             lastAngle = angle; haveAngle = level >= 0.1;
         }
         if (toneSeen && record.size() < recordLimit)
@@ -263,8 +285,18 @@ private:
     int64_t toneSeenAt = 0;
     bool toneSeen = false, haveAngle = false;
     std::atomic<bool> judging { true };
-    juce::SpinLock lock;
-    Second current;
+    // The clock produces at most 100 windows and 4 markers per second.
+    // Only the message thread builds the variable-length report.
+    struct Observation { bool marker; double loop, level, jump; };
+    std::array<Observation, 2048> observations {};
+    juce::AbstractFifo reports { (int) observations.size() };
+    std::atomic<int> lateBlocks { 0 }, dropped { 0 };
+    void observe (Observation item)
+    {
+        const auto space = reports.write (1);
+        if (space.blockSize1 + space.blockSize2 == 0) ++dropped;
+        space.forEach ([&] (int i) { observations[(size_t) i] = item; });
+    }
 };
 
 bool writeWav (const juce::File& file, const std::vector<float>& interleaved)
@@ -358,6 +390,7 @@ int run (const Args& args)
             {
                 result->setProperty ("connectMs", juce::roundToInt (connectedAt - started));
                 double nextReport = connectedAt + 1000.0;
+                CollabPlayout::Stats stats {};
                 while (measured < args.seconds)
                 {
                     pump (20);
@@ -368,7 +401,7 @@ int run (const Args& args)
                     }
                     if (nowMs() < nextReport) continue;
                     nextReport += 1000.0; ++measured;
-                    const auto stats = audio.getStats();
+                    stats = audio.getStats();
                     const auto second = clock.take();
                     auto* line = new juce::DynamicObject();
                     juce::var lineVar (line);
@@ -406,7 +439,8 @@ int run (const Args& args)
                     const auto s = session.getSnapshot().state;
                     if (s != State::connected && s != State::disconnected) break;
                 }
-                const auto stats = audio.getStats();
+                // The peer may have left during the two-second tail and reset
+                // the playout. Use the same sample as the last PROBE_SECOND.
                 auto* playout = new juce::DynamicObject();
                 playout->setProperty ("received", (juce::int64) stats.received); playout->setProperty ("lost", (juce::int64) stats.lost);
                 playout->setProperty ("late", (juce::int64) stats.late); playout->setProperty ("underruns", (juce::int64) stats.underruns);
@@ -427,6 +461,7 @@ int run (const Args& args)
                 tone->setProperty ("minLevel", windows > 0 ? round1 (minLevel * 100.0) / 100.0 : 0.0);
                 result->setProperty ("tone", juce::var (tone));
                 result->setProperty ("markers", markers); result->setProperty ("lateBlocks", lateBlocks);
+                result->setProperty ("droppedObservations", clock.droppedObservations());
             }
             session.leave();
             pump (1500);   // the worker closes the room and removes the UPnP mapping

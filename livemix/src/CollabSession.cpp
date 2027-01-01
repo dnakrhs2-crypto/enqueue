@@ -11,6 +11,10 @@
 #include <deque>
 #include <mutex>
 #include <thread>
+#if JUCE_MAC
+ #include <pthread.h>
+ #include <signal.h>
+#endif
 
 namespace gocue::livemix::collab
 {
@@ -92,6 +96,14 @@ struct CollabSession::Impl
     }
     void run()
     {
+       #if JUCE_MAC
+        // miniupnpc owns its TCP sockets and calls send() without SO_NOSIGPIPE.
+        // Keep a router closing its connection a send error on this worker.
+        sigset_t blocked;
+        sigemptyset (&blocked);
+        sigaddset (&blocked, SIGPIPE);
+        pthread_sigmask (SIG_BLOCK, &blocked, nullptr);
+       #endif
         for (;;)
         {
             std::function<void()> task;
@@ -262,7 +274,9 @@ void CollabSession::createRoom (const juce::String& nick)
         if (w.generation.load() != id) return;
         const auto stun = transport.discoverPublic (options.stunServers, options.stunTimeoutMs);
         if (w.generation.load() != id) return;
-        auto lan = lanAddresses();
+        // A local room server returns these to same-address guests as UDP
+        // targets. Keep test sessions entirely on the loopback interface.
+        auto lan = options.loopbackOnly ? juce::StringArray() : lanAddresses();
         if (upnp.lanIp.isNotEmpty() && lan.contains (upnp.lanIp))
         {
             lan.removeString (upnp.lanIp); lan.insert (0, upnp.lanIp);

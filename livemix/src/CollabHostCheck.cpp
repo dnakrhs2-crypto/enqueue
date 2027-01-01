@@ -27,7 +27,11 @@ juce::String CollabHostCheck::Result::displayReason() const
     {
         case Cause::upnpDisabled: return tr ("공유기 자동 포트 열기(UPnP)가 꺼져 있습니다");
         case Cause::sharedAddress: return tr ("공유기가 두 대 연결돼 있거나 통신사 공유 IP라 바깥에서 들어올 수 없습니다");
+       #if JUCE_MAC
+        case Cause::firewall: return tr ("macOS 방화벽이나 보안 프로그램이 막고 있을 수 있습니다");
+       #else
         case Cause::firewall: return tr ("윈도우 방화벽이나 보안 프로그램이 막고 있을 수 있습니다");
+       #endif
         default: return reason;
     }
 }

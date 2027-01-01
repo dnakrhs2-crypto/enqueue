@@ -9,7 +9,7 @@
 #include "../livemix/src/ui/MainComponent.h"
 #include "ui/studio/StudioWindow.h"
 #include <type_traits>
-#if defined (_DEBUG)
+#if JUCE_WINDOWS && defined (_DEBUG)
 #include <crtdbg.h>
 #endif
 
@@ -26,7 +26,7 @@ constexpr int frames = 120;
 using Block = std::array<float, frames>;
 using Access = CollabSessionTestAccess;
 
-#if defined (_DEBUG)
+#if JUCE_WINDOWS && defined (_DEBUG)
 thread_local bool measuring = false;
 thread_local unsigned heapCalls = 0;
 int __cdecl allocationHook (int, void*, size_t, int, long, const unsigned char*, int)
@@ -213,7 +213,7 @@ struct NativeStream
     juce::AudioBuffer<float> output { 2, frames };
     uint64_t next = 0, rawSent = 0;
     ReplacementTone* effect = nullptr;
-#if defined (_DEBUG)
+#if JUCE_WINDOWS && defined (_DEBUG)
     unsigned measuredCalls = 0;
 #endif
 
@@ -273,12 +273,12 @@ struct NativeStream
                 const juce::ScopedLock held (CollabSourcesTestAccess::lifecycle (room.host.engine.getCollab()));
                 std::thread callback ([&]
                 {
-#if defined (_DEBUG)
+#if JUCE_WINDOWS && defined (_DEBUG)
                     heapCalls = 0;
                     measuring = true;
 #endif
                     for (int i = 0; i < 4; ++i) room.render();
-#if defined (_DEBUG)
+#if JUCE_WINDOWS && defined (_DEBUG)
                     measuring = false;
                     measuredCalls += heapCalls;
 #endif
@@ -530,11 +530,11 @@ void CollabStudioTests::nativeTake()
     constexpr int origin = 12345, batches = 12, count = batches * 4 * frames;
     controller.setPlayhead (origin);
     if (! require (controller.record().isEmpty() && controller.isRecording())) return;
-#if defined (_DEBUG)
+#if JUCE_WINDOWS && defined (_DEBUG)
     const auto previous = _CrtSetAllocHook (allocationHook);
 #endif
     const bool delivered = stream.pump (batches, true);
-#if defined (_DEBUG)
+#if JUCE_WINDOWS && defined (_DEBUG)
     _CrtSetAllocHook (previous);
     expectEquals (stream.measuredCalls, 0u, "CRT allocation, reallocation or free during recording callbacks");
 #endif
@@ -683,13 +683,13 @@ void CollabStudioTests::rosterChanges (uint32_t source, bool consecutive)
         // superseded it. Its late ACK must not advance the host's link.
         if (! stream.pump (source == 2 ? 15 : 5, true)) return false;
         expect (upstream.getStats (2).rosterRevision == prior && downstream.getStats (1).rosterRevision == prior + 1);
-        expectEquals (acks.lastRaw.load(), source == 2 ? prior + 1 : prior);
+        expectEquals<juce::uint64> (acks.lastRaw.load(), source == 2 ? prior + 1 : prior);
         guest.engine.getCollab().applyRoster (roster, 2);
         if (! waitForTransport ([&] { return acks.held == prior + 2; })) return false;
         // Downlink still carries the original revision, now two behind.
         if (! stream.pump (source == 2 ? 5 : 15, true)) return false;
         expect (upstream.getStats (2).rosterRevision == prior && downstream.getStats (1).rosterRevision == prior + 2);
-        expectEquals (acks.lastRaw.load(), source == 2 ? prior + 2 : prior);
+        expectEquals<juce::uint64> (acks.lastRaw.load(), source == 2 ? prior + 2 : prior);
         expect (receiver.getRawPeer (source) == request && controller.isRecording());
         acks.allowThrough = UINT32_MAX;
         return waitForTransport ([&] { return upstream.getStats (2).rosterRevision == roster.revision; })
@@ -703,7 +703,7 @@ void CollabStudioTests::rosterChanges (uint32_t source, bool consecutive)
             roster.memberCount = 2;
             if (! require (change (3, 0) && consecutiveChanges (4))) return;
         }
-        expectEquals (acks.lastRaw.load(), roster.revision);
+        expectEquals<juce::uint64> (acks.lastRaw.load(), roster.revision);
     }
     else if (source == 3)
     {

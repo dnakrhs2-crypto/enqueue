@@ -1,14 +1,11 @@
 #include "CollabSender.h"
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
+#include "CollabWake.h"
 #include <algorithm>
 
 namespace gocue::livemix::collab
 {
-CollabSender::CollabSender() : event (CreateEventW (nullptr, FALSE, FALSE, nullptr)) {}
-CollabSender::~CollabSender() { if (event != nullptr) CloseHandle (event); }
+CollabSender::CollabSender() : event (std::make_unique<WakeEvent>()) {}
+CollabSender::~CollabSender() = default;
 
 void CollabSender::prepare (double rate, int maxBlock, uint32_t wireRate)
 {
@@ -92,7 +89,7 @@ void CollabSender::push (const float* left, const float* right, int frames, RawI
         }
     }
     write.store (w + frames, std::memory_order_release);
-    if (event != nullptr) SetEvent (event);
+    event->signal();
 }
 
 void CollabSender::drain (const Sink& sink)

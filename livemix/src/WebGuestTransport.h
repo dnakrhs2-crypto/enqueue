@@ -17,6 +17,9 @@ public:
         bool loopbackOnly = false;
         uint16_t localPort = 0; // successful UPnP mapping; zero keeps the default ICE port selection
         juce::String externalIp, lanIp; // UPnP maps the same UDP port on both sides
+        // Local DataChannel tests can pin both peers to 127.0.0.1. A browser
+        // using host-only ICE may still need the machine's interface address.
+        bool bindLocalhost = false;
     };
     struct Callbacks
     {

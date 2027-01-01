@@ -98,7 +98,7 @@ public:
     void drainPaired (const CollabSender::PairedSink&);
     void setRawRequests (const contracts::RawKeys&) noexcept; // sender worker, between drains
     void setConnected (bool value) noexcept;
-    void* getSendEvent() const noexcept { return sender.getEvent(); }
+    WakeEvent* getSendEvent() const noexcept { return sender.getEvent(); }
 
 private:
     friend class CollabTransport;
