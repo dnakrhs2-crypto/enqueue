@@ -2,6 +2,112 @@
 #include <algorithm>
 #include <array>
 #include <set>
+#if JUCE_MAC
+#include <CoreFoundation/CoreFoundation.h>
+#include <mach/machine.h>
+#include <sys/stat.h>
+
+namespace gocue
+{
+namespace
+{
+    // Read Info.plist directly. CFBundle's cached executable URL may refer to a previous install.
+    juce::File bundleExecutable (const juce::File& bundle)
+    {
+        const auto path = bundle.getFullPathName();
+        const auto url = CFURLCreateFromFileSystemRepresentation (nullptr, (const UInt8*) path.toRawUTF8(),
+                                                                  (CFIndex) path.getNumBytesAsUTF8(), true);
+        if (url == nullptr) return {};
+        const auto info = CFBundleCopyInfoDictionaryForURL (url);
+        CFRelease (url);
+        if (info == nullptr) return {};
+        const juce::ScopeGuard release { [info] { CFRelease (info); } };
+        const auto value = CFDictionaryGetValue (info, kCFBundleExecutableKey);
+        if (value == nullptr || CFGetTypeID (value) != CFStringGetTypeID()) return {};
+        const auto name = juce::String::fromCFString ((CFStringRef) value);
+        if (name.isEmpty() || name.containsChar ('/') || name == "." || name == "..") return {};
+        return bundle.getChildFile ("Contents/MacOS").getChildFile (name);
+    }
+
+    using Problem = PluginRuntimeResult::Problem;
+
+    Problem checkFile (const juce::File& file)
+    {
+        struct stat s {};
+        if (file == juce::File()) return Problem::damaged;
+        if (::stat (file.getFullPathName().toRawUTF8(), &s) != 0)
+            return errno == ENOENT || errno == ENOTDIR ? Problem::damaged : Problem::unreadable;
+        if (! S_ISREG (s.st_mode) || s.st_size == 0) return Problem::damaged;
+        return juce::FileInputStream (file).failedToOpen() ? Problem::unreadable : Problem::none;
+    }
+
+    Problem inspectBundle (const juce::File& bundle)
+    {
+        if (auto error = checkFile (bundle.getChildFile ("Contents/Info.plist")); error != Problem::none) return error;
+        const auto binary = bundleExecutable (bundle);
+        if (auto error = checkFile (binary); error != Problem::none) return error;
+        const auto path = binary.getFullPathName();
+        const auto url = CFURLCreateFromFileSystemRepresentation (nullptr, (const UInt8*) path.toRawUTF8(),
+                                                                  (CFIndex) path.getNumBytesAsUTF8(), false);
+        if (url == nullptr) return Problem::unreadable;
+        const auto architectures = CFBundleCopyExecutableArchitecturesForURL (url);
+        CFRelease (url);
+        if (architectures == nullptr) return Problem::damaged;
+        const juce::ScopeGuard release { [architectures] { CFRelease (architectures); } };
+        const auto count = CFArrayGetCount (architectures);
+        if (count == 0) return Problem::damaged;
+        for (CFIndex i = 0; i < count; ++i)
+        {
+            int cpu = 0;
+            if (! CFNumberGetValue ((CFNumberRef) CFArrayGetValueAtIndex (architectures, i), kCFNumberIntType, &cpu))
+                return Problem::damaged;
+           #if JUCE_ARM
+            if (cpu == CPU_TYPE_ARM64) return Problem::none;
+            if (count == 1 && cpu == CPU_TYPE_X86_64) return Problem::intelOnly;
+           #else
+            if (cpu == CPU_TYPE_X86_64) return Problem::none;
+           #endif
+        }
+        return Problem::incompatible;
+    }
+}
+
+juce::Time vst3BundleChangeTime (const juce::File& bundle)
+{
+    const auto executable = bundleExecutable (bundle);
+    if (executable == juce::File()) return {};
+    juce::int64 latest = 0;
+    for (const auto& file : { bundle, executable, executable.getParentDirectory(), bundle.getChildFile ("Contents/Info.plist"),
+                              bundle.getChildFile ("Contents/Resources/moduleinfo.json"),
+                              bundle.getChildFile ("Contents/moduleinfo.json") })
+    {
+        struct stat s {};
+        if (::stat (file.getFullPathName().toRawUTF8(), &s) != 0)
+        {
+            if (file == executable || errno != ENOENT) return {};
+            continue;
+        }
+        const auto& t = s.st_ctimespec;
+        latest = juce::jmax (latest, (juce::int64) t.tv_sec * 1000 + t.tv_nsec / 1000000);
+    }
+    return juce::Time (latest);
+}
+
+PluginRuntimeCheck::PluginRuntimeCheck (Options) {}
+
+PluginRuntimeResult PluginRuntimeCheck::check (const juce::String& path, const juce::String& format,
+                                               const std::function<bool()>& cancelled)
+{
+    PluginRuntimeResult result { path, format };
+    if (format != "VST3" || ! juce::File::isAbsolutePath (path) || (cancelled && cancelled())) return result;
+    const auto start = juce::Time::getMillisecondCounterHiRes();
+    result.problem = inspectBundle (juce::File (path));
+    if (result.problem == Problem::none) result.problem = Problem::loadFailed;
+    result.elapsedMs = (juce::int64) (juce::Time::getMillisecondCounterHiRes() - start);
+    return result;
+}
+} // namespace gocue
+#else
 #include <windows.h>
 
 namespace gocue
@@ -282,3 +388,4 @@ PluginRuntimeResult PluginRuntimeCheck::check (const juce::String& path, const j
     return result;
 }
 } // namespace gocue
+#endif

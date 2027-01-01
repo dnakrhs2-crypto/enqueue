@@ -69,6 +69,6 @@ target_sources(LiveMixWebGuestProbe PRIVATE "${PROJECT_SOURCE_DIR}/livemix/tools
 target_compile_definitions(LiveMixWebGuestProbe PRIVATE
     JUCE_APPLICATION_NAME_STRING="LiveMixWebGuestProbe"
     GOCUE_HAS_WINSPARKLE=0)
-target_link_libraries(LiveMixWebGuestProbe PRIVATE LiveMixCore winmm)
+target_link_libraries(LiveMixWebGuestProbe PRIVATE LiveMixCore $<$<PLATFORM_ID:Windows>:winmm>)
 set_target_properties(LiveMixWebGuestProbe PROPERTIES
     MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>" EXCLUDE_FROM_ALL TRUE)

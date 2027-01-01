@@ -2,6 +2,19 @@
 
 #include "WebDavBackup.h"
 
+#if JUCE_MAC
+
+// The main executable is filled on the packaging PC before signing.
+namespace gocue::livemix::BackupServer
+{
+bool isConfigured();
+juce::String baseUrl();
+juce::String share();
+WebDavBackup::Target target (const juce::String& accountId, const juce::String& accountPassword);
+}
+
+#else
+
 // The backup server account is built into the app at build time from a file outside the repository
 // (CMake: LIVEMIX_BACKUP_ACCOUNT_FILE). A build without it has no online backup.
 #ifndef LIVEMIX_BACKUP_URL
@@ -46,3 +59,5 @@ inline WebDavBackup::Target target (const juce::String& accountId, const juce::S
 }
 
 } // namespace gocue::livemix::BackupServer
+
+#endif

@@ -30,6 +30,27 @@ namespace
         return (int) juce::jlimit ((double) std::numeric_limits<int>::min(), (double) std::numeric_limits<int>::max(), d);
     }
 
+   #if JUCE_MAC
+    // Windows 0.35.1 treats a POSIX path as a usable non-file identifier. Leave the
+    // duplicate XML path empty for its catalogue lookup, then restore it on Mac.
+    juce::String macVst3Description (const PluginSlotState& slot, const juce::String& from, const juce::String& to)
+    {
+        if (slot.format != "VST3" || slot.uniqueId == 0 || slot.descriptionXml.isEmpty()
+            || ! slot.fileOrIdentifier.startsWithChar ('/') || slot.fileOrIdentifier.startsWith ("//"))
+            return slot.descriptionXml;
+
+        auto xml = juce::parseXML (slot.descriptionXml);
+        if (! xml || ! xml->hasTagName ("PLUGIN") || xml->getStringAttribute ("format") != slot.format
+            || xml->getStringAttribute ("uniqueId").getHexValue32() != slot.uniqueId
+            || xml->getStringAttribute ("name") != slot.name
+            || ! xml->hasAttribute ("file") || xml->getStringAttribute ("file") != from)
+            return slot.descriptionXml;
+
+        xml->setAttribute ("file", to);
+        return xml->toString (juce::XmlElement::TextFormat().singleLine().withoutHeader());
+    }
+   #endif
+
     juce::var pluginToVar (const PluginSlotState& p)
     {
         auto* obj = new juce::DynamicObject();
@@ -38,7 +59,11 @@ namespace
         obj->setProperty ("fileOrIdentifier", p.fileOrIdentifier);
         obj->setProperty ("uniqueId", p.uniqueId);
         obj->setProperty ("state", p.stateBase64);
+       #if JUCE_MAC
+        obj->setProperty ("description", macVst3Description (p, p.fileOrIdentifier, {}));
+       #else
         obj->setProperty ("description", p.descriptionXml);
+       #endif
         obj->setProperty ("bypassed", p.bypassed);
         obj->setProperty ("slotId", p.slotId.toString());
         return juce::var (obj);
@@ -53,6 +78,9 @@ namespace
         p.uniqueId         = intProperty (v, "uniqueId", 0);
         p.stateBase64      = v.getProperty ("state", "").toString();
         p.descriptionXml   = v.getProperty ("description", "").toString();
+       #if JUCE_MAC
+        p.descriptionXml   = macVst3Description (p, {}, p.fileOrIdentifier);
+       #endif
         p.bypassed         = (bool) v.getProperty ("bypassed", false);
 
         if (const juce::Uuid saved (v.getProperty ("slotId", "").toString()); ! saved.isNull())

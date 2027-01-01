@@ -1,7 +1,4 @@
-#ifndef NOMINMAX
- #define NOMINMAX
-#endif
-#include <windows.h>
+#include "LiveMixCollabPlatform.h"
 #include "ui/CollabWindow.h"
 #include "ui/LiveMixLookAndFeel.h"
 #include "../livemix/src/ui/MainComponent.h"
@@ -36,11 +33,7 @@ struct Theme
 };
 void dispatch()
 {
-    MSG message {};
-    for (int i = 0; i < 100 && PeekMessageW (&message, nullptr, 0, 0, PM_REMOVE); ++i)
-    {
-        TranslateMessage (&message); DispatchMessageW (&message);
-    }
+    collabtest::dispatchMessages (100);
 }
 struct InputWindow : juce::DocumentWindow
 {
@@ -195,7 +188,7 @@ public:
             expectEquals (prefs.getCollabRate(), 48000);
             prefs.setCollabRate (96000); expectEquals (prefs.getCollabRate(), 48000);
             collab::CollabAudio audio;
-            expect (! audio.setWireRate (96000)); expectEquals (audio.getWireRate(), 48000u);
+            expect (! audio.setWireRate (96000)); expectEquals<juce::uint64> (audio.getWireRate(), 48000u);
         }
 
         beginTest ("digits, next focus, backspace, clipboard paste and Enter use the join action");

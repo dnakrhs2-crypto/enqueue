@@ -317,10 +317,72 @@ public:
             }
         }
 
+        beginTest ("CoreAudio sessions keep independent endpoints, offline routes and plugin data");
+        for (const auto& device : { MixDevice { "CoreAudio", "Microphone", "Interface", 128, 44100.0 },
+                                    MixDevice { "CoreAudio", "Interface", "", 512, 48000.0 },
+                                    MixDevice { "CoreAudio", "", "Interface", 256, 48000.0 },
+                                    MixDevice { "CoreAudio", "", "", 256, 44100.0 } })
+        {
+            MixSession session;
+            session.device = device;
+            session.addChannel();
+            session.channels.front().inputFirst = 7;
+            session.channels.front().output = { true, true, 12 };
+            PluginSlotState slot;
+            slot.name = "Channel insert";
+            slot.fileOrIdentifier = "test://channel";
+            slot.stateBase64 = "AAEC";
+            session.channels.front().chain.push_back (slot);
+            session.master.outputFirst = 14;
+            MixSession loaded;
+            expect (MixSession::fromJson (session.toJson(), loaded).wasOk());
+            expect (loaded.device.isCoreAudio() && ! loaded.device.isAsio());
+            expectEquals (loaded.device.input, device.input);
+            expectEquals (loaded.device.output, device.output);
+            expectEquals (loaded.device.bufferSize, device.bufferSize);
+            expectEquals (loaded.device.sampleRate, device.sampleRate);
+            expectEquals (loaded.master.outputFirst, 14);
+            expectEquals (loaded.channels.front().inputFirst, 7);
+            expectEquals (loaded.channels.front().output.directFirst, 12);
+            expectEquals (loaded.channels.front().chain.front().stateBase64, slot.stateBase64);
+        }
+
+       #if JUCE_MAC
+        beginTest ("a Mac VST3 session lets Windows resolve the insert and reopens locally with the original description");
+        {
+            MixSession session;
+            session.addChannel();
+            PluginSlotState slot;
+            slot.name = "EQ";
+            slot.uniqueId = 42;
+            slot.fileOrIdentifier = "/Library/Audio/Plug-Ins/VST3/A & B/EQ.vst3";
+            slot.descriptionXml = R"(<PLUGIN name="EQ" format="VST3" file="/Library/Audio/Plug-Ins/VST3/A &amp; B/EQ.vst3" uniqueId="2a"/>)";
+            slot.stateBase64 = "AAEC";
+            session.channels.front().chain.push_back (slot);
+
+            const auto json = session.toJson();
+            const auto saved = juce::JSON::parse (json)["channels"][0]["chain"][0];
+            expectEquals (saved["fileOrIdentifier"].toString(), slot.fileOrIdentifier);
+            expectEquals (saved["description"].toString(), juce::String (R"(<PLUGIN name="EQ" format="VST3" file="" uniqueId="2a"/>)"));
+
+            MixSession loaded;
+            expect (MixSession::fromJson (json, loaded).wasOk());
+            const auto& restored = loaded.channels.front().chain.front();
+            expectEquals (restored.descriptionXml, slot.descriptionXml);
+            expectEquals (restored.fileOrIdentifier, slot.fileOrIdentifier);
+            expect (restored.slotId == slot.slotId && restored.stateBase64 == slot.stateBase64);
+            expectEquals (loaded.toJson(), json);
+        }
+       #endif
+
         beginTest ("device defaults and ASIO sanitisation retain one device for both directions");
         {
             MixSession session;
+           #if JUCE_MAC
+            expectEquals (session.device.type, juce::String ("CoreAudio"));
+           #else
             expectEquals (session.device.type, juce::String ("ASIO"));
+           #endif
             expect (session.device.input.isEmpty() && session.device.output.isEmpty());
             expect (! session.master.sendToObs);
             session.device = { "asio", "Focusrite USB ASIO", "Another device", 128, 44100.0 };

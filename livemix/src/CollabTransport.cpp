@@ -1,7 +1,10 @@
-#include <winsock2.h>
-#include <ws2tcpip.h>
-#include <windows.h>
-#include <avrt.h>
+#include "CollabSocket.h"
+#include "CollabWake.h"
+#if defined (_WIN32)
+ #include <avrt.h>
+#else
+ #include <pthread/qos.h>
+#endif
 #include "CollabTransport.h"
 #include "Localisation.h"
 #include "CollabAudio.h"
@@ -43,6 +46,7 @@ uint64_t nowNs() noexcept
 }
 struct ProAudio
 {
+   #if JUCE_WINDOWS
     ProAudio()
     {
         DWORD index = 0; handle = AvSetMmThreadCharacteristicsW (L"Pro Audio", &index);
@@ -51,16 +55,20 @@ struct ProAudio
     }
     ~ProAudio() { if (handle != nullptr) AvRevertMmThreadCharacteristics (handle); }
     HANDLE handle = nullptr;
+   #else
+    // Both workers are dedicated to this transport and exit on stop().
+    ProAudio() { pthread_set_qos_class_self_np (QOS_CLASS_USER_INTERACTIVE, 0); }
+   #endif
 };
 bool resolve (const CollabTransport::Address& address, sockaddr_in& result)
 {
-    result = {}; result.sin_family = AF_INET; result.sin_port = htons ((u_short) address.port);
-    return address.port > 0 && address.port <= 65535 && InetPtonA (AF_INET, address.host.toRawUTF8(), &result.sin_addr) == 1;
+    result = net::ipv4 (address.port);
+    return address.port > 0 && address.port <= 65535 && inet_pton (AF_INET, address.host.toRawUTF8(), &result.sin_addr) == 1;
 }
 CollabTransport::Address describe (const sockaddr_in& addr)
 {
     char host[INET_ADDRSTRLEN] {};
-    InetNtopA (AF_INET, const_cast<in_addr*> (&addr.sin_addr), host, sizeof (host));
+    inet_ntop (AF_INET, &addr.sin_addr, host, sizeof (host));
     return { host, ntohs (addr.sin_port) };
 }
 bool sameAddress (const sockaddr_in& a, const sockaddr_in& b)
@@ -88,12 +96,6 @@ bool isStunSuccess (const uint8_t* d, size_t bytes)
 
 struct CollabTransport::Impl
 {
-    Impl()
-    {
-        WSADATA data {}; winsock = WSAStartup (MAKEWORD (2, 2), &data) == 0;
-        wake = CreateEventW (nullptr, FALSE, FALSE, nullptr);
-    }
-    ~Impl() { if (wake != nullptr) CloseHandle (wake); if (winsock) WSACleanup(); }
     struct AudioAccess
     {
         explicit AudioAccess (const Impl& i) : impl (i)
@@ -106,9 +108,12 @@ struct CollabTransport::Impl
         CollabAudio* audio;
     };
 
-    bool winsock = false;
-    SOCKET socket = INVALID_SOCKET;
-    HANDLE wake = nullptr;
+    net::Runtime runtime;
+    net::Socket socket = net::invalid;
+    WakeEvent wake;
+   #if JUCE_MAC
+    WakeEvent stopReceiver;
+   #endif
     std::atomic<bool> running { false }, probeSeen { false };
     std::atomic<int> port { 0 };
     std::atomic<State> state { State::off };
@@ -201,6 +206,9 @@ struct CollabTransport::Impl
         uint32_t timeLimitSeq = 0;
         c::Revision timeLimitRevision = 0;
         c::Revision offerRevision = 0;
+       #if JUCE_MAC
+        c::Revision v1Revision = 0;
+       #endif
         OfferV2 offer;
         RosterSnapshot acknowledged, pendingRoster;
         std::array<Datagram, 64> output {};
@@ -235,7 +243,7 @@ struct CollabTransport::Impl
     void post (std::function<void()> command)
     {
         const juce::ScopedLock lock (control);
-        commands.push_back (std::move (command)); commandsPending.store (true); SetEvent (wake);
+        commands.push_back (std::move (command)); commandsPending.store (true); wake.signal();
     }
     void runCommands()
     {
@@ -303,6 +311,9 @@ struct CollabTransport::Impl
                 if (existing == nullptr) continue;
                 *existing = Link {};
                 existing->id = p.participantId; existing->generation = p.generation; existing->enabled = true;
+               #if JUCE_MAC
+                existing->v1Revision = roster.revision;
+               #endif
                 existing->started = nowNs();
                 const auto n = indexOf (*existing);
                 linkSent[n] = 0; linkReceived[n] = 0; linkDropped[n] = 0; linkPunched[n] = 0; linkRtt[n] = 0;
@@ -389,6 +400,18 @@ struct CollabTransport::Impl
         // A guest can start sending at the advertised revision as soon as it ACKs.
         // Keep every existing link on its last ACK until our own audio table is installed too.
         if (! rosterReady (roster)) return;
+       #if JUCE_MAC
+        // A native welcome posts peerChanged to the session. Keep playing v1
+        // until that join is in the first roster we offer this peer. Otherwise
+        // the connected revision supersedes the connecting one at the host
+        // while the guest has already ACKed the latter and switched to v2.
+        // A web link becomes connected through its roster ACK itself.
+        if (! l.web && ! l.txV2 && callbacks.isRosterInstalled)
+        {
+            const auto* peer = findMember (roster, l.id);
+            if (peer == nullptr || peer->state != c::ConnectionState::connected) return;
+        }
+       #endif
         if (l.pendingRoster.revision != roster.revision)
         {
             l.pendingRoster = roster; l.rosterSeq = ++controlSeq;
@@ -716,6 +739,11 @@ struct CollabTransport::Impl
             const auto* m = findMember (roster, l.id);
             if (m == nullptr) return;
             auto v2 = controlHeader (c::Kind::audio); v2.origin = v2.linkSender = l.id;
+           #if JUCE_MAC
+            // v1 has no revision. This is still the original direct stream,
+            // even while a newer v2 table is awaiting installation and ACK.
+            v2.rosterRevision = l.v1Revision;
+           #endif
             v2.flags = c::Flags::stereoPcm24; v2.seq = h.seq; v2.firstFrame = h.firstFrame;
             v2.streamEpoch = m->streamEpoch; v2.frames = h.frames; v2.payloadBytes = h.payloadBytes;
             l.lastReceived = d.arrival; ++received; ++linkReceived[indexOf (l)];
@@ -928,7 +956,9 @@ struct CollabTransport::Impl
         for (auto& l : links)
         {
             if (! l.enabled) continue;
+           #if ! JUCE_MAC
             if (! starHost) acknowledgeInstalledRoster (l);
+           #endif
             // A web guest's page stops sending while its phone is in the background (10/28: dropped after three
             // seconds). Its DataChannel, ICE consent (30 s) and bye end a guest that really left, so silence alone
             // never removes a web link.
@@ -973,6 +1003,13 @@ struct CollabTransport::Impl
         {
             if (d.bytes >= 5 && d.data[4] == 1) receiveV1 (d); else receiveV2 (d, false);
         }
+       #if JUCE_MAC
+        // Consume the host's already queued v1 audio before an asynchronous
+        // roster installation activates v2. From the ACK on, only v2 plays.
+        if (! starHost)
+            for (auto& l : links)
+                if (l.enabled) acknowledgeInstalledRoster (l);
+       #endif
         for (size_t n = 0; n < 128 && webInput.pop (d); ++n) receiveV2 (d, true);
         const auto ms = nowNs() / 1000000;
         raw.tick (ms);
@@ -1033,7 +1070,7 @@ struct CollabTransport::Impl
             if ((type == 0x0020 || type == 0x0001) && length >= 8 && d[i + 5] == 0x01)
             {
                 const bool xored = type == 0x0020;
-                sockaddr_in mapped {}; mapped.sin_family = AF_INET;
+                auto mapped = net::ipv4();
                 const int port = (d[i + 6] << 8 | d[i + 7]) ^ (xored ? 0x2112 : 0);
                 mapped.sin_port = htons ((u_short) port);
                 auto* ip = reinterpret_cast<uint8_t*> (&mapped.sin_addr);
@@ -1092,12 +1129,16 @@ struct CollabTransport::Impl
         std::array<uint8_t, maxDatagram + 1> data;
         while (running.load())
         {
+           #if JUCE_WINDOWS
             fd_set readable; FD_ZERO (&readable); FD_SET (socket, &readable);
             timeval timeout { 0, 50000 };
             if (select (0, &readable, nullptr, nullptr, &timeout) <= 0) continue;
-            sockaddr_in from {}; int addressBytes = sizeof (from);
-            const int bytes = recvfrom (socket, reinterpret_cast<char*> (data.data()), (int) data.size(), 0,
-                                        reinterpret_cast<sockaddr*> (&from), &addressBytes);
+           #else
+            if (! stopReceiver.waitForSocket (socket)) continue;
+           #endif
+            sockaddr_in from {}; net::Length addressBytes = sizeof (from);
+            const auto bytes = recvfrom (socket, reinterpret_cast<char*> (data.data()), (int) data.size(), 0,
+                                         reinterpret_cast<sockaddr*> (&from), &addressBytes);
             // Low-TTL hellos can produce ICMP Time Exceeded (WSAENETRESET). It is not
             // a host packet or a link failure; keep receiving without changing state.
             if (bytes <= 0) continue;
@@ -1119,7 +1160,7 @@ struct CollabTransport::Impl
                         if (! rawInput.push (d)) ++rawInputDrops;
                     }
                     else udpInput.push (d);
-                    SetEvent (wake);
+                    wake.signal();
                 }
                 continue;
             }
@@ -1210,8 +1251,7 @@ struct CollabTransport::Impl
             {
                 runCommands(); starTick();
                 const AudioAccess access (*this);
-                HANDLE events[2] { wake, access.audio != nullptr ? access.audio->getSendEvent() : nullptr };
-                WaitForMultipleObjects (events[1] != nullptr ? 2 : 1, events, FALSE, 20);
+                wake.wait (access.audio != nullptr ? access.audio->getSendEvent() : nullptr, 20);
                 continue;
             }
             {
@@ -1255,9 +1295,8 @@ struct CollabTransport::Impl
                     auto h = packet; h.session = session; h.sender = sender; h.seq = sequence.fetch_add (1);
                     send (h, payload, peerAddress);
                 });
-            HANDLE events[2] { wake, access.audio != nullptr ? access.audio->getSendEvent() : nullptr };
             // Audio signals the second event. The timer also services hello, timeout and ping without polling audio.
-            WaitForMultipleObjects (events[1] != nullptr ? 2 : 1, events, FALSE, state.load() == State::connected ? 1000 : 100);
+            wake.wait (access.audio != nullptr ? access.audio->getSendEvent() : nullptr, state.load() == State::connected ? 1000 : 100);
         }
         if (useV2.load()) stopStar();
     }
@@ -1275,26 +1314,30 @@ juce::String CollabTransport::open (int wantedPort, bool loopbackOnly)
     stop();
     auto& i = *impl;
     auto failure = [&] { return trf ("UDP 포트 {0}을 열 수 없습니다", juce::String (wantedPort)); };
-    if (! i.winsock || wantedPort < 0 || wantedPort > 65535) return failure();
+    if (! i.runtime.ready || ! i.wake.valid() || wantedPort < 0 || wantedPort > 65535) return failure();
+   #if JUCE_MAC
+    if (! i.stopReceiver.valid()) return failure();
+   #endif
     i.socket = socket (AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-    if (i.socket == INVALID_SOCKET) return failure();
+    if (i.socket == net::invalid) return failure();
     i.defaultTtl = 0;
-    int ttlBytes = sizeof (i.defaultTtl);
+    net::Length ttlBytes = sizeof (i.defaultTtl);
     getsockopt (i.socket, IPPROTO_IP, IP_TTL, reinterpret_cast<char*> (&i.defaultTtl), &ttlBytes);
     const int size = 64 * 1024;
-    const DWORD timeout = 50;
     setsockopt (i.socket, SOL_SOCKET, SO_SNDBUF, reinterpret_cast<const char*> (&size), sizeof (size));
     setsockopt (i.socket, SOL_SOCKET, SO_RCVBUF, reinterpret_cast<const char*> (&size), sizeof (size));
+   #if JUCE_WINDOWS
+    const DWORD timeout = 50;
     setsockopt (i.socket, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*> (&timeout), sizeof (timeout));
-    sockaddr_in local {}; local.sin_family = AF_INET; local.sin_port = htons ((u_short) wantedPort);
-    local.sin_addr.s_addr = htonl (loopbackOnly ? INADDR_LOOPBACK : INADDR_ANY);
-    if (bind (i.socket, reinterpret_cast<const sockaddr*> (&local), sizeof (local)) != 0)
+   #endif
+    auto local = net::ipv4 (wantedPort, loopbackOnly);
+    net::Length bytes = sizeof (local);
+    if (bind (i.socket, reinterpret_cast<const sockaddr*> (&local), sizeof (local)) != 0
+        || ! net::nonblocking (i.socket)
+        || getsockname (i.socket, reinterpret_cast<sockaddr*> (&local), &bytes) != 0)
     {
-        closesocket (i.socket); i.socket = INVALID_SOCKET; return failure();
+        net::closeSocket (i.socket); i.socket = net::invalid; return failure();
     }
-    // sendto must never wait behind a slow link. select() bounds receive waits.
-    u_long nonblocking = 1; ioctlsocket (i.socket, FIONBIO, &nonblocking);
-    int bytes = sizeof (local); getsockname (i.socket, reinterpret_cast<sockaddr*> (&local), &bytes);
     i.loopback = loopbackOnly;
     i.port.store (ntohs (local.sin_port)); i.running.store (true);
     i.receiver = std::thread ([&i] { i.receiveLoop(); }); i.transmitter = std::thread ([&i] { i.sendLoop(); });
@@ -1324,7 +1367,7 @@ void CollabTransport::startHost (uint64_t session, const PeerInfo& me)
     i.lastHello = i.lastPing = 0; i.rttCount = i.rttIndex = 0; i.rttMs = 0;
     i.sent.store (0); i.received.store (0); i.sequence.store (0);
     i.punchTargets.clear(); i.punchUntil = i.lastPunch = 0; i.punched.store (0);
-    i.changeState (State::waiting); SetEvent (i.wake);
+    i.changeState (State::waiting); i.wake.signal();
 }
 void CollabTransport::punch (const std::vector<Address>& targets, int milliseconds)
 {
@@ -1338,19 +1381,19 @@ void CollabTransport::punch (const std::vector<Address>& targets, int millisecon
             i.punchTargets.push_back (addr);
     }
     i.punchUntil = nowNs() + (uint64_t) std::max (0, milliseconds) * 1000000ULL; i.lastPunch = 0;
-    SetEvent (i.wake);
+    i.wake.signal();
 }
 CollabTransport::Mapping CollabTransport::discoverPublic (const std::vector<Address>& servers, int timeoutMs)
 {
     auto& i = *impl;
-    if (i.socket == INVALID_SOCKET) return {};   // open/stop/this run on the session worker only
+    if (i.socket == net::invalid) return {};   // open/stop/this run on the session worker only
     std::vector<sockaddr_in> targets;
     for (const auto& server : servers)   // DNS outside the lock: the receiver keeps running meanwhile
     {
         sockaddr_in to {};
-        // a socket bound to 127.0.0.1 (loopback tests) cannot reach a server outside this PC; two names of one
-        // server count once (only different servers can tell a symmetric NAT)
-        if (resolveName (server, to) && ! (i.loopback && (ntohl (to.sin_addr.s_addr) >> 24) != 127)
+        // Loopback tests only use numeric endpoints, including STUN. Never
+        // resolve the production server names through DNS in this mode.
+        if ((i.loopback ? resolve (server, to) && (ntohl (to.sin_addr.s_addr) >> 24) == 127 : resolveName (server, to))
             && std::none_of (targets.begin(), targets.end(), [&to] (const auto& t) { return sameAddress (t, to); }))
             targets.push_back (to);
     }
@@ -1426,7 +1469,7 @@ void CollabTransport::startGuest (uint64_t session, const std::vector<Address>& 
     i.host = false; i.candidates.clear();
     i.helloWarmup.start (helloTtl, helloTtlMs);
     for (const auto& address : candidates) { sockaddr_in addr {}; if (resolve (address, addr)) i.candidates.push_back (addr); }
-    i.changeState (State::connecting); SetEvent (i.wake);
+    i.changeState (State::connecting); i.wake.signal();
 }
 void CollabTransport::expectProbe (const Nonce& nonce)
 {
@@ -1508,13 +1551,16 @@ void CollabTransport::stop()
     auto& i = *impl;
     {
         const juce::ScopedLock lock (i.control);
-        if (! i.useV2.load() && i.socket != INVALID_SOCKET && i.havePeer)
+        if (! i.useV2.load() && i.socket != net::invalid && i.havePeer)
             for (int n = 0; n < 3; ++n) i.sendControl (Kind::bye, i.peerAddress);
-        i.running.store (false); SetEvent (i.wake);
+        i.running.store (false); i.wake.signal();
+       #if JUCE_MAC
+        if (i.receiver.joinable()) i.stopReceiver.signal();
+       #endif
     }
     if (i.receiver.joinable()) i.receiver.join();
     if (i.transmitter.joinable()) i.transmitter.join();
-    if (i.socket != INVALID_SOCKET) { closesocket (i.socket); i.socket = INVALID_SOCKET; }
+    if (i.socket != net::invalid) { net::closeSocket (i.socket); i.socket = net::invalid; }
     i.useV2.store (false);
     while (i.webReaders.load() != 0) std::this_thread::yield();
     const juce::ScopedLock lock (i.control);
@@ -1538,12 +1584,12 @@ void CollabTransport::stop()
 void CollabTransport::attachAudio (CollabAudio& a)
 {
     if (auto* old = impl->audio.load()) { detachAudio (*old); old->transportStopped(); }
-    impl->audio.store (&a); a.setConnected (getState() == State::connected); SetEvent (impl->wake);
+    impl->audio.store (&a); a.setConnected (getState() == State::connected); impl->wake.signal();
 }
 void CollabTransport::detachAudio (CollabAudio& a)
 {
     if (impl->audio.load() != &a) return;
-    impl->audio.store (nullptr); SetEvent (impl->wake);
+    impl->audio.store (nullptr); impl->wake.signal();
     while (impl->audioReaders.load() != 0) std::this_thread::yield();
 }
 
@@ -1561,7 +1607,7 @@ void CollabTransport::configureV2 (c::ParticipantId self, const RosterSnapshot& 
         i->localSink = [i] (const Header& h, const uint8_t* p, const c::RawAudioView& v) { i->sendLocal (h, p, v); };
         i->setPeers (peers);
     });
-    impl->useV2.store (true); SetEvent (impl->wake);
+    impl->useV2.store (true); impl->wake.signal();
 }
 void CollabTransport::updateRoster (const RosterSnapshot& roster)
 {
@@ -1600,7 +1646,7 @@ void CollabTransport::receiveWebPacket (const c::HeaderV2& h, const uint8_t* pay
     Impl::Datagram d; d.generation = impl->webGeneration.load(); d.arrival = arrivalNs;
     if (d.generation == 0) return;
     d.bytes = writePacketV2 (d.data.data(), d.data.size(), h, payload);
-    if (d.bytes != 0) { impl->webInput.push (d); SetEvent (impl->wake); }
+    if (d.bytes != 0) { impl->webInput.push (d); impl->wake.signal(); }
 }
 void CollabTransport::setWebLink (c::ParticipantId webId, c::ConnectionGeneration generation, WebLinkSend send)
 {

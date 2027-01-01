@@ -46,6 +46,10 @@ public:
     /** To the current file. An optional complete snapshot from the immediately preceding checkPluginStates can
         be reused in this same message-thread call; never retain it across user actions or a message-loop turn. */
     juce::Result saveIfPossible (const MixSession* captureForSave = nullptr);
+   #if JUCE_MAC
+    /** Read a fresh, complete mix after the install question or save panel. */
+    juce::Result saveForUpdate (const juce::File& target);
+   #endif
 
     // structure
     juce::Uuid addChannel();
@@ -136,6 +140,21 @@ public:
     /** Message thread, at save/leave boundaries only: compare a complete live capture with the last file written
         or loaded, never the chain's read cache. True means a difference was found and the document is dirty. */
     bool checkPluginStates (std::optional<MixSession>* captureForSave = nullptr);
+   #if JUCE_MAC
+    /** A later step cancelled quit, so the discarded mixer is still open and unsaved. */
+    void restoreDiscardedChangesAfterQuitAborted() noexcept
+    {
+        if (std::exchange (pluginEditsDiscarded, false))
+            dirty.store (true, std::memory_order_release);
+    }
+
+    /** A failed read can hide an unreported edit in another slot. Retry through save unless the user discarded it. */
+    bool needsSaveWithPluginStates (std::optional<MixSession>& captured)
+    {
+        checkPluginStates (&captured);
+        return isDirty() || (! captured && ! pluginEditsDiscarded);
+    }
+   #endif
     /** Editor close: capture only this instance. Missing/retired instances and failed reads change nothing. */
     bool checkPluginState (juce::AudioPluginInstance& plugin);
 

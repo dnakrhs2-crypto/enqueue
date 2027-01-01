@@ -7,6 +7,7 @@
 #include "studio/StudioController.h"
 #include "studio/StudioWindow.h"
 #include "AudioBackends.h"
+#include "Startup.h"
 #include "app/Links.h"
 #include "app/Updater.h"
 
@@ -656,11 +657,25 @@ void MainComponent::resized()
     auto status = area.removeFromBottom (30);
     const bool narrowStatus = getWidth() < 700;   // portrait: a short tray hint, the rest of the line for the status
     const bool showTray = settings.getMinimiseToTray() && (! narrowStatus || (! settings.getCloseAsk() && settings.getCloseToTray()));
+   #if JUCE_MAC
+    statusRight.setText (showTray ? (narrowStatus ? tr ("최소화·닫기 → 메뉴 막대") : tr ("최소화하면 메뉴 막대에서 계속 동작합니다"))
+                                  : juce::String(), juce::dontSendNotification);
+   #else
     statusRight.setText (showTray ? (narrowStatus ? tr ("최소화·X → 트레이") : tr ("최소화하면 트레이에서 계속 동작합니다"))
                                   : juce::String(), juce::dontSendNotification);
+   #endif
     auto statusR = status.reduced (16, 0);
     statusR.removeFromRight (18);   // room for the grip
-    statusRight.setBounds (statusR.removeFromRight (narrowStatus ? 124 : statusR.getWidth() / 2));
+    int narrowWidth = 124;
+   #if JUCE_MAC
+    if (narrowStatus && showTray)
+    {
+        const auto width = juce::GlyphArrangement::getStringWidthInt (statusRight.getFont(), statusRight.getText())
+                         + statusRight.getBorderSize().getLeftAndRight();
+        narrowWidth = juce::jlimit (124, juce::jmax (124, statusR.getWidth() / 2), width);
+    }
+   #endif
+    statusRight.setBounds (statusR.removeFromRight (narrowStatus ? narrowWidth : statusR.getWidth() / 2));
     statusLeft.setBounds (statusR);
 
     if (cornerGrip != nullptr)
@@ -962,7 +977,7 @@ void MainComponent::showCollabWindow()
         {
             const auto device = engine.getOpenDevice();
             CollabPanel::OutputPairs pairs;
-            pairs.names = outputNames; pairs.asio = device.isAsio(); pairs.hasOutput = device.output.isNotEmpty();
+            pairs.names = outputNames; pairs.asio = device.hasOutputRouting(); pairs.hasOutput = device.output.isNotEmpty();
             pairs.running = engine.isDeviceRunning(); pairs.numOutputs = engine.getNumDeviceOutputs();
             return pairs;
         });
@@ -1017,10 +1032,9 @@ void MainComponent::updateDeviceNames()
     if (auto* device = engine.getDeviceManager().getCurrentAudioDevice())
     {
         inputNames = device->getInputChannelNames();
-        outputNames = current.isAsio() ? device->getOutputChannelNames()
-                                     : current.output.isEmpty() ? juce::StringArray() : juce::StringArray { "1", "2" };
+        outputNames = current.hasOutputRouting() ? engine.getOutputChannelNames()
+                                               : current.output.isEmpty() ? juce::StringArray() : juce::StringArray { "1", "2" };
         inputNames.removeRange (maxDeviceChannelsShown, inputNames.size());
-        outputNames.removeRange (current.isAsio() ? maxDeviceChannelsShown : 2, outputNames.size());
     }
 
     topBar.setDevices (names, current.input, typeName);
@@ -1028,15 +1042,23 @@ void MainComponent::updateDeviceNames()
 
 void MainComponent::chooseDevice (const juce::String& name)
 {
+   #if JUCE_MAC
+    if (! safeMode && AudioBackends::requestMicrophoneIfNeeded ([safe = juce::Component::SafePointer<MainComponent> (this), name]
+        {
+            if (safe != nullptr) safe->chooseDevice (name);
+        }))
+        return;
+   #endif
     auto wanted = engine.getOpenDevice();
     if (wanted.input == name && engine.isRunningWhole())   // with a part stopped it is reopened below
         return;
-    if (wanted.input.isEmpty())
+    if (! wanted.hasEndpoint())
     {
         const auto types = AudioBackends::availableTypes (engine.getDeviceManager());
         if (! types.contains (wanted.type) && ! types.isEmpty()) wanted.type = types[0];
         wanted.bufferSize = 0;
         wanted.sampleRate = wanted.isAsio() ? 0.0 : 48000.0;
+        if (wanted.isCoreAudio()) wanted = engine.coreAudioDefaults();
     }
     wanted.input = name;
     if (wanted.isAsio()) wanted.output = name;
@@ -1084,7 +1106,8 @@ void MainComponent::deviceChanged()
     {
         const auto open = engine.getOpenDevice();
         auto device = document.getSession().device;
-        if (device.isAsio() && device.input == open.input)
+        if ((device.isAsio() && open.isAsio() && device.input == open.input)
+            || (device.isCoreAudio() && open.isCoreAudio() && device.input == open.input && device.output == open.output))
         {
             device.bufferSize = open.bufferSize;
             document.setDeviceInfo (device);
@@ -1221,9 +1244,19 @@ void MainComponent::timerCallback()
 
 bool MainComponent::saveIfDirty()
 {
+   #if JUCE_MAC
+    // Sparkle's final capture was checked while we could still cancel quit.
+    // Do not read or overwrite it again from shutdown().
+    if (quittingForUpdate)
+        return true;
+   #endif
     std::optional<MixSession> captured;
+   #if JUCE_MAC
+    if (! document.hasFile() || ! document.needsSaveWithPluginStates (captured))
+   #else
     document.checkPluginStates (&captured);
     if (! document.isDirty() || ! document.hasFile())
+   #endif
         return true;   // nothing to write
 
     const auto result = document.saveIfPossible (captured ? &*captured : nullptr);
@@ -1322,10 +1355,18 @@ bool MainComponent::keyPressed (const juce::KeyPress& key, juce::Component*)
     // the session shortcuts, wherever the focus is in the window (a text field lets them through)
     const auto mods = key.getModifiers();
 
+   #if JUCE_MAC
+    if (! mods.isCommandDown() || mods.isCtrlDown() || mods.isAltDown())
+   #else
     if (! mods.isCtrlDown() || mods.isAltDown())
+   #endif
         return false;
 
+   #if JUCE_MAC
+    const auto code = GlobalHotkeys::physicalKey (key).getKeyCode();
+   #else
     const auto code = key.getKeyCode();
+   #endif
 
     if (code == 'S' || code == 's')
     {
@@ -1400,6 +1441,20 @@ juce::File MainComponent::defaultSessionFolder() const
     return folder;
 }
 
+bool MainComponent::updateBlocked() const
+{
+   #if JUCE_MAC
+    // Sparkle can ask while another JUCE dialog is open or a take is running.
+    // Don't close the dialog, stop a take, or replace a pending save panel.
+    using State = recording::State;
+    const auto state = engine.getRecorder().snapshot().state;
+    if (state == State::starting || state == State::recording || state == State::stopping
+        || engine.getStudio().isRecording() || juce::Component::getCurrentlyModalComponent() != nullptr)
+        return true;
+   #endif
+    return isUploadingBackup();
+}
+
 void MainComponent::askSaveBeforeUpdate (std::function<void (bool)> reply)
 {
     jassert (juce::MessageManager::getInstance()->isThisTheMessageThread());
@@ -1413,7 +1468,7 @@ void MainComponent::askSaveBeforeUpdate (std::function<void (bool)> reply)
 
     discardForUpdate = false;
     discardRecordingForUpdate = false;
-    if (isUploadingBackup())
+    if (updateBlocked())
     {
         reply (false);
         return;
@@ -1428,23 +1483,58 @@ void MainComponent::askSaveBeforeUpdate (std::function<void (bool)> reply)
             next (false);
             return;
         }
+       #if JUCE_MAC
+        if (self->updateBlocked())
+        {
+            self->discardForUpdate = false;
+            next (false);
+            return;
+        }
+       #endif
         self->askSaveRecordingBeforeUpdate ([self, next] (bool go)
         {
+           #if JUCE_MAC
+            go = go && self != nullptr && ! self->updateBlocked();
+           #endif
             if (! go && self != nullptr)
+            {
                 self->discardForUpdate = false;   // the update does not go on: LiveMix's 아니오 is taken back with it
+                self->discardRecordingForUpdate = false;
+            }
             next (go);
         });
     };
 
+    secureMixForUpdate (std::move (reply), false);
+}
+
+void MainComponent::secureMixForUpdate (std::function<void (bool)> reply, bool quitting)
+{
     document.pollPluginEdits();
+   #if JUCE_MAC
+    // A failed read can hide a silent preset edit anywhere in the mix.
+    // checkPluginStates returns whether bytes changed, not whether all were read.
+    std::optional<MixSession> captured;
+    document.checkPluginStates (&captured);
+    if (captured && quitting && document.isDirty() && document.hasFile())
+    {
+        // As on ordinary quit, save late edits once. Some plugins return
+        // different bytes on every read, even immediately after a save.
+        reply (saveMixForUpdate (&*captured));
+        return;
+    }
+    if (captured && ! document.isDirty())
+   #else
+    juce::ignoreUnused (quitting);
     document.checkPluginStates();
     if (! document.isDirty())
+   #endif
     {
         reply (true);
         return;
     }
 
-    // The session may be hidden in the tray or minimised when WinSparkle asks.
+    // The session may be hidden or minimised when the updater asks.
     if (auto* window = dynamic_cast<juce::ResizableWindow*> (getTopLevelComponent()))
     {
         window->setVisible (true);
@@ -1464,11 +1554,11 @@ void MainComponent::askSaveBeforeUpdate (std::function<void (bool)> reply)
     updateSavePending = true;
 
     juce::Component::SafePointer<MainComponent> safeThis (this);
-    auto finish = [safeThis, reply = std::move (reply)] (bool proceed)
+    auto finish = [safeThis, done = std::move (reply)] (bool proceed)
     {
         if (safeThis != nullptr)
             safeThis->updateSavePending = false;
-        reply (safeThis != nullptr && proceed);
+        done (safeThis != nullptr && proceed);
     };
     alert->enterModalState (true, juce::ModalCallbackFunction::create ([safeThis, finish] (int result)
     {
@@ -1492,17 +1582,28 @@ void MainComponent::askSaveBeforeUpdate (std::function<void (bool)> reply)
             return;
         }
 
-        const auto saved = safeThis->document.saveIfPossible();
-        if (saved.wasOk())
-        {
-            safeThis->setSaveError ({});
-            safeThis->topBar.refresh();
-        }
-        else
-            safeThis->setSaveError (saved.getErrorMessage());
-        finish (saved.wasOk());
+        // Never carry the pre-dialog capture across a user interaction.
+        finish (safeThis->saveMixForUpdate());
     }), true);
     alert->toFront (true);
+}
+
+bool MainComponent::saveMixForUpdate (const MixSession* captured)
+{
+   #if JUCE_MAC
+    const auto saved = captured != nullptr ? document.saveIfPossible (captured)
+                                           : document.saveForUpdate (document.getFile());
+   #else
+    const auto saved = document.saveIfPossible (captured);
+   #endif
+    if (saved.wasOk())
+    {
+        setSaveError ({});
+        topBar.refresh();
+    }
+    else
+        setSaveError (saved.getErrorMessage());
+    return saved.wasOk();
 }
 
 void MainComponent::applyUpdateDecisionBeforeQuit()
@@ -1572,25 +1673,86 @@ void MainComponent::askSaveRecordingBeforeUpdate (std::function<void (bool)> rep
     alert->toFront (true);
 }
 
-void MainComponent::secureBeforeQuit (std::function<void()> action)
+void MainComponent::secureBeforeQuit (std::function<void()> action, bool installing)
 {
+    if (installing && updateBlocked())
+        return;
+
     if (studioWindow != nullptr) studioWindow->getController().cancelImport();
     juce::Component::SafePointer<MainComponent> safeThis (this);
-    withSessionSecured ([safeThis, action]
+    // A second document may still need attention after the first question.
+    // Skip auto-saving a declined document, but keep it dirty until both are safe.
+    auto finish = [safeThis, action, installing]
     {
         if (safeThis == nullptr)
             return;
-        if (safeThis->studioWindow == nullptr)
+        if (installing)
         {
-            action();
+            if (safeThis->updateBlocked())
+                return;
+           #if JUCE_MAC
+            if (! Updater::confirmInstallQuit())
+                return;
+            safeThis->quittingForUpdate = true;
+           #endif
+            safeThis->applyUpdateDecisionBeforeQuit();
+        }
+        action();
+    };
+    auto secureRecording = [safeThis, finish, installing]
+    {
+        if (safeThis == nullptr)
+            return;
+        if (safeThis->studioWindow == nullptr || (installing && safeThis->discardRecordingForUpdate))
+        {
+            finish();
             return;
         }
-        safeThis->studioWindow->secureSession ([action] (bool proceed)
+        auto recorded = [=] (bool proceed)
         {
             if (proceed)
-                action();
-        });
-    });
+                finish();
+           #if JUCE_MAC
+            else if (safeThis != nullptr)
+                safeThis->document.restoreDiscardedChangesAfterQuitAborted();
+           #endif
+        };
+       #if JUCE_MAC
+        if (installing)
+        {
+            // secureSession normally completes inline. If a recording dialog
+            // intervenes, a preset may have changed since the last mix check.
+            auto deferred = std::make_shared<bool> (false);
+            safeThis->updateSavePending = true;
+            safeThis->studioWindow->secureSession ([safeThis, recorded, deferred] (bool proceed)
+            {
+                if (safeThis == nullptr)
+                    return;
+                safeThis->updateSavePending = false;
+                if (! proceed || safeThis->updateBlocked())
+                    return;
+                if (*deferred && ! safeThis->discardForUpdate)
+                    safeThis->secureMixForUpdate (recorded, true);
+                else
+                    recorded (true);
+            });
+            *deferred = true;
+            return;
+        }
+       #endif
+        safeThis->studioWindow->secureSession (recorded);
+    };
+    if (! installing)
+        return withSessionSecured (secureRecording);
+    if (discardForUpdate)
+        return secureRecording();
+
+    // Check before securing the recording. shutdown() is too late to ask.
+    secureMixForUpdate ([secureRecording] (bool proceed)
+    {
+        if (proceed)
+            secureRecording();
+    }, true);
 }
 
 void MainComponent::saveRecordingIfDirty()
@@ -1634,9 +1796,13 @@ void MainComponent::withSessionSecured (std::function<void()> action)
 {
     document.pollPluginEdits();   // a knob turned since the last timer tick counts
     std::optional<MixSession> captured;
+   #if JUCE_MAC
+    if (! document.needsSaveWithPluginStates (captured))
+   #else
     document.checkPluginStates (&captured);
 
     if (! document.isDirty())
+   #endif
     {
         action();
         return;
@@ -1747,12 +1913,17 @@ void MainComponent::loadSession (const juce::File& file)
         warnings.addArray (pluginErrors);
 
         // the device the session was saved with: a show saved for interface B must not run on A without a word
-        const auto deviceWarning = engine.openSessionDevice (document.getSession().device);
+        const auto& saved = document.getSession().device;
+        const auto deviceWarning = engine.openSessionDevice (saved);
 
         if (deviceWarning.isNotEmpty())
         {
             warnings.insert (0, deviceWarning);
             deviceChanged();
+        }
+        else if (! saved.hasEndpoint() && (saved.isCoreAudio() || engine.getOpenDevice().isCoreAudio()))
+        {
+            deviceChanged(); // an offline session has no device choice to replace
         }
         else
         {
@@ -1839,7 +2010,11 @@ void MainComponent::saveSessionAs (std::function<void (bool)> then)
         }
 
         // the document takes the new file's name unless the operator gave the session one of its own
+       #if JUCE_MAC
+        const auto result = self.updateSavePending ? self.document.saveForUpdate (file) : self.document.save (file);
+       #else
         const auto result = self.document.save (file);
+       #endif
 
         if (result.failed())
         {
@@ -1863,23 +2038,16 @@ void MainComponent::saveSessionAs (std::function<void (bool)> then)
 
 bool MainComponent::openFromCommandLine (const juce::String& commandLine)
 {
-    const juce::ArgumentList args ("LiveMix", commandLine);
-    bool mixNamed = false, recordingNamed = false;
-    for (const auto& arg : args.arguments)
-    {
-        const auto file = arg.resolveAsFile();
-        if (! mixNamed && file.hasFileExtension (MixSession::fileExtension))
-        {
-            pendingCommandLineFile = file;
-            mixNamed = true;   // even a missing mix keeps its notice instead of silently restoring the last one
-        }
-        else if (! recordingNamed && file.hasFileExtension (studio::Session::fileExtension))
-        {
-            pendingRecordingFile = file;
-            recordingNamed = true;
-        }
-    }
+    SessionFiles files;
+    files.add (commandLine);
+    return openSessionFiles (files);
+}
 
+bool MainComponent::openSessionFiles (const SessionFiles& files)
+{
+    const bool mixNamed = files.mix != juce::File(); // even a missing mix must keep its own failure notice
+    if (mixNamed) pendingCommandLineFile = files.mix;
+    if (files.recording != juce::File()) pendingRecordingFile = files.recording;
     openPendingCommandLineFiles();
     return mixNamed;
 }
@@ -1907,7 +2075,11 @@ juce::PopupMenu MainComponent::getMenuForIndex (int topLevelMenuIndex, const juc
     {
         juce::PopupMenu::Item item (text);
         item.itemID = id;
+       #if JUCE_MAC
+        item.shortcutKeyDescription = GlobalHotkeys::displayName (shortcut.replace ("Ctrl", "Command"));
+       #else
         item.shortcutKeyDescription = shortcut;
+       #endif
         return item;
     };
 
@@ -1956,7 +2128,12 @@ juce::PopupMenu MainComponent::getMenuForIndex (int topLevelMenuIndex, const juc
 
         case 4:
             menu.addItem (1, tr ("커뮤니티 (카카오톡 오픈채팅)"));
+           #if JUCE_MAC
+            if (Updater::isAvailable())
+                menu.addItem (2, tr ("업데이트 확인..."));
+           #else
             menu.addItem (2, tr ("업데이트 확인..."), Updater::isAvailable());
+           #endif
             menu.addSeparator();
             menu.addItem (3, tr ("LiveMix 정보"));
             break;
@@ -2053,7 +2230,11 @@ void MainComponent::renameSessionDialog()
 void MainComponent::showAbout()
 {
     juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "LiveMix " + juce::JUCEApplication::getInstance()->getApplicationVersion(),
+                                           #if JUCE_MAC
+                                            tr ("방송용 라이브 마이크 VST3 호스트\n곰튀김\n\nVST is a trademark of Steinberg Media Technologies GmbH."), tr ("확인"));
+                                           #else
                                             tr ("방송용 라이브 마이크 VST3 · VST2 호스트\n곰튀김\n\nVST is a trademark of Steinberg Media Technologies GmbH."), tr ("확인"));
+                                           #endif
 }
 
 void MainComponent::showBackupDialog()
@@ -2112,7 +2293,11 @@ void MainComponent::setHotkey (juce::StringArray& failures, int id, const juce::
     juce::String error;
 
     if (! hotkeys.set (id, juce::KeyPress::createFromDescription (description), error))
+       #if JUCE_MAC
+        failures.add (trf ("{0} 핫키({1}) 등록 실패: {2}", what, GlobalHotkeys::displayName (description), error));
+       #else
         failures.add (trf ("{0} 핫키({1}) 등록 실패: {2}", what, description, error));
+       #endif
 }
 
 void MainComponent::registerHotkeys()
@@ -2140,6 +2325,10 @@ void MainComponent::registerHotkeys()
 
 void MainComponent::registerTrackHotkeys()
 {
+   #if JUCE_MAC
+    if (capturingHotkey)
+        return; // the settings window restores all current tracks when capture ends
+   #endif
     auto failures = applyTrackHotkeys();
 
     if (failures == trackKeyFailures)
@@ -2439,6 +2628,9 @@ void MainComponent::showSettingsDialog()
                           {
                               if (safe == nullptr) return;
                               // the key being chosen must not fire its current action
+                             #if JUCE_MAC
+                              safe->capturingHotkey = capturing;
+                             #endif
                               if (capturing)
                                   for (int id = 1; id <= lastHotkeyId; ++id)
                                       safe->hotkeys.clear (id);

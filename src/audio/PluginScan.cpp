@@ -3,15 +3,31 @@
 #include <condition_variable>
 #include <cstring>
 #include <map>
-#include <windows.h>
-#include <werapi.h>
+#if JUCE_MAC
+ #include "audio/PluginHost.h"
+ #include <CoreFoundation/CoreFoundation.h>
+ #include <cerrno>
+ #include <crt_externs.h>
+ #include <fcntl.h>
+ #include <poll.h>
+ #include <spawn.h>
+ #include <set>
+ #include <sys/socket.h>
+ #include <sys/stat.h>
+ #include <sys/wait.h>
+ #include <thread>
+ #include <unistd.h>
+#else
+ #include <windows.h>
+ #include <werapi.h>
+#endif
 
 namespace gocue
 {
 namespace
 {
     constexpr auto workerId = "plugin-scan-worker";
-    constexpr auto workerPrefix = "--plugin-scan-worker:"; // JUCE appends the pipe name after ':'
+    constexpr auto workerPrefix = "--plugin-scan-worker:"; // Windows pipe name or macOS parent PID
 
     juce::StringArray readRuntimeMissingFiles (const juce::File& file)
     {
@@ -48,6 +64,181 @@ namespace
     }
 }
 
+#if JUCE_MAC
+namespace
+{
+    constexpr int workerSocket = 3;
+    constexpr juce::uint32 maxFrame = 64 * 1024 * 1024;
+
+    // JUCE can return moduleinfo.json without even opening the binary. In the
+    // worker only, verify that such a bundle loads and exports a VST3 factory.
+    bool canScanBundle (const juce::File& bundle)
+    {
+        if (! bundle.getChildFile ("Contents/Resources/moduleinfo.json").existsAsFile()
+            && ! bundle.getChildFile ("Contents/moduleinfo.json").existsAsFile()) return true;
+        const auto path = bundle.getFullPathName();
+        const auto url = CFURLCreateFromFileSystemRepresentation (nullptr, (const UInt8*) path.toRawUTF8(),
+                                                                  (CFIndex) path.getNumBytesAsUTF8(), true);
+        if (url == nullptr) return false;
+        const auto module = CFBundleCreate (nullptr, url);
+        CFRelease (url);
+        if (module == nullptr) return false;
+        const juce::ScopeGuard release { [module] { CFRelease (module); } };
+        return CFBundleLoadExecutableAndReturnError (module, nullptr)
+            && CFBundleGetFunctionPointerForName (module, CFSTR ("GetPluginFactory")) != nullptr;
+    }
+
+    // Both ends run the same binary. Each frame has a native uint32 byte count.
+    bool sendBytes (int fd, const void* data, size_t count)
+    {
+        auto* bytes = static_cast<const char*> (data);
+        while (count > 0)
+        {
+            const auto n = ::send (fd, bytes, count, 0);
+            if (n < 0 && errno == EINTR) continue;
+            if (n <= 0) return false;
+            bytes += n;
+            count -= (size_t) n;
+        }
+        return true;
+    }
+
+    bool sendFrame (int fd, const void* bytes, size_t size)
+    {
+        const auto length = (juce::uint32) size;
+        return size <= maxFrame && sendBytes (fd, &length, sizeof (length)) && sendBytes (fd, bytes, size);
+    }
+
+    // Only the worker blocks. The single request precedes all plugin calls.
+    void receiveRequestBytes (void* data, size_t count)
+    {
+        auto* bytes = static_cast<char*> (data);
+        while (count > 0)
+        {
+            const auto n = ::recv (workerSocket, bytes, count, 0);
+            if (n < 0 && errno == EINTR) continue;
+            if (n <= 0) ::_exit (1);
+            bytes += n;
+            count -= (size_t) n;
+        }
+    }
+}
+
+class PluginScanCoordinator::Connection final
+{
+public:
+    ~Connection()
+    {
+        if (socket >= 0) ::close (socket);
+        if (pid != 0 && ! reap (WNOHANG))
+        {
+            ::kill ((pid_t) pid, SIGKILL);
+            reap (0);
+        }
+    }
+
+    bool launch (const juce::File& executable)
+    {
+        int pair[2];
+        if (::socketpair (AF_UNIX, SOCK_STREAM, 0, pair) != 0) return false;
+        socket = pair[0];
+        const juce::ScopeGuard closeChild { [&] { ::close (pair[1]); } };
+        const int enabled = 1;
+        for (int fd : pair)
+            if (::fcntl (fd, F_SETFD, FD_CLOEXEC) < 0
+                || ::setsockopt (fd, SOL_SOCKET, SO_NOSIGPIPE, &enabled, sizeof (enabled)) != 0) return false;
+
+        posix_spawn_file_actions_t actions;
+        if (posix_spawn_file_actions_init (&actions) != 0) return false;
+        const juce::ScopeGuard destroyActions { [&] { posix_spawn_file_actions_destroy (&actions); } };
+        posix_spawnattr_t attributes;
+        if (posix_spawnattr_init (&attributes) != 0) return false;
+        const juce::ScopeGuard destroyAttributes { [&] { posix_spawnattr_destroy (&attributes); } };
+        // Move the socket first: pair[1] may itself be a standard descriptor.
+        if (posix_spawnattr_setflags (&attributes, POSIX_SPAWN_CLOEXEC_DEFAULT) != 0
+            || posix_spawn_file_actions_adddup2 (&actions, pair[1], workerSocket) != 0
+            || posix_spawn_file_actions_addopen (&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0) != 0
+            || posix_spawn_file_actions_addopen (&actions, STDOUT_FILENO, "/dev/null", O_WRONLY, 0) != 0
+            || posix_spawn_file_actions_addopen (&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0) != 0) return false;
+
+        auto path = executable.getFullPathName().toStdString();
+        auto argument = (workerPrefix + juce::String (::getpid())).toStdString();
+        char* argv[] { path.data(), argument.data(), nullptr };
+        pid_t child = 0;
+        if (posix_spawn (&child, path.c_str(), &actions, &attributes, argv, *_NSGetEnviron()) != 0) return false;
+        pid = (juce::uint32) child;
+        return true;
+    }
+
+    bool sendRequest (const juce::String& format, const juce::String& file)
+    {
+        juce::MemoryOutputStream stream;
+        stream.writeString (format);
+        stream.writeString (file);
+        return sendFrame (socket, stream.getData(), stream.getDataSize());
+    }
+
+    // A large shell can fill the socket many times. Never wait for the rest of a
+    // frame here: the caller checks cancel and the per-file deadline between reads.
+    std::unique_ptr<juce::XmlElement> waitForMessage()
+    {
+        pollfd p { socket, POLLIN, 0 };
+        const int ready = ::poll (&p, 1, 20);
+        if (ready < 0)
+        {
+            if (errno != EINTR) lost = true;
+            return {};
+        }
+        if (ready == 0 && ! reap (WNOHANG)) return {};
+        // A worker can exit with the final frame still queued on the socket.
+        char chunk[32768];
+        const auto n = ::recv (socket, chunk, sizeof (chunk), MSG_DONTWAIT);
+        if (n <= 0)
+        {
+            lost = n == 0 || (errno != EINTR && (reaped || errno != EAGAIN));
+            return {};
+        }
+        incoming.append (chunk, (size_t) n);
+        juce::uint32 size;
+        if (incoming.getSize() < sizeof (size)) return {};
+        std::memcpy (&size, incoming.getData(), sizeof (size));
+        const auto received = incoming.getSize() - sizeof (size);
+        if (size == 0 || size > maxFrame || received > size) { lost = true; return {}; }
+        if (received < size) return {};
+        auto message = juce::parseXML (juce::String::fromUTF8 (static_cast<const char*> (incoming.getData()) + sizeof (size), (int) size));
+        incoming.reset();
+        lost = message == nullptr;
+        return message;
+    }
+
+    bool hasExited() const { return lost; }
+    juce::uint32 exitCode()
+    {
+        // EOF can arrive just before the kernel publishes the exit status.
+        for (int i = 0; i < 20 && ! reap (WNOHANG); ++i) juce::Thread::sleep (5);
+        return code;
+    }
+    juce::uint32 pid = 0;
+
+private:
+    bool reap (int flags)
+    {
+        if (reaped) return true;
+        int status = 0;
+        pid_t result;
+        do { result = ::waitpid ((pid_t) pid, &status, flags); } while (result < 0 && errno == EINTR);
+        if (result == 0) return false;
+        if (result > 0)
+            code = (juce::uint32) (WIFSIGNALED (status) ? 128 + WTERMSIG (status) : WEXITSTATUS (status));
+        reaped = true;
+        return true;
+    }
+    int socket = -1;
+    juce::MemoryBlock incoming;
+    juce::uint32 code = 0;
+    bool lost = false, reaped = false;
+};
+#else
 class PluginScanCoordinator::Connection final : private juce::InterprocessConnection,
                                                private juce::Thread
 {
@@ -163,6 +354,7 @@ private:
     std::unique_ptr<juce::XmlElement> message;
     bool lost = false;
 };
+#endif
 
 PluginScanCoordinator::PluginScanCoordinator (Options o) : options (std::move (o)), runtimeCheck (options.runtimeCheck) {}
 PluginScanCoordinator::~PluginScanCoordinator() = default;
@@ -180,7 +372,11 @@ bool PluginScanCoordinator::findPluginTypesFor (juce::AudioPluginFormat& format,
     {
         result.outcome = outcome;
         if (connection != nullptr) result.workerPid = connection->pid;
+       #if JUCE_MAC
+        connection.reset();  // one process per bundle, including CFBundle's executable cache
+       #else
         if (outcome != Outcome::completed) connection.reset();
+       #endif
         result.elapsedMs = (juce::int64) (juce::Time::getMillisecondCounterHiRes() - started);
         if (outcome == Outcome::crashed || outcome == Outcome::timedOut
             || (outcome == Outcome::completed && result.numTypes == 0))
@@ -239,6 +435,80 @@ bool PluginScanCoordinator::findPluginTypesFor (juce::AudioPluginFormat& format,
 
 void PluginScanCoordinator::scanFinished() { connection.reset(); }
 
+#if JUCE_MAC
+namespace
+{
+    bool isAppVst3 (const juce::String& path)
+    {
+        return path.startsWithChar ('/') && path.containsIgnoreCase (".app/Contents/PlugIns/VST3/");
+    }
+
+    bool isDefinitelyMissing (juce::File file)
+    {
+        struct stat info {};
+        if (::lstat (file.getFullPathName().toRawUTF8(), &info) == 0 || errno != ENOENT) return false;
+
+        // A whole folder may have moved. Stop at the first existing ancestor:
+        // /Volumes alone, a dangling link or an access error cannot prove deletion.
+        for (;;)
+        {
+            const auto parent = file.getParentDirectory();
+            if (parent == file || parent == juce::File ("/Volumes")) return false;
+            const auto* path = parent.getFullPathName().toRawUTF8();
+            if (::lstat (path, &info) == 0)
+            {
+                if (S_ISLNK (info.st_mode) && ::stat (path, &info) != 0) return false;
+                return S_ISDIR (info.st_mode);
+            }
+            if (errno != ENOENT) return false;
+            file = parent;
+        }
+    }
+}
+
+void PluginScanCoordinator::removeOtherAppCopies (juce::KnownPluginList& list) const
+{
+    const auto& current = options.bundledDirectory;
+    if (current == juce::File()) return;
+
+    // A previous app (including an AppTranslocation mount) can still exist.
+    // Only supersede classes actually registered in this app.
+    const auto types = list.getTypes();
+    std::set<juce::String> keys;
+    for (const auto& type : types)
+        if (juce::File::isAbsolutePath (type.fileOrIdentifier) && juce::File (type.fileOrIdentifier).isAChildOf (current))
+            keys.insert (PluginHost::keyFor (type));
+
+    const auto otherApp = [&] (const juce::String& path)
+    {
+        return isAppVst3 (path) && ! juce::File (path).isAChildOf (current);
+    };
+    for (const auto& type : types)
+        if (otherApp (type.fileOrIdentifier) && keys.count (PluginHost::keyFor (type)) != 0)
+            list.removeType (type);
+
+    // Failed scans have no class ID. Match the bundled file name instead.
+    const auto obsolete = [&] (const juce::String& path)
+    {
+        return otherApp (path) && path.endsWithIgnoreCase (".vst3")
+            && current.getChildFile (juce::File (path).getFileName()).exists();
+    };
+    const auto blocked = list.getBlacklistedFiles();
+    for (const auto& path : blocked)
+        if (obsolete (path)) list.removeFromBlacklist (path);
+    const auto file = getRuntimeMissingFile();
+    auto paths = readRuntimeMissingFiles (file);
+    const auto count = paths.size();
+    for (int i = count; --i >= 0;)
+        if (obsolete (paths[i])) paths.remove (i);
+    if (paths.size() != count)
+    {
+        if (paths.isEmpty()) file.deleteFile();
+        else file.replaceWithText (paths.joinIntoString ("\n") + "\n", false, false, "\n");
+    }
+}
+#endif
+
 void PluginScanCoordinator::removeType (juce::KnownPluginList& list, const juce::PluginDescription& removed)
 {
     list.removeType (removed);
@@ -258,7 +528,8 @@ int PluginScanCoordinator::scanFiles (juce::KnownPluginList& list, juce::AudioPl
     // Group by the actual scan target so changes to a shell replace just that file's classes.
     std::map<juce::File, std::vector<juce::PluginDescription>> previous;
     for (const auto& file : files) previous[juce::File (file)];
-    for (const auto& type : list.getTypesForFormat (format))
+    const auto registered = list.getTypesForFormat (format);
+    for (const auto& type : registered)
     {
         if (! juce::File::isAbsolutePath (type.fileOrIdentifier)) continue;
         auto file = juce::File (type.fileOrIdentifier);
@@ -280,13 +551,28 @@ int PluginScanCoordinator::scanFiles (juce::KnownPluginList& list, juce::AudioPl
     {
         if (cancelRequested || juce::Thread::currentThreadShouldExit()) break;
         const auto& file = files[i];
-        const auto& old = previous.at (juce::File (file));
+        auto entry = previous.extract (juce::File (file));
+        if (entry.empty()) continue;  // overlapping search paths can return the same bundle
+        const auto& old = entry.mapped();
+       #if JUCE_MAC
+        // A WaveShell with just one product still enumerates an external installation.
+        // JUCE does not set hasSharedContainer for VST3.
+        if (old.size() == 1 && ! old.front().hasSharedContainer
+            && ! entry.key().getFileName().startsWithIgnoreCase ("WaveShell")
+            && old.front().lastFileModTime != juce::Time()
+            && old.front().lastFileModTime == vst3BundleChangeTime (entry.key()))
+        {
+            if (! old.front().isInstrument) ++effects;
+            continue;
+        }
+       #else
         // A shell's installed effects can change without the shell binary changing.
         if (old.size() == 1 && ! old.front().hasSharedContainer && ! format.pluginNeedsRescanning (old.front()))
         {
             if (! old.front().isInstrument) ++effects;
             continue;
         }
+       #endif
 
         progress (1.0 - (double) (i + 1) / files.size(), format.getNameOfPluginFromIdentifier (file));
         if (crashMarker != juce::File()) crashMarker.replaceWithText (file, true, true);
@@ -298,9 +584,35 @@ int PluginScanCoordinator::scanFiles (juce::KnownPluginList& list, juce::AudioPl
         for (const auto& type : old)
             if (std::none_of (found.begin(), found.end(), [&] (const auto* d) { return d->isDuplicateOf (type); }))
                 list.removeType (type);
+       #if JUCE_MAC
+        // A shell reduced to one surviving class must still be checked next time.
+        if (found.size() == 1 && (old.size() > 1 || (! old.empty() && old.front().hasSharedContainer))
+            && std::any_of (old.begin(), old.end(), [&] (const auto& d) { return found[0]->isDuplicateOf (d); }))
+        {
+            found[0]->hasSharedContainer = true;
+            list.addType (*found[0]);
+        }
+        // JUCE silently replaces an existing id. Persist its new version and change
+        // time even if every class in the bundle kept its original id.
+        if (! old.empty()) list.sendChangeMessage();
+       #endif
         for (const auto* type : found)
             if (! type->isInstrument) ++effects;
     }
+   #if JUCE_MAC
+    if (format.getName() == "VST3" && ! cancelRequested && ! shouldExit() && ! juce::Thread::currentThreadShouldExit())
+    {
+        removeOtherAppCopies (list);
+        // Also run after an empty search or when every remaining file was cached.
+        for (const auto& type : registered)
+        {
+            const auto& path = type.fileOrIdentifier;
+            if (path.startsWithChar ('/') && path.endsWithIgnoreCase (".vst3") && ! isAppVst3 (path)
+                && ! files.contains (path) && isDefinitelyMissing (juce::File (path)))
+                list.removeType (type);
+        }
+    }
+   #endif
     list.scanFinished();
     return effects;
 }
@@ -376,14 +688,19 @@ void PluginScanCoordinator::record (const Result& result)
                     + result.file.replaceCharacters ("\r\n\t", "   ") + "\t" + outcomeText (result)
                     + "\t" + juce::String (result.elapsedMs) + " ms\n";
     options.logFile.appendText (line, false, false, "\n");
+   #if JUCE_MAC
+    if (result.runtime && result.runtime->problem != PluginRuntimeResult::Problem::none)
+   #else
     // Only a missing runtime adds a line: every attempted file keeps exactly one record otherwise.
     if (result.runtime && ! result.runtime->packages.empty())
+   #endif
     {
         const auto stateFile = getRuntimeMissingFile();
         auto files = readRuntimeMissingFiles (stateFile);
         files.addIfNotAlreadyThere (result.file, true);
         stateFile.replaceWithText (files.joinIntoString ("\n") + "\n", false, false, "\n");
 
+       #if JUCE_WINDOWS
         juce::StringArray missing;
         for (const auto& package : result.runtime->packages)
             for (const auto& evidence : package.evidence)
@@ -393,6 +710,7 @@ void PluginScanCoordinator::record (const Result& result)
         options.logFile.appendText (juce::Time::getCurrentTime().toISO8601 (true) + "\t" + result.format + "\t"
                                    + result.file.replaceCharacters ("\r\n\t", "   ") + "\t" + description + "\t"
                                    + juce::String (result.runtime->elapsedMs) + " ms\n", false, false, "\n");
+       #endif
     }
 }
 
@@ -403,8 +721,16 @@ bool PluginScanWorker::isWorkerCommandLine (const juce::String& line)
 }
 void PluginScanWorker::suppressCrashDialogs()
 {
+   #if JUCE_MAC
+    juce::Process::setDockIconVisible (false);
+    juce::SystemStats::setApplicationCrashHandler ([] (void* signalNumber)
+    {
+        ::_exit (128 + (int) reinterpret_cast<intptr_t> (signalNumber));
+    });
+   #else
     SetErrorMode (SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
     WerSetFlags (WER_FAULT_REPORTING_NO_UI);
+   #endif
 }
 bool PluginScanWorker::start (const juce::String& commandLine)
 {
@@ -412,10 +738,16 @@ bool PluginScanWorker::start (const juce::String& commandLine)
    #if JUCE_PLUGINHOST_VST
     formats.addFormat (std::make_unique<juce::VSTPluginFormat>());
    #endif
+   #if JUCE_MAC
+    if (commandLine != workerPrefix + juce::String (::getppid())
+        || ::fcntl (workerSocket, F_SETFD, FD_CLOEXEC) < 0) return false;
+   #else
     if (! initialiseFromCommandLine (commandLine, workerId)) return false;
+   #endif
     triggerAsyncUpdate();
     return true;
 }
+#if JUCE_WINDOWS
 void PluginScanWorker::handleMessageFromCoordinator (const juce::MemoryBlock& block)
 {
     const std::lock_guard<std::mutex> lock (mutex);
@@ -427,10 +759,15 @@ void PluginScanWorker::handleConnectionLost()
     // Can run on the pipe thread while a plugin has hung the message thread.
     TerminateProcess (GetCurrentProcess(), 0);
 }
+#endif
 void PluginScanWorker::send (const juce::XmlElement& xml)
 {
     const auto text = xml.toString();
+   #if JUCE_MAC
+    if (! sendFrame (workerSocket, text.toRawUTF8(), text.getNumBytesAsUTF8())) ::_exit (1);
+   #else
     if (! sendMessageToCoordinator ({ text.toRawUTF8(), text.getNumBytesAsUTF8() })) handleConnectionLost();
+   #endif
 }
 void PluginScanWorker::handleAsyncUpdate()
 {
@@ -438,9 +775,29 @@ void PluginScanWorker::handleAsyncUpdate()
     if (! readySent)
     {
         juce::XmlElement ready ("READY");
+       #if JUCE_MAC
+        ready.setAttribute ("pid", (int) ::getpid());
+       #else
         ready.setAttribute ("pid", (int) GetCurrentProcessId());
+       #endif
         send (ready);
         readySent = true;
+       #if JUCE_MAC
+        juce::uint32 length = 0;
+        receiveRequestBytes (&length, sizeof (length));
+        if (length == 0 || length > maxFrame) ::_exit (1);
+        juce::MemoryBlock request (length);
+        receiveRequestBytes (request.getData(), length);
+        pending.push (std::move (request));
+        // Only one request. EOF means the coordinator died, even when a plugin is
+        // blocking the message thread or running a nested event loop indefinitely.
+        std::thread ([]
+        {
+            char byte;
+            while (::recv (workerSocket, &byte, 1, 0) < 0 && errno == EINTR) {}
+            ::_exit (0);
+        }).detach();
+       #endif
     }
     for (;;)
     {
@@ -461,12 +818,23 @@ void PluginScanWorker::handleAsyncUpdate()
         {
             if (format->getName() != formatName) continue;
             juce::OwnedArray<juce::PluginDescription> descriptions;
+           #if JUCE_MAC
+            const juce::File bundle (file);
+            const auto changed = vst3BundleChangeTime (bundle);
+            if (changed != juce::Time() && canScanBundle (bundle))
+                format->findAllTypesForFile (descriptions, file);
+            for (auto* description : descriptions) description->lastFileModTime = changed;
+           #else
             format->findAllTypesForFile (descriptions, file);
+           #endif
             for (const auto* description : descriptions) reply.addChildElement (description->createXml().release());
             reply.setAttribute ("ok", true);
             break;
         }
         send (reply);
+       #if JUCE_MAC
+        ::_exit (0);  // no more requests and no third-party shutdown callbacks
+       #endif
     }
 }
 } // namespace gocue

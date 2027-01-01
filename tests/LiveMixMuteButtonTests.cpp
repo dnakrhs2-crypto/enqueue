@@ -303,6 +303,9 @@ public:
             rig.settings.setFxAllMuteHotkey ({});
         }
 
+       #if JUCE_MAC
+        if (juce::SystemStats::getEnvironmentVariable ("LIVEMIX_TEST_GUI", {}) != "1") return;
+       #endif
         beginTest ("a tall window (the plugin manager, 960 x 760) is placed title bar and all inside small screens");
         {
             const juce::BorderSize<int> frame (31, 8, 8, 8);
@@ -321,16 +324,16 @@ public:
             }
         }
 
-        beginTest ("beside the switches a 24-bit ASIO status keeps its bit depth: the meter bar (then the logo's word) gives way first");
+        const auto checkStatus = [this] (MixEngine::DeviceFormat::Kind kind, const juce::String& name, const juce::String& type)
         {
             Rig rig (false);
             auto* top = rig.topBar();
             expect (top != nullptr);
             if (top == nullptr) return;
             MixEngine::DeviceFormat format;
-            format.kind = MixEngine::DeviceFormat::Kind::asio;
+            format.kind = kind;
             format.inputBits = 24;
-            top->setDevices ({ "Yamaha Steinberg USB ASIO" }, "Yamaha Steinberg USB ASIO", "ASIO");
+            top->setDevices ({ name }, name, type);
             const auto meterShown = [top]   // the CPU meter: the bar's only plain component
             {
                 for (auto* c : top->getChildren())
@@ -362,7 +365,13 @@ public:
                 if (width == 1920 || width == 1440 || width == 1000)
                     expect (meterShown(), "the meter bar stays where it fits @" + juce::String (width));
             }
-        }
+        };
+        beginTest ("beside the switches a 24-bit ASIO status keeps its bit depth: the meter bar (then the logo's word) gives way first");
+        checkStatus (MixEngine::DeviceFormat::Kind::asio, "Yamaha Steinberg USB ASIO", "ASIO");
+       #if JUCE_MAC
+        beginTest ("beside the switches a 24-bit CoreAudio status keeps its bit depth at the same widths");
+        checkStatus (MixEngine::DeviceFormat::Kind::coreAudio, "USB Audio", "CoreAudio");
+       #endif
 
         beginTest ("at every window width the switches are there, fit their text, overlap nothing and never move the bar");
         {

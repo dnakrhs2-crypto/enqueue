@@ -1,4 +1,5 @@
 #include "ControlDiscovery.h"
+#include "ControlFiles.h"
 
 #include <array>
 #include <chrono>
@@ -7,6 +8,10 @@
 #if JUCE_WINDOWS
  #include <windows.h>
  #include <bcrypt.h>
+#elif JUCE_MAC
+ #include <cstdio>
+ #include <cstdlib>
+ #include <sys/random.h>
 #endif
 
 namespace gocue::livemix
@@ -18,8 +23,11 @@ juce::String ControlDiscovery::createToken()
    #if JUCE_WINDOWS
     if (BCryptGenRandom (nullptr, bytes.data(), (ULONG) bytes.size(), BCRYPT_USE_SYSTEM_PREFERRED_RNG) < 0)
         return {};
+   #elif JUCE_MAC
+    if (::getentropy (bytes.data(), bytes.size()) != 0)
+        return {};
    #else
-    // The product is Windows-only. Never silently substitute JUCE Random for a cryptographic generator.
+    // Never substitute JUCE Random for an OS cryptographic generator.
     return {};
    #endif
     return juce::Base64::toBase64 (bytes.data(), bytes.size()).replaceCharacter ('+', '-')
@@ -82,7 +90,7 @@ void ControlDiscovery::stop (Status tombstone)
 void ControlDiscovery::run()
 {
     if (directory == juce::File())
-        directory = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory).getChildFile ("LiveMix/control");
+        directory = controlFiles::discoveryDirectory();
     for (;;)
     {
         Status status;
@@ -102,7 +110,7 @@ void ControlDiscovery::run()
 
 bool ControlDiscovery::write (const Status& status)
 {
-    if (directory.createDirectory().failed()) return false;
+    if (! controlFiles::ensureDirectory (directory)) return false;
     auto json = juce::var (new juce::DynamicObject());
     auto& o = *json.getDynamicObject();
     o.setProperty ("schemaVersion", 1);
@@ -111,6 +119,8 @@ bool ControlDiscovery::write (const Status& status)
     o.setProperty ("instanceId", status.instanceId.toString());
    #if JUCE_WINDOWS
     o.setProperty ("pid", (juce::int64) GetCurrentProcessId());
+   #elif JUCE_MAC
+    o.setProperty ("pid", (juce::int64) ::getpid());
    #else
     o.setProperty ("pid", (juce::int64) 0);
    #endif
@@ -137,16 +147,26 @@ bool ControlDiscovery::write (const Status& status)
     if (status.state == State::error) o.setProperty ("errorCode", status.errorCode);
 
     const auto target = directory.getChildFile ("discovery.json");
+    const auto text = juce::JSON::toString (json, true) + "\n";
+   #if JUCE_MAC
+    // mkstemp creates an exclusive 0600 sibling before the first byte of the token is written.
+    auto path = directory.getChildFile ("discovery.XXXXXX").getFullPathName().toStdString();
+    const int fd = ::mkstemp (path.data());
+    if (fd < 0) return false;
+    if (controlFiles::writeAndClose (fd, text) && ::rename (path.c_str(), target.getFullPathName().toRawUTF8()) == 0)
+        return true;
+    ::unlink (path.c_str());
+    return false;
+   #else
     juce::TemporaryFile temporary (target);
     {
         juce::FileOutputStream output (temporary.getFile());
         if (! output.openedOk()) return false;
-        const auto text = juce::JSON::toString (json, true) + "\n";
         if (! output.write (text.toRawUTF8(), text.getNumBytesAsUTF8())) return false;
         output.flush();
         if (output.getStatus().failed()) return false;
     }
-   #if JUCE_WINDOWS
+    #if JUCE_WINDOWS
     // One same-directory rename handles both first publication and replacement. Never delete the old file first.
     for (int attempt = 0; attempt < 20; ++attempt)
     {
@@ -160,8 +180,9 @@ bool ControlDiscovery::write (const Status& status)
         std::this_thread::sleep_for (std::chrono::milliseconds (10));
     }
     return false;
-   #else
+    #else
     return temporary.overwriteTargetFileWithTemporary();
+    #endif
    #endif
 }
 

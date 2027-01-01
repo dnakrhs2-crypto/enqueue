@@ -2,9 +2,14 @@
 #include "receiver.h"
 #include "lm_obs_protocol.h"
 #include "lm_asrc.h"
+#include "worker.h"
 
 #include <math.h>
+#ifdef __APPLE__
+#include "lm_obs_mac.h"
+#else
 #include <sddl.h>
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <wchar.h>
@@ -23,7 +28,7 @@
 #define LM_RING_BYTES (sizeof(lm_obs_ring_header) + LM_OBS_CAPACITY_FRAMES * 2u * sizeof(float))
 
 typedef struct lm_view {
-	HANDLE mapping;
+	void *mapping;
 	const lm_obs_ring_header *header;
 	const float *pcm;
 	struct lm_view *next;
@@ -56,12 +61,17 @@ struct lm_connection {
 	lm_connection_config config;
 	wchar_t *ring_name, *readers_name, *metadata_name;
 	int64_t frequency, next_probe;
-	HANDLE thread, stop_event;
-	SRWLOCK receivers_lock;
+	lm_thread thread;
+#ifdef __APPLE__
+	lm_flag stop;
+#else
+	HANDLE stop_event;
+#endif
+	lm_mutex receivers_lock;
 	lm_receiver *receivers;
 	lm_view *views;
-	PVOID volatile published_view;
-	HANDLE readers_mapping;
+	void *volatile published_view;
+	void *readers_mapping;
 	lm_obs_readers *presence;
 	int slot;
 	int64_t pid;
@@ -76,7 +86,6 @@ struct lm_receiver {
 	lm_receiver *next;
 	lm_asrc_bank bank[2];
 	volatile int64_t requested_format, ready_bank, active_bank;
-	int64_t prepared_format; /* management thread only */
 	float *fifo;
 	int fifo_frames;
 	float output[LM_OUTPUT_CHUNK * 2];
@@ -108,9 +117,7 @@ struct lm_receiver {
 static int64_t qpc_now(void *context)
 {
 	(void)context;
-	LARGE_INTEGER counter;
-	QueryPerformanceCounter(&counter);
-	return counter.QuadPart;
+	return lm_obs_ticks();
 }
 
 static int64_t connection_now(const lm_connection *c)
@@ -162,12 +169,42 @@ static void set_connected(lm_receiver *r, bool connected)
 
 static int64_t compare_exchange(volatile int64_t *value, int64_t next, int64_t expected)
 {
+#ifdef __APPLE__
+	__atomic_compare_exchange_n(value, &expected, next, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+	return expected;
+#else
 	return InterlockedCompareExchange64((volatile LONG64 *)value, next, expected);
+#endif
 }
 
 static lm_view *current_view(const lm_connection *c)
 {
+#ifdef __APPLE__
+	return __atomic_load_n(&c->published_view, __ATOMIC_ACQUIRE);
+#else
 	return InterlockedCompareExchangePointer((PVOID volatile *)&c->published_view, NULL, NULL);
+#endif
+}
+
+static void publish_view(lm_connection *c, lm_view *view)
+{
+#ifdef __APPLE__
+	__atomic_store_n(&c->published_view, view, __ATOMIC_RELEASE);
+#else
+	InterlockedExchangePointer(&c->published_view, view);
+#endif
+}
+
+static void close_mapping(void *mapping, const void *data)
+{
+#ifdef __APPLE__
+	(void)data;
+	lm_obs_mac_close(mapping);
+#else
+	if (data)
+		UnmapViewOfFile(data);
+	CloseHandle(mapping);
+#endif
 }
 
 /* V1 has a fixed layout. Never follow data_offset or touch PCM until every
@@ -206,23 +243,29 @@ bool lm_connection_read_metadata(const lm_connection *c, unsigned slot, lm_obs_m
 	int64_t writer = lm_obs_load_acquire(&audio->header->writer_pid);
 	if (writer <= 0 || writer > UINT32_MAX)
 		return false;
+#ifdef __APPLE__
+	lm_obs_mac_mapping *mapping = lm_obs_mac_open(c->metadata_name, LM_OBS_METADATA_BYTES, LM_OBS_READ);
+	if (!mapping)
+		return false;
+	const lm_obs_metadata *view = mapping->data;
+#else
 	HANDLE mapping = OpenFileMappingW(FILE_MAP_READ, FALSE, c->metadata_name);
 	if (!mapping)
 		return false;
 	const lm_obs_metadata *view = MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, LM_OBS_METADATA_BYTES);
+#endif
 	bool valid = false;
 	lm_obs_metadata copy = {0};
 	if (view) {
 		int64_t sequence = lm_obs_load_acquire(&view->sequence);
 		if (!(sequence & 1)) {
 			memcpy(&copy, view, sizeof(copy));
-			MemoryBarrier();
+			lm_obs_end_read();
 			int64_t after = lm_obs_load_acquire(&view->sequence);
 			valid = sequence == after && !(after & 1) && copy.sequence == sequence;
 		}
-		UnmapViewOfFile(view);
 	}
-	CloseHandle(mapping);
+	close_mapping(mapping, view);
 	if (!valid || copy.magic != LM_OBS_METADATA_MAGIC || copy.version != LM_OBS_METADATA_VERSION ||
 	    copy.mapping_bytes != LM_OBS_METADATA_BYTES || copy.slot != slot || copy.writer_pid != (uint32_t)writer ||
 	    copy.state > LM_OBS_PARTICIPANT_DISCONNECTED || copy.kind > LM_OBS_PARTICIPANT_WEB ||
@@ -239,9 +282,15 @@ static void open_ring(lm_connection *c)
 	/* Holding even one handle pins this session's named object across writer
 	 * restarts. If it is temporarily invalid, retain it but stop publication. */
 	if (c->views) {
-		InterlockedExchangePointer(&c->published_view, valid_header(c->views->header) ? c->views : NULL);
+		publish_view(c, valid_header(c->views->header) ? c->views : NULL);
 		return;
 	}
+#ifdef __APPLE__
+	lm_obs_mac_mapping *mapping = lm_obs_mac_open(c->ring_name, LM_RING_BYTES, LM_OBS_READ);
+	if (!mapping)
+		return;
+	const lm_obs_ring_header *header = mapping->data;
+#else
 	HANDLE mapping = OpenFileMappingW(FILE_MAP_READ, FALSE, c->ring_name);
 	if (!mapping)
 		return;
@@ -250,10 +299,9 @@ static void open_ring(lm_connection *c)
 	if (header)
 		UnmapViewOfFile(header); /* This inspection view was never published. */
 	header = valid ? MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, LM_RING_BYTES) : NULL;
+#endif
 	if (!header || !valid_header(header)) {
-		if (header)
-			UnmapViewOfFile(header);
-		CloseHandle(mapping);
+		close_mapping(mapping, header);
 		if (!c->rejected)
 			connection_log(c, LM_LOG_WARNING, "Rejected an inconsistent audio mapping");
 		c->rejected = true;
@@ -261,8 +309,7 @@ static void open_ring(lm_connection *c)
 	}
 	lm_view *view = calloc(1, sizeof(*view));
 	if (!view) {
-		UnmapViewOfFile(header);
-		CloseHandle(mapping);
+		close_mapping(mapping, header);
 		return;
 	}
 	view->mapping = mapping;
@@ -271,10 +318,11 @@ static void open_ring(lm_connection *c)
 	view->next = c->views;
 	c->views = view;
 	c->rejected = false;
-	InterlockedExchangePointer(&c->published_view, view);
+	publish_view(c, view);
 	connection_log(c, LM_LOG_INFO, "Connected to the LiveMix audio mapping");
 }
 
+#ifndef __APPLE__
 static PSECURITY_DESCRIPTOR mapping_security(void)
 {
 	HANDLE token = NULL;
@@ -299,11 +347,18 @@ static PSECURITY_DESCRIPTOR mapping_security(void)
 	CloseHandle(token);
 	return descriptor;
 }
+#endif
 
 static void open_presence(lm_connection *c)
 {
 	if (c->presence)
 		return;
+#ifdef __APPLE__
+	lm_obs_mac_mapping *mapping = lm_obs_mac_open(c->readers_name, sizeof(lm_obs_readers), LM_OBS_PRESENCE);
+	if (!mapping)
+		return;
+	lm_obs_readers *readers = mapping->data;
+#else
 	PSECURITY_DESCRIPTOR descriptor = mapping_security();
 	if (!descriptor)
 		return; /* Never fall back to a descriptor that blocks the other integrity level. */
@@ -322,11 +377,10 @@ static void open_presence(lm_connection *c)
 		InterlockedExchange((volatile LONG *)&readers->magic, (LONG)LM_OBS_MAGIC);
 	}
 	MemoryBarrier();
+#endif
 	if (!readers || readers->magic != LM_OBS_MAGIC || readers->protocol_major != LM_OBS_PROTOCOL_MAJOR ||
 	    readers->slot_count != LM_OBS_MAX_READERS) {
-		if (readers)
-			UnmapViewOfFile(readers);
-		CloseHandle(mapping);
+		close_mapping(mapping, readers);
 		return;
 	}
 	c->readers_mapping = mapping;
@@ -393,20 +447,24 @@ static int64_t format_key(int input_rate, int output_rate)
 
 static void prepare_formats(lm_connection *c)
 {
-	AcquireSRWLockExclusive(&c->receivers_lock);
+	lm_lock(&c->receivers_lock);
 	for (lm_receiver *r = c->receivers; r; r = r->next) {
-		int64_t requested = lm_obs_load_acquire(&r->requested_format);
-		if (requested == 0 || requested == r->prepared_format || lm_obs_load_acquire(&r->ready_bank) >= 0)
+		if (lm_obs_load_acquire(&r->ready_bank) >= 0)
 			continue;
-		int spare = 1 - (int)lm_obs_load_acquire(&r->active_bank);
+		/* A superseded preparation can be discarded without adoption. Only
+		 * the active bank tells us which rate the callback can use now. */
+		int active = (int)lm_obs_load_acquire(&r->active_bank);
+		int64_t requested = lm_obs_load_acquire(&r->requested_format);
+		if (requested == 0 || requested == r->bank[active].format)
+			continue;
+		int spare = 1 - active;
 		int input_rate = (int)((uint64_t)requested >> 32);
 		int output_rate = (int)((uint64_t)requested & UINT32_MAX);
 		lm_asrc_init(r->bank[spare].state, 2, input_rate, output_rate);
 		r->bank[spare].format = requested;
-		r->prepared_format = requested;
 		lm_obs_store_release(&r->ready_bank, spare);
 	}
-	ReleaseSRWLockExclusive(&c->receivers_lock);
+	lm_unlock(&c->receivers_lock);
 }
 
 static void report_event(lm_receiver *r, const lm_diagnostic_event *event)
@@ -449,7 +507,7 @@ static void report_event(lm_receiver *r, const lm_diagnostic_event *event)
 
 static void report_receivers(lm_connection *c, int64_t now)
 {
-	AcquireSRWLockExclusive(&c->receivers_lock);
+	lm_lock(&c->receivers_lock);
 	for (lm_receiver *r = c->receivers; r; r = r->next) {
 		int64_t read = lm_obs_load_acquire(&r->event_read);
 		int64_t write = lm_obs_load_acquire(&r->event_write);
@@ -484,7 +542,7 @@ static void report_receivers(lm_connection *c, int64_t now)
 			 (unsigned long long)stats.overruns, (unsigned long long)stats.resyncs, (long long)stats.epoch);
 		connection_log(c, LM_LOG_INFO, message);
 	}
-	ReleaseSRWLockExclusive(&c->receivers_lock);
+	lm_unlock(&c->receivers_lock);
 }
 
 void lm_connection_poll(lm_connection *c)
@@ -501,13 +559,27 @@ void lm_connection_poll(lm_connection *c)
 	report_receivers(c, now);
 }
 
-static DWORD WINAPI connection_thread(void *opaque)
+static LM_THREAD_RESULT connection_thread(void *opaque)
 {
 	lm_connection *c = opaque;
 	do {
 		lm_connection_poll(c);
+#ifdef __APPLE__
+		usleep(10000);
+	} while (!lm_flag_get(&c->stop));
+#else
 	} while (WaitForSingleObject(c->stop_event, 10) == WAIT_TIMEOUT);
+#endif
 	return 0;
+}
+
+static wchar_t *duplicate_name(const wchar_t *name)
+{
+#ifdef __APPLE__
+	return wcsdup(name);
+#else
+	return _wcsdup(name);
+#endif
 }
 
 lm_connection *lm_connection_create(const lm_connection_config *config)
@@ -518,32 +590,41 @@ lm_connection *lm_connection_create(const lm_connection_config *config)
 	if (config)
 		c->config = *config;
 	c->slot = -1;
-	c->pid = GetCurrentProcessId();
+	c->pid = lm_obs_pid();
+#ifdef __APPLE__
+	if (pthread_mutex_init(&c->receivers_lock, NULL) != 0) {
+		free(c);
+		return NULL;
+	}
+#else
 	InitializeSRWLock(&c->receivers_lock);
+	c->stop_event = CreateEventW(NULL, TRUE, FALSE, NULL);
+	if (!c->stop_event) {
+		free(c);
+		return NULL;
+	}
+#endif
 	if (!c->config.now) {
-		LARGE_INTEGER frequency;
-		QueryPerformanceFrequency(&frequency);
 		c->config.now = qpc_now;
-		c->config.qpc_frequency = frequency.QuadPart;
+		c->config.qpc_frequency = lm_obs_frequency();
 	}
 	c->frequency = c->config.qpc_frequency;
-	c->ring_name = _wcsdup(c->config.ring_name ? c->config.ring_name : LM_OBS_RING_NAME);
+	c->ring_name = duplicate_name(c->config.ring_name ? c->config.ring_name : LM_OBS_RING_NAME);
 	if (c->ring_name) {
 		size_t count = wcslen(c->ring_name) + wcslen(LM_OBS_METADATA_SUFFIX) + 1;
 		c->metadata_name = calloc(count, sizeof(wchar_t));
 		if (c->metadata_name)
-			swprintf(c->metadata_name, count, L"%ls%ls", c->ring_name, LM_OBS_METADATA_SUFFIX);
+			wcscat(wcscpy(c->metadata_name, c->ring_name), LM_OBS_METADATA_SUFFIX);
 	}
 	if (c->config.readers_name) {
-		c->readers_name = _wcsdup(c->config.readers_name);
+		c->readers_name = duplicate_name(c->config.readers_name);
 	} else if (c->ring_name) {
 		size_t count = wcslen(c->ring_name) + 9;
 		c->readers_name = calloc(count, sizeof(wchar_t));
 		if (c->readers_name)
-			swprintf(c->readers_name, count, L"%ls.Readers", c->ring_name);
+			wcscat(wcscpy(c->readers_name, c->ring_name), L".Readers");
 	}
-	c->stop_event = CreateEventW(NULL, TRUE, FALSE, NULL);
-	if (!c->ring_name || !c->readers_name || !c->metadata_name || !c->stop_event || c->frequency <= 0 ||
+	if (!c->ring_name || !*c->ring_name || !c->readers_name || !c->metadata_name || c->frequency <= 0 ||
 	    c->frequency > INT64_C(1000000000000)) {
 		lm_connection_destroy(c);
 		return NULL;
@@ -558,7 +639,7 @@ bool lm_connection_start(lm_connection *c)
 		return false;
 	if (c->thread)
 		return true;
-	c->thread = CreateThread(NULL, 0, connection_thread, c, 0, NULL);
+	c->thread = lm_start_thread(connection_thread, c);
 	return c->thread != NULL;
 }
 
@@ -567,9 +648,12 @@ void lm_connection_destroy(lm_connection *c)
 	if (!c)
 		return;
 	if (c->thread) {
+#ifdef __APPLE__
+		lm_flag_exchange(&c->stop, 1);
+#else
 		SetEvent(c->stop_event);
-		WaitForSingleObject(c->thread, INFINITE);
-		CloseHandle(c->thread);
+#endif
+		lm_join_thread(c->thread);
 	}
 	if (c->presence) {
 		if (c->slot >= 0) {
@@ -581,18 +665,19 @@ void lm_connection_destroy(lm_connection *c)
 				lm_obs_store_release(&slot->pid, 0);
 			}
 		}
-		UnmapViewOfFile(c->presence);
-		CloseHandle(c->readers_mapping);
+		close_mapping(c->readers_mapping, c->presence);
 	}
 	for (lm_view *view = c->views; view;) {
 		lm_view *next = view->next;
-		UnmapViewOfFile(view->header);
-		CloseHandle(view->mapping);
+		close_mapping(view->mapping, view->header);
 		free(view);
 		view = next;
 	}
-	if (c->stop_event)
-		CloseHandle(c->stop_event);
+#ifdef __APPLE__
+	pthread_mutex_destroy(&c->receivers_lock);
+#else
+	CloseHandle(c->stop_event);
+#endif
 	free(c->ring_name);
 	free(c->readers_name);
 	free(c->metadata_name);
@@ -622,18 +707,17 @@ lm_receiver *lm_receiver_create(lm_connection *c, double out_rate)
 		input_rate = (int)lm_obs_load_acquire(&view->header->sample_rate);
 	lm_asrc_init(r->bank[0].state, 2, input_rate, output_rate);
 	r->bank[0].format = format_key(input_rate, output_rate);
-	r->prepared_format = r->bank[0].format;
 	r->requested_format = r->bank[0].format;
 	r->output_rate = output_rate;
 	r->stat_target_us = 30000;
 	r->stat_format = format_key(0, output_rate);
 	r->next_summary = connection_now(c) + LM_SUMMARY_SECONDS * c->frequency;
 	r->fade_frames = (int)(out_rate * LM_FADE_SECONDS);
-	AcquireSRWLockExclusive(&c->receivers_lock);
+	lm_lock(&c->receivers_lock);
 	r->diagnostic_id = ++c->next_receiver_id;
 	r->next = c->receivers;
 	c->receivers = r;
-	ReleaseSRWLockExclusive(&c->receivers_lock);
+	lm_unlock(&c->receivers_lock);
 	return r;
 }
 
@@ -642,13 +726,13 @@ void lm_receiver_destroy(lm_receiver *r)
 	if (!r)
 		return;
 	lm_connection *c = r->connection;
-	AcquireSRWLockExclusive(&c->receivers_lock);
+	lm_lock(&c->receivers_lock);
 	lm_receiver **link = &c->receivers;
 	while (*link && *link != r)
 		link = &(*link)->next;
 	if (*link)
 		*link = r->next;
-	ReleaseSRWLockExclusive(&c->receivers_lock);
+	lm_unlock(&c->receivers_lock);
 	free(r->bank[0].state);
 	free(r->bank[1].state);
 	free(r->fifo);

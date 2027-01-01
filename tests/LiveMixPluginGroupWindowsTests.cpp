@@ -6,6 +6,8 @@
 
 #if JUCE_WINDOWS
  #include <windows.h>
+#elif JUCE_MAC
+ #include <CoreFoundation/CoreFoundation.h>
 #endif
 
 namespace gocue::tests
@@ -46,6 +48,23 @@ namespace
         TemporaryFolder() { path.createDirectory(); }
         ~TemporaryFolder() { path.deleteRecursively(); }
     };
+
+    template <typename Predicate>
+    bool waitForWindowState (Predicate matches)
+    {
+       #if JUCE_MAC
+        // AppKit completes ordering, miniaturisation and restoration on the main run loop.
+        const auto deadline = juce::Time::getMillisecondCounterHiRes() + 3000.0;
+        while (! matches() && juce::Time::getMillisecondCounterHiRes() < deadline)
+            CFRunLoopRunInMode (kCFRunLoopDefaultMode, 0.02, false);
+       #endif
+        return matches();
+    }
+
+    bool hasMinimisedState (juce::DocumentWindow& window, bool minimised)
+    {
+        return waitForWindowState ([&] { return window.isMinimised() == minimised; });
+    }
 
     PluginEditorWindow* editorFor (const juce::AudioPluginInstance& plugin)
     {
@@ -291,6 +310,22 @@ public:
             expect (! rig.document.isDirty());
         }
 
+       #if JUCE_MAC
+        const bool showWindows = juce::SystemStats::getEnvironmentVariable ("LIVEMIX_TEST_GUI", {}) == "1";
+       #else
+        constexpr bool showWindows = true;
+       #endif
+        if (showWindows) groupEditors();
+        externalErrors();
+        if (showWindows) externalEditors();
+        busyRequests (showWindows);
+        if (showWindows) editorPlacement();
+        hotkeySettings();
+        if (showWindows) settingsRows();
+    }
+
+    void groupEditors()
+    {
         beginTest ("all five ids address their own numbered group");
         {
             Rig rig;
@@ -395,6 +430,9 @@ public:
             host.setContentNonOwned (rig.main.get(), true);
             host.setVisible (true);
             host.setMinimised (true);
+           #if JUCE_MAC
+            expect (hasMinimisedState (host, true));
+           #endif
             rig.press();
             expect (host.isMinimised());
             auto* window = editorFor (first);
@@ -404,9 +442,9 @@ public:
                 rig.press();
                 expect (editorFor (first) == window);
                 window->setMinimised (true);
-                expect (window->isMinimised());
+                expect (hasMinimisedState (*window, true));
                 rig.press();
-                expect (editorFor (first) == window && ! window->isMinimised());
+                expect (editorFor (first) == window && hasMinimisedState (*window, false));
                 expect (rig.windows().closeByUser (second));
                 host.setVisible (false);
                 rig.press();
@@ -451,7 +489,10 @@ public:
             expectEquals (other.stateReads, otherReads);
             expect (! rig.windows().isOpen (plugin));
         }
+    }
 
+    void externalErrors()
+    {
         beginTest ("external window requests distinguish missing mics, missing groups and groups without live plugins");
         {
             using Code = ControlProtocol::ErrorCode;
@@ -480,7 +521,10 @@ public:
             expectEquals (rig.document.getSession().toJson(), session);
             expect (! rig.document.isDirty());
         }
+    }
 
+    void externalEditors()
+    {
         beginTest ("external toggle opens all matching mics including OFF groups, then closes only group editors");
         {
             Rig rig;
@@ -586,19 +630,28 @@ public:
             expect (editorFor (first) == firstWindow && editorFor (second) == secondWindow);
             rig.active = nullptr;
             expect (! rig.windows().isInFront (first));   // the test predicate overrides the OS Z order too
-            if (firstWindow != nullptr) firstWindow->setMinimised (true);
+            if (firstWindow != nullptr)
+            {
+                firstWindow->setMinimised (true);
+               #if JUCE_MAC
+                expect (hasMinimisedState (*firstWindow, true));
+               #endif
+            }
             expect (rig.windows().closeByUser (second));
             windowResult (rig, { 1, {}, {} }, true, 2);
             expectEquals (rig.foregroundInputs, 3);
             expect (editorFor (first) == firstWindow);
-            if (firstWindow != nullptr) expect (! firstWindow->isMinimised());
+            if (firstWindow != nullptr) expect (hasMinimisedState (*firstWindow, false));
             expect (rig.windows().closeByUser (second));
             windowResult (rig, { 1, rig.mic(), false }, false, 1);
             windowResult (rig, { 1, {}, false }, false, 0);
             expectEquals (rig.foregroundInputs, 3);
             expect (! rig.document.isDirty());
         }
+    }
 
+    void busyRequests (bool showWindows)
+    {
         beginTest ("external window commands report SERVER_BUSY during session loading without input or window changes");
         {
             Rig rig;
@@ -613,6 +666,8 @@ public:
             expect (! rig.windows().isOpen (plugin));
             expectEquals (rig.status().getText(), before);
             (*rig.main).*member (Held()) = 0;
+            expect (ControlProtocol::isRetryable (ControlProtocol::ErrorCode::serverBusy));
+            if (! showWindows) return;
             windowResult (rig, { 1, {}, true }, true, 1);
             rig.active = &plugin;
             (*rig.main).*member (Held()) = 1;
@@ -622,9 +677,11 @@ public:
             (*rig.main).*member (Held()) = 0;
             windowResult (rig, { 1, {}, {} }, false, 1);
             expectEquals (rig.foregroundInputs, 1);
-            expect (ControlProtocol::isRetryable (ControlProtocol::ErrorCode::serverBusy));
         }
+    }
 
+    void editorPlacement()
+    {
         beginTest ("external foreground fallback raises editors without activation or leaving them topmost");
         {
             Rig rig;
@@ -723,6 +780,30 @@ public:
                 expect (dynamic_cast<juce::GenericAudioProcessorEditor*> (window->getContentComponent()) != nullptr);
             expect (windows.closeByUser (plugin));
             expectEquals (hiddenStaticPopupCount(), before);
+        }
+       #elif JUCE_MAC
+        beginTest ("fixed and resizable group editors return to the front after minimisation");
+        {
+            for (const bool resizable : { false, true })
+            {
+                WindowPlugin plugin;
+                plugin.resizable = resizable;
+                PluginWindowManager windows;
+                windows.openInForeground (plugin, "Group editor");
+                auto* window = editorFor (plugin);
+                expect (window != nullptr);
+                if (window == nullptr) continue;
+                const auto inFront = [&] { return windows.isInUse (plugin) && windows.isInFront (plugin); };
+                expect (waitForWindowState (inFront));
+                window->setMinimised (true);
+                expect (hasMinimisedState (*window, true));
+                expect (! windows.isInUse (plugin) && ! windows.isInFront (plugin));
+                windows.openInForeground (plugin, "Group editor");
+                expect (editorFor (plugin) == window && hasMinimisedState (*window, false));
+                expect (waitForWindowState (inFront));
+                expect (! window->isAlwaysOnTop());
+                expect (windows.closeByUser (plugin));
+            }
         }
        #endif
 
@@ -887,7 +968,10 @@ public:
             master.removePlugin (0);   // keep the member ID for a preset restore until the session is reloaded
             expect (rig.document.getSession().master.pluginGroups[0].slots == std::vector<juce::Uuid> { masterSlot });
         }
+    }
 
+    void hotkeySettings()
+    {
         beginTest ("aux hotkeys register by number, toggle only the aux and release when its number disappears");
         {
             Rig rig;
@@ -941,7 +1025,10 @@ public:
             for (int group = 1; group <= 5; ++group)
                 expectEquals (settings.getMasterPluginGroupHotkey (group), "Ctrl + Alt + F" + juce::String (group + 12));
         }
+    }
 
+    void settingsRows()
+    {
         beginTest ("settings rows follow group 5 in order, capture keys into settings and reject keys used by other rows");
         {
             Rig rig;

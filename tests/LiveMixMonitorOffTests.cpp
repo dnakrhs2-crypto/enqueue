@@ -8,7 +8,7 @@
 #include "lm_obs_protocol.h"
 #include "livemix017/r5/RecorderChecks.h"
 
-#include <windows.h>
+#include "LiveMixObsTestMapping.h"
 
 namespace gocue::tests
 {
@@ -25,20 +25,14 @@ namespace
 
     struct RingView
     {
-        explicit RingView (const juce::String& name)
-        {
-            handle = OpenFileMappingW (FILE_MAP_READ, FALSE, name.toWideCharPointer());
-            if (handle != nullptr)
-                header = static_cast<lm_obs_ring_header*> (MapViewOfFile (handle, FILE_MAP_READ, 0, 0, 0));
-        }
-        ~RingView() { if (header != nullptr) UnmapViewOfFile (header); if (handle != nullptr) CloseHandle (handle); }
+        explicit RingView (const juce::String& name) : mapping (name) {}
         float sample (int64_t frame, int channel) const
         {
             const auto* pcm = reinterpret_cast<const float*> (reinterpret_cast<const char*> (header) + header->data_offset);
             return pcm[(size_t) (frame % LM_OBS_CAPACITY_FRAMES) * 2 + (size_t) channel];
         }
-        HANDLE handle = nullptr;
-        lm_obs_ring_header* header = nullptr;
+        ObsTestMapping mapping;
+        const lm_obs_ring_header* header = static_cast<const lm_obs_ring_header*> (mapping.data);
     };
 
     // Exercise the split routing buffer offline, without opening the user's audio devices.
@@ -343,8 +337,11 @@ private:
             ~RestoreLook() { juce::LookAndFeel::setDefaultLookAndFeel (previous); }
         } restore;
         juce::LookAndFeel::setDefaultLookAndFeel (&look);
-        beginTest ("the real settings callback shows, saves, colours and hides the switch, restoring monitoring and layout");
+       #if JUCE_MAC
+        if (juce::SystemStats::getEnvironmentVariable ("LIVEMIX_TEST_GUI", {}) == "1")
+       #endif
         {
+            beginTest ("the real settings callback shows, saves, colours and hides the switch, restoring monitoring and layout");
             AppRig rig;
             auto* button = rig.button ("monitor-off"); auto* top = rig.top(); auto* tick = rig.openSettings();
             expect (button != nullptr && top != nullptr && tick != nullptr);

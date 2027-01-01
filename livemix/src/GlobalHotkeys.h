@@ -8,9 +8,9 @@
 namespace gocue::livemix
 {
 
-/** System-wide hotkeys (Windows RegisterHotKey): they fire whatever has the focus, the window minimised or in the
+/** System-wide hotkeys (RegisterHotKey or RegisterEventHotKey): they fire whatever has the focus, the window minimised or in the
     tray included. A registered key no longer reaches other programs while LiveMix runs, so the settings only take
-    keys that make sense for that (F keys, the number pad, or a letter / digit with Ctrl, Alt or Shift). */
+    keys that make sense for that (F keys, the number pad, or a letter / digit with a modifier). */
 class GlobalHotkeys
 {
 public:
@@ -18,7 +18,7 @@ public:
     ~GlobalHotkeys();
 
     /** Registers 'key' under 'id' (replacing what that id had). False, with the reason, when the key cannot be a
-        system-wide hotkey or Windows refuses it (another program holds it). An invalid key clears the id. */
+        system-wide hotkey or the OS refuses it (another program holds it). An invalid key clears the id. */
     bool set (int id, const juce::KeyPress& key, juce::String& error);
     void clear (int id);
 
@@ -28,6 +28,14 @@ public:
     //==============================================================================
     /** The Windows modifier flags and virtual key for a JUCE key; false when it cannot be a system-wide hotkey. */
     static bool toWindowsHotkey (const juce::KeyPress& key, unsigned int& modifiers, unsigned int& virtualKey);
+
+   #if JUCE_MAC
+    static bool toMacHotkey (const juce::KeyPress&, unsigned int& modifiers, unsigned int& virtualKey);
+    static juce::KeyPress fromMacKeyCode (const juce::KeyPress&, unsigned int virtualKey);
+    static juce::KeyPress physicalKey (const juce::KeyPress&);
+    static bool isKeypadEnter();
+    static juce::String displayName (const juce::String& description);
+   #endif
 
     /** Why 'key' is not accepted as a global hotkey (a bare letter or digit would hijack typing everywhere; an
         unmappable key), or an empty string when it is fine. */
@@ -42,6 +50,9 @@ public:
     static juce::KeyPress withNumberPad (const juce::KeyPress& key, const std::function<bool (int virtualKey)>& isDown = {});
 
 private:
+   #if JUCE_MAC
+    static juce::String registrationError (int status, bool duplicate);
+   #endif
     class Window;
     std::unique_ptr<Window> window;
 

@@ -68,6 +68,9 @@ public:
 
     void loadKnownPluginsFromXml (const juce::XmlElement* xml);
     std::unique_ptr<juce::XmlElement> createKnownPluginsXml() const;
+   #if JUCE_MAC
+    static bool matchesVst3ScanCpu (const juce::XmlElement& catalogue);
+   #endif
 
     /** Fires (message thread) whenever the known-plugin list changes, e.g. after a scan. */
     std::function<void()> onKnownPluginsChanged;

@@ -1,11 +1,11 @@
+#include "LiveMixCollabPlatform.h"
 #include "CollabAudio.h"
 #include "CollabTransport.h"
 #include "LiveMixCollabTestHelpers.h"
-#include "lm_obs_protocol.h"
 #include <chrono>
 #include <thread>
-#include <windows.h>
-#if defined (_DEBUG)
+#include "LiveMixObsTestMapping.h"
+#if JUCE_WINDOWS && defined (_DEBUG)
 #include <crtdbg.h>
 #endif
 
@@ -59,12 +59,7 @@ RosterSnapshot room (std::initializer_list<uint32_t> ids = { 1, 2, 3 }, uint32_t
 }
 struct RingView
 {
-    explicit RingView (const juce::String& name)
-    {
-        handle = OpenFileMappingW (FILE_MAP_READ, FALSE, name.toWideCharPointer());
-        if (handle != nullptr) header = static_cast<lm_obs_ring_header*> (MapViewOfFile (handle, FILE_MAP_READ, 0, 0, 0));
-    }
-    ~RingView() { if (header != nullptr) UnmapViewOfFile (header); if (handle != nullptr) CloseHandle (handle); }
+    explicit RingView (const juce::String& name) : mapping (name) {}
     int64_t frames() const { return lm_obs_load_acquire (&header->write_frames); }
     bool matches (const c::AudioSourceView& source, int count) const
     {
@@ -78,8 +73,8 @@ struct RingView
         }
         return true;
     }
-    HANDLE handle = nullptr;
-    lm_obs_ring_header* header = nullptr;
+    ObsTestMapping mapping;
+    const lm_obs_ring_header* header = static_cast<const lm_obs_ring_header*> (mapping.data);
 };
 bool silent (const c::AudioSourceView& source, int frames = 120)
 {
@@ -93,7 +88,7 @@ bool sameStats (const CollabPlayout::Stats& a, const CollabPlayout::Stats& b)
         && a.correctionPpm == b.correctionPpm && a.lossPercent10s == b.lossPercent10s
         && a.received == b.received && a.lost == b.lost && a.late == b.late && a.underruns == b.underruns;
 }
-#if defined (_DEBUG)
+#if JUCE_WINDOWS && defined (_DEBUG)
 thread_local bool countAllocations = false;
 thread_local unsigned allocationCalls = 0;
 int __cdecl allocationHook (int, void*, size_t, int, long, const unsigned char*, int)
@@ -143,7 +138,7 @@ public:
             }
         }
         expect (ringsExact); expectEquals (sources.frames, 120);
-        expectEquals (sources.remote[0].participantId, uint32_t (2)); expectEquals (sources.remote[1].participantId, uint32_t (3));
+        expectEquals<juce::uint64> (sources.remote[0].participantId, uint32_t (2)); expectEquals<juce::uint64> (sources.remote[1].participantId, uint32_t (3));
         expectEquals ((int) sources.remote[0].channels, 2); expectEquals ((int) sources.remote[1].channels, 1);
         expect (sources.remote[0].kind == c::ParticipantKind::native && sources.remote[1].kind == c::ParticipantKind::web);
         expect (sources.remote[0].connected && sources.remote[1].connected);
@@ -224,7 +219,7 @@ public:
         {
             CollabAudio guest; guest.prepare (48000, 120); guest.applyRoster (room(), 2);
             const auto view = guest.renderSources (120);
-            expectEquals (view.remote[0].participantId, uint32_t (1)); expectEquals (view.remote[1].participantId, uint32_t (3));
+            expectEquals<juce::uint64> (view.remote[0].participantId, uint32_t (1)); expectEquals<juce::uint64> (view.remote[1].participantId, uint32_t (3));
             expect (view.remote[0].left != nullptr && view.remote[1].left == view.remote[1].right);
         }
 
@@ -276,7 +271,7 @@ public:
         expect (sameStats (before, audio.getStats (1)));
         expectEquals (audio.getStats (0).received, uint64_t (0));
         web(); sources = audio.renderSources (120);
-        expectEquals (sources.remote[0].participantId, uint32_t (4));
+        expectEquals<juce::uint64> (sources.remote[0].participantId, uint32_t (4));
         expect (sources.remote[0].left != nullptr && silent (sources.remote[0]));
         expectWithinAbsoluteError (sources.remote[1].left[119], 0.5f, 0.00001f);
         for (uint64_t n = 0; n < 800; ++n)
@@ -286,7 +281,7 @@ public:
         }
         expectWithinAbsoluteError (sources.remote[0].left[119], -0.25f, 0.00001f);
         expectWithinAbsoluteError (sources.remote[0].right[119], 0.125f, 0.00001f);
-        expectEquals (sources.remote[1].participantId, uint32_t (3));
+        expectEquals<juce::uint64> (sources.remote[1].participantId, uint32_t (3));
 
         beginTest ("only the roster can restart a person's epoch; old PCM, PLC and measurements cannot leak into it");
         const auto current = audio.getStats (0);
@@ -301,7 +296,7 @@ public:
         receive (audio, sourcePacket (4, false, 800, -0.25f, 0.125f, 0, 0, 1, 4));
         expectEquals (audio.getStats (0).received, uint64_t (0));
         web(); sources = audio.renderSources (120);
-        expectEquals (sources.remote[0].streamEpoch, uint32_t (2)); expect (silent (sources.remote[0]));
+        expectEquals<juce::uint64> (sources.remote[0].streamEpoch, uint32_t (2)); expect (silent (sources.remote[0]));
         expect (ring1.matches (sources.remote[0], 120));
         expectWithinAbsoluteError (sources.remote[1].left[119], 0.5f, 0.00001f);
         for (uint64_t n = 0; n < 800; ++n)
@@ -418,7 +413,7 @@ public:
             expectEquals (lastFrame, uint64_t (799 * 120));
             senderAudio.prepare (48000, 120); senderAudio.pushLocalSilence (120); senderAudio.drain (sink);
             expectEquals (lastFrame, uint64_t (v2 ? 0 : 800 * 120));
-            expectEquals (sequence, uint32_t (v2 ? 0 : 800));
+            expectEquals<juce::uint64> (sequence, uint32_t (v2 ? 0 : 800));
         }
 
         beginTest ("R3 sends exactly one new epoch for both a changed-rate and a same-rate device restart");
@@ -463,7 +458,7 @@ public:
                     hostAudio.pushLocalSilence (epoch == 1 ? 120 : 240); guestAudio.pushLocalSilence (120);
                     std::this_thread::sleep_for (std::chrono::milliseconds (3));
                 }
-                expectEquals (advertisedEpoch.load(), epoch); expectEquals (receivedEpoch.load(), epoch);
+                expectEquals<juce::uint64> (advertisedEpoch.load(), epoch); expectEquals<juce::uint64> (receivedEpoch.load(), epoch);
                 expectGreaterThan (packetCount.load() - before, uint64_t (100));
                 expectLessThan (latestFrame.load(), uint64_t (750 * 120)); expect (packetClock.load());
             }
@@ -493,7 +488,7 @@ public:
         std::array<float, 120> left {}, right {};
         float* outputs[] { left.data(), right.data() };
         bool played = false;
-#if defined (_DEBUG)
+#if JUCE_WINDOWS && defined (_DEBUG)
         // Like the existing ASRC allocation probe, count allocator calls only in the measured code.
         // The CRT hook also sees STL allocations; use Debug for this check, without global new/delete replacements.
         unsigned allocations = 0;
@@ -503,7 +498,7 @@ public:
             const juce::ScopedLock held (livemix::collab::CollabSourcesTestAccess::lifecycle (audio));
             std::thread callback ([&]
             {
-#if defined (_DEBUG)
+#if JUCE_WINDOWS && defined (_DEBUG)
                 allocationCalls = 0; countAllocations = true;
 #endif
                 for (uint64_t n = 0; n < 1600; ++n)
@@ -517,14 +512,14 @@ public:
                     left.fill (0); right.fill (0); audio.renderMonitor (sources, outputs, 2, 0);
                     audio.pushLocal (left.data(), right.data(), 64, { audio.rawTicket(), right.data(), left.data() });
                 }
-#if defined (_DEBUG)
+#if JUCE_WINDOWS && defined (_DEBUG)
                 countAllocations = false; allocations = allocationCalls;
 #endif
                 played = std::abs (left.back() - 0.75f) < 0.00001f && std::abs (right.back() - 0.375f) < 0.00001f;
             });
             callback.join();
         }
-#if defined (_DEBUG)
+#if JUCE_WINDOWS && defined (_DEBUG)
         _CrtSetAllocHook (previousHook);
         beginTest ("Debug CRT: 1600 two-person callbacks perform zero allocations, reallocations or frees");
         expectEquals (allocations, 0u);

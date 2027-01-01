@@ -6,6 +6,15 @@ namespace gocue
 
 namespace
 {
+   #if JUCE_MAC
+    // Rosetta and native launches share the same catalogue, but load different slices.
+    #if JUCE_ARM
+     constexpr auto scanCpu = "arm64";
+    #else
+     constexpr auto scanCpu = "x86_64";
+    #endif
+   #endif
+
     struct NameComparator
     {
         static int compareElements (const juce::PluginDescription& a, const juce::PluginDescription& b)
@@ -160,7 +169,11 @@ std::unique_ptr<juce::AudioPluginInstance> PluginHost::createInstance (const juc
 
     if (description.pluginFormatName == "VST" && ! vst2Enabled)
     {
+       #if JUCE_MAC
+        error = sharedTr ("이 빌드에는 VST2 지원이 없습니다.");
+       #else
         error = sharedTr ("VST2 사용이 꺼져 있습니다 (플러그인 관리에서 켜세요)");   // the callers name the plugin
+       #endif
         return nullptr;
     }
 
@@ -200,8 +213,12 @@ std::unique_ptr<juce::AudioPluginInstance> PluginHost::createInstance (const Plu
         description.uniqueId = state.uniqueId;
     }
 
-    const auto available = [] (const juce::String& file)
+    const auto available = [&description] (const juce::String& file)
     {
+       #if JUCE_MAC
+        // JUCE treats a Windows drive/UNC path as a non-file identifier on macOS.
+        if (description.pluginFormatName == "VST3" && ! juce::File::isAbsolutePath (file)) return false;
+       #endif
         return file.isNotEmpty() && (! juce::File::isAbsolutePath (file) || juce::File (file).exists());
     };
     bool choseBundled = false;
@@ -269,7 +286,7 @@ std::unique_ptr<juce::AudioPluginInstance> PluginHost::createInstance (const Plu
     }
 
     // a file-based plugin whose file is gone (another PC, uninstalled): say so instead of JUCE's "no compatible format"
-    if (juce::File::isAbsolutePath (description.fileOrIdentifier) && ! juce::File (description.fileOrIdentifier).exists())
+    if (! available (description.fileOrIdentifier))
     {
         error = sharedTrf ("이 PC에 없는 플러그인 파일입니다: {0}", description.fileOrIdentifier);
         return nullptr;
@@ -286,15 +303,38 @@ PluginChain::Factory PluginHost::makeFactory (double sampleRate, int blockSize)
     };
 }
 
+#if JUCE_MAC
+bool PluginHost::matchesVst3ScanCpu (const juce::XmlElement& catalogue)
+{
+    return catalogue.getStringAttribute ("vst3ScanCpu") == scanCpu;
+}
+#endif
+
 void PluginHost::loadKnownPluginsFromXml (const juce::XmlElement* xml)
 {
-    if (xml != nullptr)
-        knownPlugins.recreateFromXml (*xml);
+    if (xml == nullptr) return;
+   #if JUCE_MAC
+    if (! matchesVst3ScanCpu (*xml))
+    {
+        // Invalidate only the cache stamp. Keep every description, including those
+        // not covered by the next scan, and the user's blacklist and slot data.
+        juce::XmlElement list (*xml);
+        for (auto* type : list.getChildIterator())
+            if (type->getStringAttribute ("format") == "VST3") type->removeAttribute ("fileTime");
+        knownPlugins.recreateFromXml (list);
+        return;
+    }
+   #endif
+    knownPlugins.recreateFromXml (*xml);
 }
 
 std::unique_ptr<juce::XmlElement> PluginHost::createKnownPluginsXml() const
 {
-    return knownPlugins.createXml();
+    auto xml = knownPlugins.createXml();
+   #if JUCE_MAC
+    xml->setAttribute ("vst3ScanCpu", scanCpu);
+   #endif
+    return xml;
 }
 
 void PluginHost::changeListenerCallback (juce::ChangeBroadcaster*)

@@ -6,10 +6,15 @@
 #include "CollabTransport.h"
 #include "TestGainPlugin.h"
 #include "livemix017/r5/RecorderChecks.h"
-#include "lm_obs_protocol.h"
+#include "LiveMixObsTestMapping.h"
 #include <cstring>
 #include <set>
-#include <windows.h>
+#if JUCE_MAC
+ #include "LiveMixCollabPlatform.h"
+ #include <sys/stat.h>
+#else
+ #include <windows.h>
+#endif
 
 namespace gocue::tests::studioTests
 {
@@ -45,12 +50,16 @@ bool dispatchUntil (const std::function<bool()>& done)
 {
     return recording::checks::waitFor ([&]
     {
+       #if JUCE_MAC
+        collabtest::dispatchMessages (100);
+       #else
         MSG message {};
         while (PeekMessageW (&message, nullptr, 0, 0, PM_REMOVE))
         {
             TranslateMessage (&message);
             DispatchMessageW (&message);
         }
+       #endif
         return done();
     }, 5000);
 }
@@ -109,7 +118,7 @@ struct RecordingSession
         settings.setRecordingOptions ({ recording::Format::wav, 320, temp.path.getChildFile ("recordings").getFullPathName().toStdString() });
         doc.renameChannel (doc.getSession().channels.front().id, "Vocal");
         doc.applyToEngine();
-        mix.prepare (48000, 64);
+        mix.prepare (48000, 64, juce::BigInteger (1));  // render() supplies the first microphone
     }
     void render()
     {
@@ -138,12 +147,7 @@ struct RecordingSession
 
 struct ObsRing
 {
-    explicit ObsRing (const juce::String& name)
-    {
-        handle = OpenFileMappingW (FILE_MAP_READ, FALSE, name.toWideCharPointer());
-        if (handle) header = static_cast<const lm_obs_ring_header*> (MapViewOfFile (handle, FILE_MAP_READ, 0, 0, 0));
-    }
-    ~ObsRing() { if (header) UnmapViewOfFile (header); if (handle) CloseHandle (handle); }
+    explicit ObsRing (const juce::String& name) : mapping (name) {}
     bool silent() const
     {
         if (! header) return false;
@@ -151,8 +155,8 @@ struct ObsRing
         const auto* pcm = reinterpret_cast<const float*> (reinterpret_cast<const char*> (header) + header->data_offset);
         return n > 0 && std::all_of (pcm, pcm + 2 * std::min<int64_t> (n, LM_OBS_CAPACITY_FRAMES), [] (float v) { return v == 0; });
     }
-    HANDLE handle = nullptr;
-    const lm_obs_ring_header* header = nullptr;
+    ObsTestMapping mapping;
+    const lm_obs_ring_header* header = static_cast<const lm_obs_ring_header*> (mapping.data);
 };
 // The split device's staging pair before its independent output callback, exercised offline.
 template <typename Tag, typename Tag::Type field> struct Field { friend typename Tag::Type member (Tag) { return field; } };
@@ -893,7 +897,7 @@ void StudioTests::engine()
         MixEngine mix (mapping());
         MixSession m; m.addChannel(); m.addChannel();
         m.channels[1].stereo = true; m.channels[1].on = false; m.channels[1].inputFirst = 0;
-        mix.applySession (m); mix.prepare (48000, 257);
+        mix.applySession (m); mix.prepare (48000, 257, juce::BigInteger (3));
         mix.getChannelChain (m.channels[0].id)->addPlugin (std::make_unique<TestGainPlugin> (0.25f));
         mix.setMonitorMuted (true);
         Session s;
@@ -1086,7 +1090,7 @@ void StudioTests::engine()
         const auto path = temp.path.getChildFile ("refused");
         studio.setSession (s);
         expect (studio.record (0, path).isNotEmpty() && ! path.exists());
-        mix.prepare (44100, 64); s.tracks[0].recArm = false;
+        mix.prepare (44100, 64, juce::BigInteger (1)); s.tracks[0].recArm = false;
         studio.setSession (s);
         expect (studio.record (0, path).isNotEmpty() && ! path.exists());
         s.tracks[0].recArm = true; studio.setSession (s);
@@ -1096,7 +1100,7 @@ void StudioTests::engine()
         juce::AudioBuffer<float> out (2, 64);
         mix.renderBlock (nullptr, 0, out.getArrayOfWritePointers(), 2, 64);
         expect (studio.stop().size() == 1);
-        mix.prepare (48000, 64);
+        mix.prepare (48000, 64, juce::BigInteger (1));
         const auto mismatch = studio.record (64, temp.path);
         expect (mismatch.contains ("44100") && mismatch.contains ("48000"));
     }
@@ -1170,7 +1174,7 @@ void StudioTests::overdub()
     c.setRecArm (dub, true);
     constexpr int frames = 64;
     rig.mix.setMonitorMuted (true);
-    rig.mix.prepare (48000, frames);   // start with live monitoring fully muted to measure region playback
+    rig.mix.prepare (48000, frames, juce::BigInteger (1));   // start with live monitoring fully muted to measure region playback
     juce::AudioBuffer<float> input (1, frames), out (2, frames);
     for (int i = 0; i < frames; ++i) input.setSample (0, i, (i + 1) / 256.0f);
     const auto render = [&] { rig.mix.renderBlock (input.getArrayOfReadPointers(), 1, out.getArrayOfWritePointers(), 2, frames); };
@@ -1513,9 +1517,9 @@ void StudioTests::controller()
     StudioController control (mix.getStudio(), doc, settings);
     doc.addChannel(); // a mixer edit before starting through the recording hotkey, with the window closed
     const auto id = doc.getSession().channels.front().id;
+    mix.prepare (44100, 120, juce::BigInteger (1));
     control.setRecArm (id, true);   // all ● start off (gom 2026-12-10): the first mic only; the added channel stays off
     beginTest ("first take establishes the device rate, every stop advances to its end and one undo removes the take");
-    mix.prepare (44100, 120);
     const auto working = control.getWorkingFolder();
     expect (working.getParentDirectory() == folder && ! working.exists() && ! control.isDirty());
     juce::AudioBuffer<float> out (2, 120);
@@ -1561,7 +1565,7 @@ void StudioTests::controller()
     expect (! control.getSession().tracks[0].recArm);   // opening a session puts every ● off
     control.setRecArm (id, true);
     expect (control.record().isEmpty()); render(); render();
-    mix.prepare (48000, 120);
+    mix.prepare (48000, 120, juce::BigInteger (1));
     expect (dispatchUntil ([&] { return interrupted; }) && ! control.isRecording() && control.getPlayhead() == 940);
     expect (control.getSession().tracks[0].clips.back().file.getParentDirectory() == file.getParentDirectory().getChildFile ("Audio Files"));
     expect (control.record().contains ("44100"));
@@ -1856,10 +1860,28 @@ void StudioTests::saveRollback()
         expect (! control.hasFile() && control.isDirty() && control.canUndo() && control.getPlayhead() == 128);
         expect (file.loadFileAsString() == priorJson && ! file.getSiblingFile ("Audio Files").exists());
     };
+    // Exercise a failed rename after the first take was already moved.
+    const auto lockFile = [] (const juce::File& path)
+    {
+       #if JUCE_MAC
+        // An open stream does not prevent rename on macOS. Use the Finder
+        // "Locked" flag on this temporary file for the duration of the save.
+        struct LockedFile
+        {
+            juce::File file;
+            ~LockedFile() { ::chflags (file.getFullPathName().toRawUTF8(), 0); }
+        };
+        std::unique_ptr<LockedFile> lock;
+        if (::chflags (path.getFullPathName().toRawUTF8(), UF_IMMUTABLE) == 0)
+            lock.reset (new LockedFile { path });
+        return lock;
+       #else
+        return path.createOutputStream();
+       #endif
+    };
     for (const auto& lockedFile : { second, file })
     {
-        // Windows output streams deny renames until closed. Both failures follow the first successful move.
-        auto lock = lockedFile.createOutputStream();
+        auto lock = lockFile (lockedFile);
         expect (lock != nullptr);
         if (! lock) return;
         const auto result = control.saveAs (file);
@@ -1870,7 +1892,7 @@ void StudioTests::saveRollback()
     control.setSelection ({ 64, 128, { control.getSession().tracks.front().id } });
     expect (control.remove() && rig.clips().size() == 1);
     {
-        auto locked = second.createOutputStream(); // now only undo refers to this take
+        auto locked = lockFile (second); // now only undo refers to this take
         expect (locked && control.saveAs (file).failed());
     }
     expect (first.getFileIdentifier() == firstId && second.getFileIdentifier() == secondId
@@ -2001,11 +2023,11 @@ void StudioTests::deviceRate()
     c.newSession();
     const auto track = c.getSession().tracks.front().id;
     c.setSelection ({ 480000, 576000, { track } });
-    rig.mix.prepare (96000, 64);
+    rig.mix.prepare (96000, 64, juce::BigInteger (1));
     c.windowOpened();
     expect (c.getSession().sampleRate == 96000 && c.getPlayhead() == 960000 && c.getSelection().end == 1152000);
     expect (! c.getSession().rateEstablished && ! c.isDirty());
-    std::thread deviceStart ([&] { rig.mix.prepare (44100, 64); });
+    std::thread deviceStart ([&] { rig.mix.prepare (44100, 64, juce::BigInteger (1)); });
     deviceStart.join();
     expect (dispatchUntil ([&] { return c.getSession().sampleRate == 44100; }));
     expect (c.getSelection().start == 441000 && c.getSelection().end == 529200 && c.getPlayhead() == 441000);
@@ -2013,7 +2035,7 @@ void StudioTests::deviceRate()
     if (rig.clips().empty()) return;
     auto reader = readWave (rig.clips().front().file);
     expect (rig.clips().front().position == 441000 && reader && reader->bitsPerSample == 24 && reader->sampleRate == 44100);
-    rig.mix.prepare (96000, 64);
+    rig.mix.prepare (96000, 64, juce::BigInteger (1));
     expect (c.record().contains ("44100") && c.getSession().sampleRate == 44100);
     expect (c.undo() && ! c.getSession().rateEstablished && c.getSession().sampleRate == 96000 && c.getPlayhead() == 960000);
 }
@@ -2032,7 +2054,7 @@ void StudioTests::punchIn()
     const auto render = [&] { rig.mix.renderBlock (nullptr, 0, out.getArrayOfWritePointers(), 2, 64); };
     for (const auto rate : { 44100, 48000 })
     {
-        rig.mix.prepare (rate, 64);
+        rig.mix.prepare (rate, 64, juce::BigInteger (1));
         c.setPlayhead (100);
         c.setRecArm (id, rate != 48000);
         c.togglePlay();
@@ -2176,6 +2198,7 @@ void StudioTests::backups()
 
     beginTest ("opening a backup in a moved session resolves Audio Files and saves recovered changes to the original");
     const auto oldFile = c.getFile();
+    if (rig.clips().empty()) { expect (false, "No recorded take to recover"); return; }
     const auto relativeTake = rig.clips().front().file.getRelativePathFrom (folder);
     const auto json = juce::JSON::parse (fileAt (19));
     expect (json["version"] == juce::var (2) && json["originalSessionFile"].toString() == oldFile.getFileName()
@@ -2243,7 +2266,7 @@ void StudioTests::heightsAndStop()
             rig.render();
             if (stop == 0) c.stop();
             if (stop == 1) c.togglePlay();
-            if (stop == 2) rig.mix.prepare (48000, 64);   // device reopen, even at the same rate
+            if (stop == 2) rig.mix.prepare (48000, 64, juce::BigInteger (1));   // device reopen, even at the same rate
             if (stop == 3) c.windowClosed();
             const Frames expected = back ? 500 : 564;
             expect (! c.isPlaying() && c.getPlayhead() == expected && c.getSelection().start == expected && c.getSelection().end == expected);

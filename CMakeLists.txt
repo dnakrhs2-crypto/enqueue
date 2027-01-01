@@ -1,13 +1,25 @@
 cmake_minimum_required(VERSION 3.22)
 
+if(CMAKE_HOST_APPLE AND NOT DEFINED CMAKE_OSX_DEPLOYMENT_TARGET)
+    set(CMAKE_OSX_DEPLOYMENT_TARGET "13.0" CACHE STRING "Minimum macOS version for LiveMix")
+endif()
 project(Enqueue VERSION 0.17.13 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-if(NOT WIN32)
-    message(FATAL_ERROR "Enqueue targets Windows only (ASIO / WASAPI output).")
+if(APPLE)
+    enable_language(OBJCXX)
+    add_compile_options(-ffp-contract=off)
+    set(CMAKE_OBJCXX_STANDARD 17)
+    set(CMAKE_OBJCXX_STANDARD_REQUIRED ON)
+    set(CMAKE_OBJCXX_EXTENSIONS OFF)
+    if(NOT FETCHCONTENT_SOURCE_DIR_JUCE)
+        message(FATAL_ERROR "LiveMix requires the patched JUCE checkout. Set FETCHCONTENT_SOURCE_DIR_JUCE.")
+    endif()
+elseif(NOT WIN32)
+    message(FATAL_ERROR "Enqueue targets Windows. LiveMix targets Windows and macOS.")
 endif()
 
 set_property(GLOBAL PROPERTY USE_FOLDERS ON)
@@ -25,6 +37,14 @@ FetchContent_Declare(JUCE
     GIT_SHALLOW    TRUE)
 FetchContent_MakeAvailable(JUCE)
 
+include(cmake/AppVersion.cmake)
+add_library(EnqueueQrCode STATIC "${PROJECT_SOURCE_DIR}/third_party/qrcodegen/qrcodegen.cpp")
+target_include_directories(EnqueueQrCode PUBLIC "${PROJECT_SOURCE_DIR}/third_party/qrcodegen")
+set_property(TARGET EnqueueQrCode PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+
+if(APPLE)
+    include(cmake/LiveMixMac.cmake)
+else()
 # ---------------------------------------------------------------------------
 # Steinberg VST2 SDK headers (optional, not in the repository): with them LiveMix can host VST2 plugins - off in the
 # app until the operator switches it on. Without the folder the apps are VST3-only.
@@ -169,8 +189,6 @@ target_link_options(GoCueCore INTERFACE $<$<CXX_COMPILER_ID:MSVC>:/DELAYLOAD:mfp
 # ---------------------------------------------------------------------------
 # Application
 # ---------------------------------------------------------------------------
-include(cmake/AppVersion.cmake)
-
 juce_add_gui_app(Enqueue
     PRODUCT_NAME "Enqueue"
     COMPANY_NAME "Gomtwigim"
@@ -251,6 +269,7 @@ if(GOCUE_HAS_WINSPARKLE)
 endif()
 
 set_property(DIRECTORY PROPERTY VS_STARTUP_PROJECT Enqueue)
+endif()
 
 # ---------------------------------------------------------------------------
 # Tests
@@ -324,6 +343,8 @@ target_include_directories(LiveMixCore INTERFACE
 target_link_libraries(LiveMixCore INTERFACE GoCueCore libminiupnpc-static)
 if(WIN32)
     target_link_libraries(LiveMixCore INTERFACE bcrypt advapi32 version shell32 ole32 ws2_32 avrt)
+elseif(APPLE)
+    target_link_libraries(LiveMixCore INTERFACE LiveMixMacBackup)
 endif()
 target_sources(LiveMixCore INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/livemix/src/WebDavBackup.cpp)
 
@@ -333,27 +354,34 @@ set(LIVEMIX_APPCAST_URL "" CACHE STRING "LiveMix WinSparkle appcast URL (empty d
 # The online backup's server account is built into the app from a JSON file that lives outside the repository
 # ({"url": "https://server:port", "share": "/backups", "user": ..., "password": ...}); without it the build has
 # no online backup. The password goes in as hex so it is not a plain string in the binary.
-set(LIVEMIX_BACKUP_ACCOUNT_FILE "C:/Users/claude/SDKs/gocue_release/livemix_backup.json" CACHE FILEPATH "JSON with the backup server account built into LiveMix (not in the repository)")
 set(_livemix_backup_defs "")
-if(EXISTS "${LIVEMIX_BACKUP_ACCOUNT_FILE}")
-    file(READ "${LIVEMIX_BACKUP_ACCOUNT_FILE}" _livemix_backup_json)
-    string(JSON _livemix_backup_url GET "${_livemix_backup_json}" url)
-    string(JSON _livemix_backup_share GET "${_livemix_backup_json}" share)
-    string(JSON _livemix_backup_user GET "${_livemix_backup_json}" user)
-    string(JSON _livemix_backup_password GET "${_livemix_backup_json}" password)
-    string(HEX "${_livemix_backup_password}" _livemix_backup_password_hex)
-    set(_livemix_backup_defs
-        LIVEMIX_BACKUP_URL="${_livemix_backup_url}"
-        LIVEMIX_BACKUP_SHARE="${_livemix_backup_share}"
-        LIVEMIX_BACKUP_USER="${_livemix_backup_user}"
-        LIVEMIX_BACKUP_PASSWORD_HEX="${_livemix_backup_password_hex}")
-    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${LIVEMIX_BACKUP_ACCOUNT_FILE}")
-    message(STATUS "LiveMix: backup server account from ${LIVEMIX_BACKUP_ACCOUNT_FILE} (${_livemix_backup_url}${_livemix_backup_share}, ${_livemix_backup_user})")
+if(WIN32)
+    set(LIVEMIX_BACKUP_ACCOUNT_FILE "C:/Users/claude/SDKs/gocue_release/livemix_backup.json" CACHE FILEPATH "JSON with the backup server account built into LiveMix (not in the repository)")
+    if(EXISTS "${LIVEMIX_BACKUP_ACCOUNT_FILE}")
+        file(READ "${LIVEMIX_BACKUP_ACCOUNT_FILE}" _livemix_backup_json)
+        string(JSON _livemix_backup_url GET "${_livemix_backup_json}" url)
+        string(JSON _livemix_backup_share GET "${_livemix_backup_json}" share)
+        string(JSON _livemix_backup_user GET "${_livemix_backup_json}" user)
+        string(JSON _livemix_backup_password GET "${_livemix_backup_json}" password)
+        string(HEX "${_livemix_backup_password}" _livemix_backup_password_hex)
+        set(_livemix_backup_defs
+            LIVEMIX_BACKUP_URL="${_livemix_backup_url}"
+            LIVEMIX_BACKUP_SHARE="${_livemix_backup_share}"
+            LIVEMIX_BACKUP_USER="${_livemix_backup_user}"
+            LIVEMIX_BACKUP_PASSWORD_HEX="${_livemix_backup_password_hex}")
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${LIVEMIX_BACKUP_ACCOUNT_FILE}")
+        message(STATUS "LiveMix: backup server account from ${LIVEMIX_BACKUP_ACCOUNT_FILE} (${_livemix_backup_url}${_livemix_backup_share}, ${_livemix_backup_user})")
+    else()
+        message(STATUS "LiveMix: no backup server account file (${LIVEMIX_BACKUP_ACCOUNT_FILE}) - the online backup is off in this build")
+    endif()
 else()
-    message(STATUS "LiveMix: no backup server account file (${LIVEMIX_BACKUP_ACCOUNT_FILE}) - the online backup is off in this build")
+    # Mac builds do not use a build-time account, including a stale -D cache entry.
+    unset(LIVEMIX_BACKUP_ACCOUNT_FILE CACHE)
+    unset(LIVEMIX_BACKUP_ACCOUNT_FILE)
 endif()
 
 juce_add_gui_app(LiveMix
+    ${_livemix_mac_app_options}
     PRODUCT_NAME "LiveMix"
     COMPANY_NAME "Gomtwigim"
     VERSION ${LIVEMIX_VERSION}
@@ -364,14 +392,16 @@ juce_add_gui_app(LiveMix
 
 gocue_add_app_version(LiveMix)
 
-get_target_property(_livemix_generated_dir LiveMix JUCE_GENERATED_SOURCES_DIRECTORY)
-set(_livemix_rc_file "${_livemix_generated_dir}/LiveMix_resources.rc")
-if(EXISTS "${_livemix_rc_file}")
-    file(READ "${_livemix_rc_file}" _livemix_rc_text)
-    string(REPLACE "." "," _livemix_version_commas "${LIVEMIX_VERSION}")
-    if(NOT _livemix_rc_text MATCHES "FILEVERSION[ \t]+${_livemix_version_commas},0")
-        message(STATUS "LiveMix: version resource was stale -> regenerating for ${LIVEMIX_VERSION}")
-        file(REMOVE "${_livemix_rc_file}")
+if(WIN32)
+    get_target_property(_livemix_generated_dir LiveMix JUCE_GENERATED_SOURCES_DIRECTORY)
+    set(_livemix_rc_file "${_livemix_generated_dir}/LiveMix_resources.rc")
+    if(EXISTS "${_livemix_rc_file}")
+        file(READ "${_livemix_rc_file}" _livemix_rc_text)
+        string(REPLACE "." "," _livemix_version_commas "${LIVEMIX_VERSION}")
+        if(NOT _livemix_rc_text MATCHES "FILEVERSION[ \t]+${_livemix_version_commas},0")
+            message(STATUS "LiveMix: version resource was stale -> regenerating for ${LIVEMIX_VERSION}")
+            file(REMOVE "${_livemix_rc_file}")
+        endif()
     endif()
 endif()
 
@@ -400,6 +430,9 @@ target_sources(LiveMixUI INTERFACE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/app/Updater.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ui/PluginWindows.cpp)
 target_link_libraries(LiveMixUI INTERFACE LiveMixCore)
+if(APPLE)
+    target_sources(LiveMixUI INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/src/ui/PluginWindows_mac.mm)
+endif()
 target_sources(LiveMix PRIVATE livemix/src/Main.cpp)
 
 target_include_directories(LiveMix PRIVATE livemix/src livemix/src/ui)
@@ -411,6 +444,11 @@ target_compile_definitions(LiveMix PRIVATE
     ${_livemix_backup_defs})
 target_link_libraries(LiveMix PRIVATE LiveMixUI)
 set_property(TARGET LiveMix PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+
+if(APPLE)
+    target_sources(LiveMix PRIVATE livemix/src/MacStartup.mm)
+    livemix_sign_mac_app(LiveMix)
+endif()
 
 if(GOCUE_HAS_WINSPARKLE)
     target_link_libraries(LiveMix PRIVATE gocue::winsparkle)
@@ -427,7 +465,7 @@ target_sources(LiveMixCollabProbe PRIVATE livemix/tools/CollabProbe.cpp)
 target_compile_definitions(LiveMixCollabProbe PRIVATE
     JUCE_APPLICATION_NAME_STRING="LiveMixCollabProbe"
     GOCUE_HAS_WINSPARKLE=0)
-target_link_libraries(LiveMixCollabProbe PRIVATE LiveMixCore winmm)
+target_link_libraries(LiveMixCollabProbe PRIVATE LiveMixCore $<$<PLATFORM_ID:Windows>:winmm>)
 set_property(TARGET LiveMixCollabProbe PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 set_target_properties(LiveMixCollabProbe PROPERTIES EXCLUDE_FROM_ALL TRUE)
 
@@ -439,6 +477,9 @@ endforeach()
 unset(_livemix017_round)
 
 add_subdirectory(tests)
+if(APPLE)
+    return()
+endif()
 option(GOCUE_BUILD_RECORDER "Build Recorder with the pinned FFmpeg SDK when available" ON)
 if(GOCUE_BUILD_RECORDER)
     add_subdirectory(recorder)

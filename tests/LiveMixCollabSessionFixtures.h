@@ -1,9 +1,5 @@
 #pragma once
-#ifndef NOMINMAX
- #define NOMINMAX
-#endif
-#include <winsock2.h>
-#include <windows.h>
+#include "LiveMixCollabPlatform.h"
 #include "CollabSession.h"
 #include "LiveMixSettings.h"
 #include "MixEngine.h"
@@ -53,11 +49,7 @@ bool until (const std::function<bool()>& done, int timeout = 2500)
     do
     {
         if (done()) return true;
-        MSG message;
-        for (int n = 0; n < 32 && PeekMessageW (&message, nullptr, 0, 0, PM_REMOVE); ++n)
-        {
-            TranslateMessage (&message); DispatchMessageW (&message);
-        }
+        collabtest::dispatchMessages (32);
         juce::Thread::sleep (2);
     } while (juce::Time::getMillisecondCounterHiRes() < deadline);
     return done();

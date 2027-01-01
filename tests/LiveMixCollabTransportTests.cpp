@@ -1,8 +1,4 @@
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <winsock2.h>
-#include <ws2tcpip.h>
+#include "CollabSocket.h"
 #include "CollabTransport.h"
 #include "CollabAudio.h"
 #include <chrono>
@@ -24,16 +20,21 @@ struct RawPeer
     RawPeer()
     {
         socket = ::socket (AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-        sockaddr_in local {}; local.sin_family = AF_INET; local.sin_addr.s_addr = htonl (INADDR_LOOPBACK);
+        auto local = net::ipv4 (0, true);
         bind (socket, reinterpret_cast<sockaddr*> (&local), sizeof (local));
-        int bytes = sizeof (local); getsockname (socket, reinterpret_cast<sockaddr*> (&local), &bytes); port = ntohs (local.sin_port);
-        const DWORD timeout = 100; setsockopt (socket, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*> (&timeout), sizeof (timeout));
+        net::Length bytes = sizeof (local); getsockname (socket, reinterpret_cast<sockaddr*> (&local), &bytes); port = ntohs (local.sin_port);
+       #if JUCE_WINDOWS
+        const DWORD timeout = 100;
+       #else
+        const timeval timeout { 0, 100000 };
+       #endif
+        setsockopt (socket, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*> (&timeout), sizeof (timeout));
     }
-    ~RawPeer() { closesocket (socket); }
+    ~RawPeer() { net::closeSocket (socket); }
     void send (int portTo, Header h, const uint8_t* payload)
     {
         std::array<uint8_t, maxDatagram> data; const auto bytes = writePacket (data.data(), data.size(), h, payload);
-        sockaddr_in to {}; to.sin_family = AF_INET; to.sin_addr.s_addr = htonl (INADDR_LOOPBACK); to.sin_port = htons ((u_short) portTo);
+        auto to = net::ipv4 (portTo, true);
         sendto (socket, reinterpret_cast<const char*> (data.data()), (int) bytes, 0, reinterpret_cast<sockaddr*> (&to), sizeof (to));
     }
     bool receiveKind (Kind kind)
@@ -43,7 +44,7 @@ struct RawPeer
         Header h; const uint8_t* payload = nullptr;
         return bytes > 0 && readPacket (data.data(), (size_t) bytes, h, payload) && h.kind == kind;
     }
-    SOCKET socket;
+    net::Socket socket;
     int port = 0;
 };
 // Answers every RFC 5389 binding request with a fixed XOR-MAPPED-ADDRESS (the address a router would show).
@@ -55,7 +56,7 @@ struct FakeStun
         {
             while (! stop.load())
             {
-                std::array<uint8_t, 64> request; sockaddr_in from {}; int bytes = sizeof (from);
+                std::array<uint8_t, 64> request; sockaddr_in from {}; net::Length bytes = sizeof (from);
                 const int n = recvfrom (raw.socket, reinterpret_cast<char*> (request.data()), (int) request.size(), 0,
                                         reinterpret_cast<sockaddr*> (&from), &bytes);
                 if (n < 20 || request[0] != 0x00 || request[1] != 0x01) continue;

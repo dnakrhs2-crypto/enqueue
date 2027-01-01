@@ -1,5 +1,8 @@
 #include "StudioModel.h"
 #include "../Localisation.h"
+#if JUCE_MAC
+ #include "../recording/RecordingRecovery.h"
+#endif
 
 #include <algorithm>
 #include <cmath>
@@ -23,7 +26,7 @@ juce::String markerName (const juce::String& name)
 {
     juce::String line;
     for (auto c : name.replace ("\r\n", "\n"))
-        line += (c >= '\t' && c <= '\r') || c == 0x85 || c == 0x2028 || c == 0x2029 ? ' ' : c;
+        line += (c >= '\t' && c <= '\r') || c == 0x85 || c == 0x2028 || c == 0x2029 ? juce::juce_wchar (' ') : c;
     return line.trim().substring (0, 100).trimEnd();
 }
 
@@ -41,6 +44,12 @@ juce::String trackName (const juce::String& channelName, int duplicateNumber)
 bool validDeviceInput (juce::int64 first, bool stereo) noexcept
 {
     return first >= 0 && first < MixSession::maxDeviceChannels - (stereo ? 1 : 0);
+}
+
+juce::uint64 inputMask (int first, bool stereo) noexcept
+{
+    static_assert (MixSession::maxDeviceChannels <= 64);
+    return validDeviceInput (first, stereo) ? juce::uint64 (stereo ? 3 : 1) << first : 0;
 }
 
 juce::String deviceTrackName (const Track& t)
@@ -134,17 +143,27 @@ void fitFades (Clip& c)
 
 juce::uint64 Track::deviceInputMask() const noexcept
 {
-    static_assert (MixSession::maxDeviceChannels <= 64);
-    if (partner || ! validDeviceInput (deviceInputFirst, stereo)) return 0;
-    return juce::uint64 (stereo ? 3 : 1) << deviceInputFirst;
+    return partner ? 0 : inputMask (deviceInputFirst, stereo);
+}
+
+bool hasActiveInput (juce::uint64 activeDeviceInputs, int first, bool stereo) noexcept
+{
+    const auto mask = inputMask (first, stereo);
+    return mask != 0 && (activeDeviceInputs & mask) == mask;
 }
 
 bool Track::hasRecordingInput (juce::uint64 activeDeviceInputs) const noexcept
 {
     if (partner) return false; // only the controller knows the current connection
-    if (kind() != TrackKind::deviceInput) return hasChannel;
-    const auto mask = deviceInputMask();
-    return mask != 0 && (activeDeviceInputs & mask) == mask;
+    if (kind() == TrackKind::deviceInput)
+        return hasActiveInput (activeDeviceInputs, deviceInputFirst, stereo);
+   #if JUCE_MAC
+    // A CoreAudio callback may be playback-only. A mixer row can also name
+    // inputs above the current device's range. Its ON switch is unrelated.
+    return hasChannel && hasActiveInput (activeDeviceInputs, mixerInputFirst, stereo);
+   #else
+    return hasChannel;
+   #endif
 }
 
 Track* Session::findTrack (const juce::Uuid& id) noexcept
@@ -491,6 +510,13 @@ bool syncTracks (Session& s, const std::vector<ChannelInfo>& channels)
                 changed = true;
             }
             const auto name = trackName (ch.name, dest->duplicateNumber);
+           #if JUCE_MAC
+            if (dest->mixerInputFirst != ch.inputFirst)
+            {
+                dest->mixerInputFirst = ch.inputFirst;
+                changed = true;
+            }
+           #endif
             if (! dest->hasChannel || dest->name != name || dest->stereo != ch.stereo)
             {
                 dest->hasChannel = true;
@@ -604,10 +630,18 @@ bool writeUtf8Atomically (const juce::File& file, const juce::String& text)
     if (file == juce::File() || file.getParentDirectory().createDirectory().failed()) return false;
     juce::TemporaryFile temp (file);
     {
+       #if JUCE_MAC
+        // A buffered flush can report success after a short write. Check the entire file before replacing the original.
+        recording::RecordingRecovery::Stream out (temp.getFile());
+        if (! out.ok() || ! out.write (text.toRawUTF8(), text.getNumBytesAsUTF8())) return false;
+        out.close();
+        if (! out.ok()) return false;
+       #else
         auto out = temp.getFile().createOutputStream();
         if (! out || ! out->write (text.toRawUTF8(), text.getNumBytesAsUTF8())) return false;
         out->flush();
         if (out->getStatus().failed()) return false;
+       #endif
     }
     return temp.overwriteTargetFileWithTemporary();
 }

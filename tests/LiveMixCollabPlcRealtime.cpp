@@ -1,27 +1,55 @@
-// Small Debug-CRT executable: exercise the production PLC without a GUI or an
+// Standalone check: exercise the production PLC without a GUI or an
 // audio device, and count heap operations only inside the audio-thread methods.
 #include "CollabPlc.h"
 #include <array>
 #include <cmath>
 #include <cstdio>
-#include <crtdbg.h>
+#if defined (__APPLE__)
+ #include <cstdlib>
+ #include <new>
+#else
+ #include <crtdbg.h>
+#endif
 
 namespace
 {
 thread_local bool measuring = false;
 thread_local unsigned allocations = 0;
+#if ! defined (__APPLE__)
 int hook (int, void*, size_t, int, long, const unsigned char*, int)
 {
     if (measuring) ++allocations;
     return 1;
 }
+#endif
 }
+#if defined (__APPLE__)
+// This binary contains only the driver and CollabPlc. Count the ordinary
+// C++ heap operations used by PLC and its std::vector storage on Darwin.
+void* operator new (size_t n)
+{
+    if (measuring) ++allocations;
+    if (auto* p = std::malloc (n ? n : 1)) return p;
+    throw std::bad_alloc();
+}
+void operator delete (void* p) noexcept
+{
+    if (measuring && p) ++allocations;
+    std::free (p);
+}
+void* operator new[] (size_t n) { return ::operator new (n); }
+void operator delete[] (void* p) noexcept { ::operator delete (p); }
+void operator delete (void* p, size_t) noexcept { ::operator delete (p); }
+void operator delete[] (void* p, size_t) noexcept { ::operator delete (p); }
+#endif
 int main()
 {
-#if ! defined (_DEBUG)
+#if ! defined (_DEBUG) && ! defined (__APPLE__)
     std::puts ("Run this allocation check in Debug."); return 2;
 #else
+   #if ! defined (__APPLE__)
     const auto previous = _CrtSetAllocHook (hook);
+   #endif
     unsigned total = 0;
     for (int rate : { 44100, 48000, 96000, 192000 })
     {
@@ -83,9 +111,15 @@ int main()
             }
         }
         measuring = false; total += allocations;
+       #if defined (__APPLE__)
+        std::printf ("PLC C++ rate=%d new_delete=%u\n", rate, allocations);
+       #else
         std::printf ("PLC CRT rate=%d allocations_reallocations_frees=%u\n", rate, allocations);
+       #endif
     }
+   #if ! defined (__APPLE__)
     _CrtSetAllocHook (previous);
+   #endif
     return total == 0 ? 0 : 1;
 #endif
 }

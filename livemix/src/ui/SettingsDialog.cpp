@@ -6,6 +6,9 @@
 #include "GlobalHotkeys.h"
 #include "Widgets.h"
 #include "studio/StudioKeys.h"
+#if JUCE_MAC
+ #include "desktop/LoginItem.h"
+#endif
 
 #include <algorithm>
 #include <cmath>
@@ -161,10 +164,16 @@ namespace
             bitDepthDetail.setColour (juce::Label::textColourId, Palette::text);
             bitDepthWarning.setColour (juce::Label::textColourId, Palette::meterYellow);
             soundSettingsButton.setComponentID ("windows-sound-settings");
+           #if JUCE_MAC
+            soundSettingsButton.setButtonText (tr ("오디오 MIDI 설정..."));
+           #else
             soundSettingsButton.setButtonText (tr ("윈도우 소리 설정..."));
+           #endif
             soundSettingsButton.onClick = []
             {
-               #if JUCE_WINDOWS
+               #if JUCE_MAC
+                juce::File ("/System/Applications/Utilities/Audio MIDI Setup.app").startAsProcess();
+               #elif JUCE_WINDOWS
                 juce::File::getSpecialLocation (juce::File::windowsSystemDirectory).getChildFile ("control.exe").startAsProcess ("mmsys.cpl,,1");
                #endif
             };
@@ -189,6 +198,20 @@ namespace
                     if (trayChanged) trayChanged();
                 };
             };
+           #if JUCE_MAC
+            toggle (minimiseToTray, tr ("최소화하면 메뉴 막대로 (창은 사라지고 소리는 계속)"), settings.getMinimiseToTray(), traySetting (&LiveMixSettings::setMinimiseToTray));
+            toggle (closeAsk, tr ("닫을 때 물어보기 (종료할지 메뉴 막대로 갈지)"), settings.getCloseAsk(), traySetting (&LiveMixSettings::setCloseAsk));
+            toggle (closeToTray, tr ("물어보지 않을 때: 메뉴 막대로 (끄면 종료)"), settings.getCloseToTray(), traySetting (&LiveMixSettings::setCloseToTray));
+            toggle (startWithWindows, tr ("로그인할 때 LiveMix 실행"), LoginItem::system().enabled(), [this] (bool on)
+            {
+                auto& login = LoginItem::system();
+                const auto error = login.setEnabled (settings, on);
+                startWithWindows.setToggleState (login.enabled(), juce::dontSendNotification);
+                if (error.isNotEmpty())
+                    juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon,
+                                                            startWithWindows.getButtonText(), error, tr ("확인"));
+            });
+           #else
             toggle (minimiseToTray, tr ("최소화하면 트레이로 (창은 사라지고 소리는 계속)"), settings.getMinimiseToTray(), traySetting (&LiveMixSettings::setMinimiseToTray));
             toggle (closeAsk, tr ("닫을 때 물어보기 (종료할지 트레이로 갈지)"), settings.getCloseAsk(), traySetting (&LiveMixSettings::setCloseAsk));
             toggle (closeToTray, tr ("물어보지 않을 때: 트레이로 (끄면 종료)"), settings.getCloseToTray(), traySetting (&LiveMixSettings::setCloseToTray));
@@ -197,6 +220,7 @@ namespace
                 settings.setStartWithWindows (on);
                 SettingsDialog::setStartWithWindows (on);
             });
+           #endif
             toggle (skipWhenOff, tr ("꺼진 마이크는 플러그인도 멈춤"), settings.getSkipPluginsWhenOff(), [this] (bool on)
             {
                 settings.setSkipPluginsWhenOff (on);
@@ -226,7 +250,11 @@ namespace
             addAndMakeVisible (recordingCaption);
             styleCaption (hotkeyCaption, tr ("전역 핫키"));
             addAndMakeVisible (hotkeyCaption);
+           #if JUCE_MAC
+            styleCaption (hotkeyNote, tr ("LiveMix가 최소화되거나 메뉴 막대에 있어도 듣는 전역 핫키입니다. 그동안 다른 프로그램은 그 키를 받지 못하니 Control+Option 조합을 권합니다. F 키(F9 등)는 맥 키보드에서 fn과 함께 눌러야 할 수 있습니다. '전체 뮤트'는 위쪽 막대의 '마이크 뮤트'·'FX 뮤트' 버튼과 같이 모든 마이크·FX를 뮤트합니다. 뮤트그룹의 대상은 각 마이크 카드와 FX의 '뮤트그룹' 칩으로 고릅니다. ON/OFF 핫키는 그 번호의 마이크·FX 하나만 켜고 끕니다 (다른 세션에서도 같은 번호). '창 숨기기/불러오기'는 창을 메뉴 막대로 숨기거나 다시 불러옵니다. 플러그인 그룹 핫키는 그 번호의 그룹을 마이크 전체에서 한꺼번에 껐다 켭니다 (그룹은 채널의 '체인 열기' 옆에서 만듭니다)."));
+           #else
             styleCaption (hotkeyNote, tr ("LiveMix가 최소화·트레이 상태여도 듣는 전역 핫키입니다. 그동안 다른 프로그램은 그 키를 받지 못하니 F 키(F9 등)나 Ctrl+Alt 조합을 권합니다. '전체 뮤트'는 위쪽 막대의 '마이크 뮤트'·'FX 뮤트' 버튼과 같이 모든 마이크·FX를 뮤트합니다. 뮤트그룹의 대상은 각 마이크 카드와 FX의 '뮤트그룹' 칩으로 고릅니다. ON/OFF 핫키는 그 번호의 마이크·FX 하나만 켜고 끕니다 (다른 세션에서도 같은 번호). '창 숨기기/불러오기'는 창을 트레이로 숨기거나 다시 불러옵니다. 플러그인 그룹 핫키는 그 번호의 그룹을 마이크 전체에서 한꺼번에 껐다 켭니다 (그룹은 채널의 '체인 열기' 옆에서 만듭니다)."));
+           #endif
             // a sentence of its own: the long note above keeps its row in the translation table
             hotkeyNote.setText (hotkeyNote.getText() + " " + tr ("플러그인 그룹 화면 핫키는 그 번호의 그룹에 넣은 플러그인의 화면을 열고 닫습니다."),
                                 juce::dontSendNotification);
@@ -334,6 +362,9 @@ namespace
                 return;
 
             const juce::ScopedValueSetter<bool> guard (refreshing, true);
+           #if JUCE_MAC
+            engine.refreshCoreAudioFormat();
+           #endif
             const auto current = engine.getOpenDevice();
             shownDevice = current;
             types = AudioBackends::availableTypes (engine.getDeviceManager());
@@ -350,6 +381,8 @@ namespace
             typeCombo.setSelectedId (typeIndex + 1, juce::dontSendNotification);
             shownType = types[typeIndex];
             const bool asio = shownType.containsIgnoreCase ("ASIO");
+            const bool coreAudio = shownType == "CoreAudio";
+            const bool nativeRates = asio || coreAudio;
             const bool shared = shownType == "Windows Audio";
             deviceCaption.setText (asio ? tr ("ASIO 장치") : tr ("입력 (마이크)"), juce::dontSendNotification);
             deviceCombo.clear (juce::dontSendNotification);
@@ -363,12 +396,24 @@ namespace
             }
             for (int i = 0; i < names.size(); ++i)
                 deviceCombo.addRepickableItem (names[i], i + 1);
-            deviceCombo.setSelectedId (choosing ? 0 : names.indexOf (current.input) + 1, juce::dontSendNotification);
+            if (coreAudio) deviceCombo.addRepickableItem (tr ("없음"), names.size() + 1);
+            const auto inputId = coreAudio && current.input.isEmpty() && current.output.isNotEmpty()
+                               ? names.size() + 1 : names.indexOf (current.input) + 1;
+            deviceCombo.setSelectedId (choosing ? 0 : inputId, juce::dontSendNotification);
             deviceCombo.setTextWhenNothingSelected (! asio ? tr ("입력 장치 없음") : names.isEmpty() ? tr ("ASIO 장치 없음") : tr ("ASIO 장치를 고르세요"));
             outputCombo.clear (juce::dontSendNotification);
             outputCombo.addRepickableItem (tr ("없음 (OBS로만 보내기)"), 1);
             for (int i = 0; i < outputNames.size(); ++i) outputCombo.addRepickableItem (outputNames[i], i + 2);
-            outputCombo.setSelectedId (current.output.isEmpty() ? 1 : outputNames.indexOf (current.output) + 2, juce::dontSendNotification);
+            const auto selectedOutput = coreAudio && ! current.hasEndpoint() ? engine.coreAudioDefaults().output : current.output;
+            int outputId = selectedOutput.isEmpty() ? 1 : outputNames.indexOf (selectedOutput) + 2;
+            if (coreAudio && selectedOutput.isNotEmpty() && outputId == 1)
+            {
+                // Keep the unplugged selection distinct from the operator's explicit "none".
+                outputId = outputNames.size() + 2;
+                outputCombo.addRepickableItem (selectedOutput, outputId);
+                outputCombo.setItemEnabled (outputId, false);
+            }
+            outputCombo.setSelectedId (outputId, juce::dontSendNotification);
             outputCaption.setVisible (! asio);
             outputCombo.setVisible (! asio);
             rateCaption.setVisible (true);   // ASIO too: some drivers' own panels cannot change the rate (2026-09-29)
@@ -382,9 +427,9 @@ namespace
             // to 768k. The rate it runs at is shown even outside. With nothing open getOpenDevice() says 48 kHz, but no
             // ASIO rate is known then.
             juce::Array<double> rates;
-            if (! asio)
+            if (! nativeRates)
                 rates.addArray ({ 44100.0, 48000.0 });
-            const double shownRate = asio && (current.input.isEmpty() || choosing) ? 0.0 : current.sampleRate;
+            const double shownRate = nativeRates && (! current.hasEndpoint() || choosing) ? 0.0 : current.sampleRate;
             panelButton.setVisible (false);
             // while another type's device plays, its rates, buffers and panel are not the chosen type's
             if (auto* device = engine.getDeviceManager().getCurrentAudioDevice(); device != nullptr && ! choosing)
@@ -394,7 +439,7 @@ namespace
                     bufferCombo.addItem (trf ("{0} 샘플  ({1} ms)", juce::String (sizes[i]), juce::String (1000.0 * sizes[i] / juce::jmax (1.0, device->getCurrentSampleRate()), 1)), sizes[i]);
                 bufferCombo.setSelectedId (current.bufferSize, juce::dontSendNotification);
                 for (auto rate : device->getAvailableSampleRates())   // a closed ASIO device (a failed reset) offers none
-                    if (rate > 0.0 && (! asio || (device->isOpen() && rate >= 44100.0 && rate <= 192000.0))) rates.addIfNotAlreadyThere (rate);
+                    if (rate > 0.0 && (! nativeRates || (device->isOpen() && rate >= 44100.0 && rate <= 192000.0))) rates.addIfNotAlreadyThere (rate);
                 panelButton.setVisible (asio && device->hasControlPanel());
             }
             if (shownRate > 0.0)
@@ -403,7 +448,7 @@ namespace
             rateCombo.clear (juce::dontSendNotification);
             for (auto rate : rates) rateCombo.addItem (juce::String (juce::roundToInt (rate)) + " Hz", juce::roundToInt (rate));
             rateCombo.setTextWhenNothingSelected (tr ("장치 없음"));
-            rateCombo.setSelectedId (juce::roundToInt (shownRate > 0.0 ? shownRate : (asio ? 0.0 : 48000.0)), juce::dontSendNotification);
+            rateCombo.setSelectedId (juce::roundToInt (shownRate > 0.0 ? shownRate : (nativeRates ? 0.0 : 48000.0)), juce::dontSendNotification);
             for (auto* box : { &typeCombo, &deviceCombo, &outputCombo, &rateCombo, &bufferCombo })
                 box->settle();   // selected from here, nothing for an onChange to hand over
             juce::String note = tr ("USB 마이크·헤드셋 같은 일반 장치를 씁니다. 마이크와 모니터가 서로 다른 장치면 샘플레이트 차이를 자동으로 맞춥니다 (모니터 지연이 조금 늘어납니다).");
@@ -464,6 +509,11 @@ namespace
             MixDevice wanted;
             wanted.sampleFormat = current.sampleFormat;
             wanted.type = types[typeCombo.getSelectedId() - 1];
+            if (wanted.isCoreAudio())
+            {
+                applyDevice (current.isCoreAudio() && current.hasEndpoint() ? current : engine.coreAudioDefaults());
+                return;
+            }
             const bool backToRunning = choosingType.isNotEmpty() && current.input.isNotEmpty() && wanted.type == current.type;
             choosingType = {};
             if (backToRunning)   // left the type being chosen for the one that plays
@@ -507,7 +557,12 @@ namespace
         {
             if (refreshing || choosingType.isNotEmpty() || engine.isRunningWhole()) return;
             const auto current = engine.getOpenDevice();
-            if (current.input.isEmpty() || current.type != shownType || current.input != deviceCombo.getText()) return;
+            if (shownType == "CoreAudio" && ! current.hasEndpoint())
+            {
+                applySelection();
+                return;
+            }
+            if (! current.hasEndpoint() || current.type != shownType || current.input != names[deviceCombo.getSelectedId() - 1]) return;
             applyDevice (current);
         }
 
@@ -517,11 +572,14 @@ namespace
         {
             if (refreshing) return;
             auto wanted = engine.getOpenDevice();
-            const bool hadDevice = wanted.input.isNotEmpty() && choosingType.isEmpty();   // a device of the shown type plays
+            const bool hadDevice = wanted.hasEndpoint() && choosingType.isEmpty();   // a device of the shown type plays
             wanted.type = shownType;
-            wanted.input = deviceCombo.getSelectedId() > 0 ? deviceCombo.getText() : juce::String();
-            wanted.output = wanted.isAsio() ? wanted.input : outputNames[outputCombo.getSelectedId() - 2];
-            if (wanted.isAsio())
+            wanted.input = names[deviceCombo.getSelectedId() - 1];
+            const auto outputId = outputCombo.getSelectedId();
+            wanted.output = wanted.isAsio() ? wanted.input
+                          : wanted.isCoreAudio() && outputId == outputNames.size() + 2 ? shownDevice.output
+                          : outputNames[outputId - 2];
+            if (wanted.isAsio() || wanted.isCoreAudio())
                 wanted.sampleRate = rateChosen && rateCombo.getSelectedId() > 0 ? (double) rateCombo.getSelectedId()
                                                                                  : (hadDevice ? wanted.sampleRate : 0.0);
             else
@@ -535,7 +593,7 @@ namespace
             // a driver may list a rate and still not switch to it (an external clock, a fixed rate): say what it runs at.
             // A failed open has said so already (and rolled back). One that switched can still be undone by the reset
             // many drivers ask for after a rate change: followDevice() watches for that a few seconds.
-            if (opened && rateChosen && wanted.isAsio() && wanted.sampleRate > 0.0)
+            if (opened && rateChosen && (wanted.isAsio() || wanted.isCoreAudio()) && wanted.sampleRate > 0.0)
                 if (auto* device = engine.getDeviceManager().getCurrentAudioDevice(); device != nullptr && device->isOpen())
                 {
                     if (juce::roundToInt (device->getCurrentSampleRate()) != juce::roundToInt (wanted.sampleRate))
@@ -554,7 +612,9 @@ namespace
         void showRateNotApplied (double wantedRate, double actualRate)
         {
             juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, tr ("샘플레이트를 바꾸지 못했습니다"),
-                trf ("ASIO 드라이버가 {0} Hz로 바꾸지 않아 지금 {1} Hz로 동작합니다. 장치의 클럭(외부 동기) 설정이나 ASIO 제어판을 확인하세요.", juce::String (juce::roundToInt (wantedRate)), juce::String (juce::roundToInt (actualRate))),
+                shownType == "CoreAudio"
+                    ? trf ("장치가 {0} Hz로 바뀌지 않아 지금 {1} Hz로 동작합니다.", juce::roundToInt (wantedRate), juce::roundToInt (actualRate))
+                    : trf ("ASIO 드라이버가 {0} Hz로 바꾸지 않아 지금 {1} Hz로 동작합니다. 장치의 클럭(외부 동기) 설정이나 ASIO 제어판을 확인하세요.", juce::String (juce::roundToInt (wantedRate)), juce::String (juce::roundToInt (actualRate))),
                 tr ("확인"));
         }
 
@@ -568,7 +628,7 @@ namespace
             if (pendingRate > 0.0 && (engine.getOpenCount() != pendingOpenCount || juce::Time::getMillisecondCounter() - pendingSince > 3000))
                 pendingRate = 0.0;
 
-            if (pendingRate > 0.0 && now.isAsio() && now.input.isNotEmpty() && juce::roundToInt (now.sampleRate) != juce::roundToInt (pendingRate))
+            if (pendingRate > 0.0 && (now.isAsio() || now.isCoreAudio()) && now.hasEndpoint() && juce::roundToInt (now.sampleRate) != juce::roundToInt (pendingRate))
             {
                 showRateNotApplied (pendingRate, now.sampleRate);
                 pendingRate = 0.0;
@@ -585,6 +645,10 @@ namespace
 
         bool deviceChangedUnderDialog()
         {
+            if (shownType == "CoreAudio")
+                if (auto* type = findType (shownType))
+                    if (type->getDeviceNames (true) != names || type->getDeviceNames (false) != outputNames)
+                        return ! anyListBusy();
             const auto now = engine.getOpenDevice();
             const bool changed = now.type != shownDevice.type || now.input != shownDevice.input || now.output != shownDevice.output
                                  || now.bufferSize != shownDevice.bufferSize || juce::roundToInt (now.sampleRate) != juce::roundToInt (shownDevice.sampleRate);
@@ -602,11 +666,19 @@ namespace
         /** 'quietIfKept': a failure that left the running device as it was says nothing (a driver tried, not picked). */
         bool applyDevice (const MixDevice& wanted, bool quietIfKept = false)
         {
+           #if JUCE_MAC
+            if (wanted.input.isNotEmpty() && ! PluginHost::isSafeMode()
+                && AudioBackends::requestMicrophoneIfNeeded ([safe = juce::Component::SafePointer<SettingsContent> (this), wanted]
+                {
+                    if (safe != nullptr) safe->applyDevice (wanted);
+                }))
+                return false;
+           #endif
             const auto before = engine.getOpenDevice();
             const auto error = engine.openDevice (wanted);
             const auto after = engine.getOpenDevice();
             const bool kept = after.type == before.type && after.input == before.input && after.output == before.output
-                              && engine.isDeviceRunning() == before.input.isNotEmpty();
+                              && engine.isDeviceRunning() == before.hasEndpoint();
             if (error.isNotEmpty() && ! (quietIfKept && kept))
                 juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, tr ("오디오 장치를 열지 못했습니다"), error, tr ("확인"));
             refreshDevices();
@@ -660,7 +732,11 @@ namespace
             auto* device = engine.getDeviceManager().getCurrentAudioDevice();
             const auto text = DeviceFormatText::settings (format, current, device != nullptr && device->hasControlPanel());
             bitDepthCombo.setVisible (shownType == "Windows Audio (Exclusive Mode)");
+           #if JUCE_MAC
+            soundSettingsButton.setVisible (true);
+           #else
             soundSettingsButton.setVisible (shownType == "Windows Audio" || shownType == "Windows Audio (Low Latency Mode)");
+           #endif
             bitDepthDetail.setText (text.detail, juce::dontSendNotification);
             bitDepthHint.setText (text.hint, juce::dontSendNotification);
             bitDepthHint.setVisible (text.hint.isNotEmpty());
@@ -840,6 +916,10 @@ namespace
     private:
         void timerCallback() override
         {
+           #if JUCE_MAC
+            // Approval may have changed in System Settings while this window was open.
+            startWithWindows.setToggleState (LoginItem::system().enabled(), juce::dontSendNotification);
+           #endif
             refreshControlStatus();
             if (refreshWaiting && ! anyListBusy())   // a refill skipped in the middle of a pick, now that it is through
                 refreshDevices();
@@ -1012,6 +1092,12 @@ namespace
             if (same)
                 return false;
 
+           #if JUCE_MAC
+            // Rebuilding a track row destroys its capture button before it can return focus.
+            if (onHotkeyCapture && std::any_of (trackRows.begin(), trackRows.end(),
+                                                [] (const auto& row) { return row->button.isCapturing(); }))
+                onHotkeyCapture (false);
+           #endif
             order.clear();   // it points into the rows going away
             trackRows.clear();
             auto& prefs = settings;

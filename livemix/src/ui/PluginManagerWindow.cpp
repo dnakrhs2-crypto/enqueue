@@ -357,6 +357,9 @@ public:
         styleCaption (pluginsCaption, tr ("플러그인"));
         addAndMakeVisible (pluginsCaption);
 
+       #if JUCE_MAC
+        styleCaption (note, tr ("'사용'을 끈 플러그인은 '+ 추가' 메뉴에서 빠집니다."));
+       #else
         vst2Toggle.setButtonText (tr ("VST2 플러그인 사용 (기본 꺼짐)"));
         vst2Toggle.setToggleState (host.isVst2Enabled(), juce::dontSendNotification);
         vst2Toggle.setEnabled (PluginHost::hasVst2Support());
@@ -367,13 +370,18 @@ public:
         styleCaption (note, PluginHost::hasVst2Support()
                                 ? tr ("'사용'을 끈 플러그인은 '+ 추가' 메뉴에서 빠집니다. VST3가 기본이고, 옛 VST2 플러그인이 꼭 필요할 때만 VST2를 켜세요.")
                                 : tr ("'사용'을 끈 플러그인은 '+ 추가' 메뉴에서 빠집니다. (이 빌드에는 VST2 지원이 없습니다)"));
+       #endif
         note.setFont (bodyFont (12.5f));
         note.setMinimumHorizontalScale (1.0f);
         addAndMakeVisible (note);
 
         // the search: the table shows the plugins it matches (every word: name, maker, format); Esc clears it
         pluginSearch.setFont (bodyFont (13.5f));
+       #if JUCE_MAC
+        pluginSearch.setTextToShowWhenEmpty (tr ("검색: 이름, 제조사, 형식 (예: waves comp, vst3)"), Palette::dimText);
+       #else
         pluginSearch.setTextToShowWhenEmpty (tr ("검색: 이름, 제조사, 형식 (예: waves comp, vst2)"), Palette::dimText);
+       #endif
         pluginSearch.onTextChange = [this] { applyPluginSearch(); };
         pluginSearch.onEscapeKey = [this] { pluginSearch.setText ({}, true); };   // with the change message: the table shows everything again
         addAndMakeVisible (pluginSearch);
@@ -400,7 +408,9 @@ public:
         };
 
         button (scanVst3Button, tr ("VST3 스캔"), [this] { scan ("VST3"); });
+       #if ! JUCE_MAC
         button (scanVst2Button, tr ("VST2 스캔"), [this] { scan ("VST"); });
+       #endif
         button (removeButton, tr ("목록에서 빼기"), [this] { removeSelectedPlugin(); });
         button (enableAllButton, tr ("전부 사용"), [this] { setAll (true); });
         button (resetListButton, tr ("목록 초기화"), [this] { resetList(); });
@@ -412,6 +422,9 @@ public:
         if (runtimeOptions.scanStateDirectory != juce::File())
             scanOptions.logFile = runtimeOptions.scanStateDirectory.getChildFile ("logs/plugin-scan.log");
         scanOptions.runtimeCheck = runtimeOptions.runtimeCheck;
+       #if JUCE_MAC
+        scanOptions.bundledDirectory = bundledPluginsDirectory();
+       #endif
         auto isolatedScanner = std::make_unique<PluginScanCoordinator> (scanOptions);
         scanCoordinator = isolatedScanner.get();
         host.getKnownPlugins().setCustomScanner (std::move (isolatedScanner));
@@ -526,8 +539,10 @@ public:
         auto pluginButtons = area.removeFromBottom (32);
         scanVst3Button.setBounds (pluginButtons.removeFromLeft (100));
         pluginButtons.removeFromLeft (8);
+       #if ! JUCE_MAC
         scanVst2Button.setBounds (pluginButtons.removeFromLeft (100));
         pluginButtons.removeFromLeft (8);
+       #endif
         enableAllButton.setBounds (pluginButtons.removeFromLeft (90));
         pluginButtons.removeFromLeft (8);
         resetListButton.setBounds (pluginButtons.removeFromLeft (100));
@@ -822,12 +837,26 @@ private:
             return;
         }
 
+       #if JUCE_MAC
+        scanner->onScanStart = [this, formatName]
+        {
+            prepareScan (formatName);
+            startTimer (250);
+        };
+        scanner->scanFor (*format, {}, bundledPluginsDirectory());
+       #else
+        prepareScan (formatName);
+        scanner->scanFor (*format);
+        startTimer (250);
+       #endif
+    }
+
+    void prepareScan (const juce::String& formatName)
+    {
         runtimeHint.clear();
         scanCoordinator->prepareForScan (host.getKnownPlugins(), crashMarker);
         statusLabel.setTooltip ({});
         setStatus (trf ("{0} 플러그인을 찾는 중... (창이 뜹니다)", formatLabel (formatName)), false);
-        scanner->scanFor (*format);
-        startTimer (250);
     }
 
     /** '목록 초기화': bundled entries remain; other entries, the skip list and the crash marker go, so the next

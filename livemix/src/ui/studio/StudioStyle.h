@@ -1,6 +1,9 @@
 #pragma once
 
 #include "Localisation.h"
+#if JUCE_MAC
+ #include "../LiveMixPalette.h"
+#endif
 #include "studio/StudioModel.h"
 
 #include <juce_gui_basics/juce_gui_basics.h>
@@ -162,23 +165,37 @@ constexpr int markerHeight = 18, topHeight = rulerHeight + markerHeight;   // th
 /** Arial, the DVW edit window's face (names, the ruler, the I S M buttons); other letters from the app's typeface. */
 inline juce::Font latin (float px, bool bold = true)
 {
+   #if JUCE_MAC
+    return juce::Font (macFontOptions (juce::FontOptions().withName ("Arial").withStyle (bold ? "Bold" : "Regular"), px));
+   #else
     return juce::Font (juce::FontOptions().withName ("Arial").withStyle (bold ? "Bold" : "Regular").withPointHeight (px)
                            .withFallbacks ({ uiTypefaceFor (currentLanguage()), "Malgun Gothic" }));
+   #endif
 }
 
 /** The app's typeface (Malgun Gothic, Segoe UI or Yu Gothic UI): the top bar's words and the region names. */
 inline juce::Font words (float px, bool bold = true)
 {
+   #if JUCE_MAC
+    return juce::Font (macFontOptions (juce::FontOptions().withName (uiTypefaceFor (currentLanguage()))
+                                                    .withStyle (bold ? "Bold" : "Regular"), px));
+   #else
     return juce::Font (juce::FontOptions().withName (uiTypefaceFor (currentLanguage())).withStyle (bold ? "Bold" : "Regular")
                            .withPointHeight (px).withFallbacks ({ "Malgun Gothic" }));
+   #endif
 }
 
 /** The time counter: Segoe UI Semibold 28, letter spacing 0.3 px, its digits all one width (tnum): Segoe UI's own
     digits differ ('1' is narrower than '0'), and the centred time shook left and right while it ran. */
 inline juce::Font counter()
 {
+   #if JUCE_MAC
+    return juce::Font (juce::FontOptions().withName ("Helvetica Neue").withStyle ("Medium").withPointHeight (28.0f)
+                           .withKerningFactor (0.3f / 28.0f).withFeatureEnabled ("tnum"));
+   #else
     return juce::Font (juce::FontOptions().withName ("Segoe UI").withStyle ("Semibold").withPointHeight (28.0f)
                            .withKerningFactor (0.3f / 28.0f).withFeatureEnabled ("tnum"));
+   #endif
 }
 
 //==============================================================================

@@ -3,10 +3,12 @@
 #include "lm_asrc.h"
 #include <atomic>
 #include <functional>
+#include <memory>
 #include <vector>
 
 namespace gocue::livemix::collab
 {
+class WakeEvent;
 class CollabSender
 {
 public:
@@ -29,12 +31,12 @@ public:
     void setRawRequests (const contracts::RawKeys&) noexcept; // consumer only, between drains
     void drain (const Sink&); // one sender thread (or an offline test)
     void drainPaired (const PairedSink&);
-    void* getEvent() const noexcept { return event; }
+    WakeEvent* getEvent() const noexcept { return event.get(); }
     uint64_t getNextFrame() const noexcept { return publishedFrame.load(); }
     uint64_t getOverruns() const noexcept { return overruns.load(); }
 
 private:
-    void* event = nullptr;
+    std::unique_ptr<WakeEvent> event;
     std::vector<float> fifo;
     std::vector<double> asrcStorage;
     lm_asrc* asrc = nullptr;

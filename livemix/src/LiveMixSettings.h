@@ -46,6 +46,10 @@ public:
     void setCloseAsk (bool on);
     bool getStartWithWindows() const;
     void setStartWithWindows (bool on);
+   #if JUCE_MAC
+    juce::String getLoginItemPath() const;
+    void setLoginItemPath (const juce::String&);
+   #endif
     /** A mic that is OFF skips its plugins (see MixEngine::setSkipChainWhenOff). */
     bool getSkipPluginsWhenOff() const;
     void setSkipPluginsWhenOff (bool on);
@@ -150,7 +154,7 @@ public:
     bool getLufsAlwaysOnTop() const;
     void setLufsAlwaysOnTop (bool on);
 
-    juce::String getBackupUrl() const;       // WebDAV base, e.g. https://parkdoomin.synology.me:5006
+    juce::String getBackupUrl() const;       // WebDAV base
     void setBackupUrl (const juce::String& url);
     juce::String getBackupFolder() const;    // e.g. /LiveMix 백업
     void setBackupFolder (const juce::String& folder);
@@ -160,7 +164,7 @@ public:
     void setBackupCreator (const juce::String& name);
     bool getBackupRememberPassword() const;
     void setBackupRememberPassword (bool on);
-    /** The password lives in the Windows credential store, never in the settings file. */
+    /** The password lives in the OS credential store, never in the settings file. */
     juce::String getBackupPassword() const;
     void setBackupPassword (const juce::String& password);
 

@@ -25,7 +25,12 @@
 #include <array>
 #include <cmath>
 #include <vector>
-#include <windows.h>
+#if JUCE_MAC
+ #include "LiveMixCollabPlatform.h"
+#else
+ #include <windows.h>
+#endif
+#include "LiveMixObsTestMapping.h"
 
 namespace gocue::tests
 {
@@ -75,7 +80,9 @@ namespace
         int getDefaultBufferSize() override { return 256; }
         juce::String open (const juce::BigInteger& ins, const juce::BigInteger& outs, double sr, int bs) override
         {
+           #if JUCE_WINDOWS
             juce::getWasapiExclusivePreferredFormat (record->openedBits, record->openedFloat);
+           #endif
             close();
             if (record->onOutputLifecycle) record->onOutputLifecycle();
             if (record->input == "Broken" || record->output == "Broken" || bs == 1024
@@ -139,17 +146,20 @@ namespace
         juce::StringArray getDeviceNames (bool input) const override
         {
             if (getTypeName().contains ("ASIO")) return asioNames;
+            if (getTypeName() == "CoreAudio") return input ? coreInputs : coreOutputs;
             return input ? juce::StringArray { "Capture", "Capture 2", "Broken" }
                          : juce::StringArray { "Headphones", "Broken" };
         }
-        int getDefaultDeviceIndex (bool) const override { return 0; }
+        int getDefaultDeviceIndex (bool) const override { return getTypeName() == "CoreAudio" ? 1 : 0; }
         bool hasSeparateInputsAndOutputs() const override { return ! getTypeName().contains ("ASIO"); }
         int getIndexOfDevice (juce::AudioIODevice* d, bool input) const override
         { return d == nullptr ? -1 : getDeviceNames (input).indexOf (d->getName()); }
         juce::AudioIODevice* createDevice (const juce::String& output, const juce::String& input) override
         {
             auto r = std::make_shared<MixDeviceRecord>();
+           #if JUCE_WINDOWS
             juce::getWasapiExclusivePreferredFormat (r->createdBits, r->createdFloat);
+           #endif
             r->input = input;
             r->output = output;
             r->asioOutputs = asioOutputs;
@@ -160,6 +170,7 @@ namespace
             r->panelAsksRestart = panelAsksRestart;
             r->failNextOpens = &failNextOpens;
             if (refusedRate > 0.0 && ! records.empty()) r->rate = records.back()->rate;   // the driver keeps its clock across reopens
+            if (getTypeName() == "CoreAudio" && input.isEmpty()) r->buffer = coreOutputBuffer;
             if (input.isEmpty() && output.isNotEmpty()) r->onOutputLifecycle = onOutputLifecycle;
             if (failOutputs && output.isNotEmpty()) r->output = "Broken";
             records.push_back (r);
@@ -189,6 +200,8 @@ namespace
             callDeviceChangeListeners();
         }
         std::vector<std::shared_ptr<MixDeviceRecord>> records;
+        juce::StringArray coreInputs { "USB mic", "Interface" }, coreOutputs { "HDMI", "Headphones" };
+        int coreOutputBuffer = 256;
         juce::StringArray asioNames { "Good", "Broken" };   // registry order: the first is what a switch to ASIO tries
         juce::Array<double> rates { 48000.0, 44100.0 };
         double refusedRate = 0.0, failedRate = 0.0;
@@ -217,6 +230,12 @@ namespace
         friend Type member (RecoverDue);
     };
     template struct MixPrivateMethod<RecoverDue, &MixEngine::recoverDueMs>;
+    struct MonitorRetry
+    {
+        using Type = double MixEngine::*;
+        friend Type member (MonitorRetry);
+    };
+    template struct MixPrivateMethod<MonitorRetry, &MixEngine::monitorRetryMs>;
 
     // the settings as the app's 설정 menu opens them, wired to its own device callbacks
     struct ShowAppSettings
@@ -241,6 +260,7 @@ namespace
             manager.removeAudioDeviceType (manager.getAvailableDeviceTypes().getLast());
     }
 
+   #if JUCE_WINDOWS
     struct ScopedWasapiPreference
     {
         ScopedWasapiPreference() { juce::getWasapiExclusivePreferredFormat (bits, isFloat); }
@@ -248,6 +268,7 @@ namespace
         int bits = 0;
         bool isFloat = false;
     };
+   #endif
 }
 
 /** The LiveMix graph rendered offline with DC inputs: routing, sends, the ON/OFF ramp, meters. */
@@ -684,7 +705,7 @@ public:
                 enable (true);
 
                 expect (chain->getSlot (0).plugin.get() == instance);
-                expectEquals (references(), before);
+                expectEquals<juce::int64> (references(), before);
                 expectEquals (chain->getLatencySamples(), 768);
                 expect (chain->getSlot (0).faulted.load() == fails);
                 expectEquals (chain->takeNewFaults().size(), fails ? 1 : 0);
@@ -1424,8 +1445,10 @@ public:
 
     void runDeviceTests()
     {
+       #if JUCE_WINDOWS
         runBitDepthChoiceTests();
         runDeviceFormatTests();
+       #endif
         beginTest ("input-only rendering still advances channel/master meters and loudness");
         {
             MixEngine engine;
@@ -1589,12 +1612,16 @@ public:
                 const auto deadline = juce::Time::getMillisecondCounterHiRes() + 1500.0;
                 while (! engine.isMonitorRunning() && juce::Time::getMillisecondCounterHiRes() < deadline)
                 {
+                   #if JUCE_MAC
+                    collabtest::dispatchMessages (100);
+                   #else
                     MSG message;
                     while (PeekMessageW (&message, nullptr, 0, 0, PM_REMOVE))
                     {
                         TranslateMessage (&message);
                         DispatchMessageW (&message);
                     }
+                   #endif
                     juce::Thread::sleep (2);
                 }
                 expect (engine.isMonitorRunning());
@@ -1694,12 +1721,16 @@ public:
                     const auto deadline = juce::Time::getMillisecondCounterHiRes() + 500.0;
                     while (juce::Time::getMillisecondCounterHiRes() < deadline)
                     {
+                       #if JUCE_MAC
+                        collabtest::dispatchMessages (100);
+                       #else
                         MSG message;
                         while (PeekMessageW (&message, nullptr, 0, 0, PM_REMOVE))
                         {
                             TranslateMessage (&message);
                             DispatchMessageW (&message);
                         }
+                       #endif
                         for (auto* child : main.getChildren())
                             if (auto* label = dynamic_cast<juce::Label*> (child))
                                 stoppedStatus |= label->getText() == ko ("모니터 출력 멈춤 - 설정에서 출력 장치를 확인하세요");
@@ -1785,6 +1816,137 @@ public:
             expectWithinAbsoluteError (io.last (windows ? 4 : 0), 0.0f, 1.0e-6f);
         }
 
+       #if JUCE_MAC
+        // Even a mock called CoreAudio reaches the process microphone permission check.
+        if (juce::SystemStats::getEnvironmentVariable ("LIVEMIX_TEST_MIC_PERMISSION", {}) == "1")
+       #endif
+            runCoreAudioDeviceTests();
+        runDevicePreferences();
+    }
+
+    void runCoreAudioDeviceTests()
+    {
+        beginTest ("CoreAudio starts offline, selects system defaults and preserves independent output pairs");
+        {
+            MixEngine engine;
+            removeRealMixDeviceTypes (engine);
+            auto type = std::make_unique<MixFakeType> ("CoreAudio");
+            auto* core = type.get();
+            engine.getDeviceManager().addAudioDeviceType (std::move (type));
+            const auto inputs = core->coreInputs, outputs = core->coreOutputs;
+            core->coreInputs.clear();
+            core->coreOutputs.clear();
+            expect (engine.initialise (nullptr).isNotEmpty());
+            expect (! engine.isDeviceRunning());
+            core->coreInputs = inputs;
+            expect (engine.initialise (nullptr).isEmpty());
+            expectEquals (engine.getOpenDevice().input, inputs[1]);
+            expect (engine.getOpenDevice().output.isEmpty() && ! engine.isSplitMonitor());
+            core->coreInputs.clear();
+            core->coreOutputs = outputs;
+            expect (engine.initialise (nullptr).isEmpty());
+            expect (engine.getOpenDevice().input.isEmpty() && engine.isMonitorRunning());
+            expectEquals (engine.getOpenDevice().output, outputs[1]);
+            core->coreInputs = inputs;
+            expect (engine.initialise (nullptr).isEmpty());
+            expect (engine.isSplitMonitor() && engine.isRunningWhole());
+            expectEquals (engine.getNumDeviceInputs(), 8);
+            expectEquals (engine.getNumDeviceOutputs(), 8);
+            expectEquals (engine.getOutputChannelNames().size(), 8);
+            const MixDevice saved { "CoreAudio", inputs[0], outputs[0], 128, 44100.0 };
+            expect (engine.initialise (&saved).isEmpty());
+            const auto current = engine.getOpenDevice();
+            expectEquals (current.input, saved.input);
+            expectEquals (current.output, saved.output);
+            expectEquals (current.bufferSize, 128);
+            expectEquals (current.sampleRate, 44100.0);
+            expect (engine.setBufferSize (256).isEmpty());
+            expect (engine.getDeviceFormat().kind == MixEngine::DeviceFormat::Kind::coreAudio);
+            const auto monitor = core->playingOutput();
+            expect (monitor && monitor->callback);
+            if (monitor && monitor->callback)
+            {
+                expectEquals (monitor->rate, 48000.0);
+                expectEquals (monitor->buffer, 256);
+                MixSession session;
+                session.device = saved;
+                session.addChannel();
+                session.channels[0].output = { true, true, 2 };
+                session.master.outputFirst = 6;
+                engine.applySession (session, nullptr, true);
+                Io io;
+                io.in.clear();
+                io.setInput (0, 0.25f);
+                juce::AudioBuffer<float> output (8, blockSize);
+                for (bool muted : { false, true })
+                {
+                    engine.setMonitorMuted (muted);
+                    for (int b = 0; b < 32; ++b)
+                    {
+                        engine.renderBlock (io.in.getArrayOfReadPointers(), numIns, nullptr, 0, blockSize);
+                        // 44.1 kHz mic and 48 kHz headphones, both delivering 256-frame callbacks.
+                        for (int i = b * 480 / 441; i < (b + 1) * 480 / 441; ++i)
+                            monitor->callback->audioDeviceIOCallbackWithContext (nullptr, 0, output.getArrayOfWritePointers(), 8, blockSize, {});
+                    }
+                    expectWithinAbsoluteError (output.getSample (0, 255), 0.0f, 1.0e-5f);
+                    expectWithinAbsoluteError (output.getSample (2, 255), 0.25f, 1.0e-5f);
+                    expectWithinAbsoluteError (output.getSample (7, 255), muted ? 0.0f : 0.25f, 1.0e-5f);
+                }
+            }
+        }
+
+        beginTest ("CoreAudio reconnects headphones without stopping capture, and waits for the selected mic after a default switch");
+        {
+            MixEngine engine;
+            removeRealMixDeviceTypes (engine);
+            auto& manager = engine.getDeviceManager();
+            auto type = std::make_unique<MixFakeType> ("CoreAudio");
+            auto* core = type.get();
+            manager.addAudioDeviceType (std::move (type));
+            const auto tick = [&engine] { (engine.*member (PollMonitorMaintenance {})) (); };
+            const MixDevice saved { "CoreAudio", "USB mic", "HDMI", 512, 44100.0 };
+            expect (engine.openDevice (saved).isEmpty());
+            const int opens = engine.getOpenCount();
+            const auto monitor = core->playingOutput();
+            expect (monitor && monitor->callback);
+            core->failOutputs = true;
+            if (monitor && monitor->callback) monitor->callback->audioDeviceError ("output disconnected");
+            tick();
+            expect (engine.isDeviceRunning() && ! engine.isMonitorRunning());
+            expectEquals (engine.getNumDeviceOutputs(), 0);
+            core->failOutputs = false;
+            core->coreOutputBuffer = 128;
+            engine.*member (MonitorRetry {}) = 1.0;
+            tick();
+            expect (engine.isRunningWhole());
+            const auto reconnected = core->playingOutput();
+            expect (reconnected && reconnected->buffer == 128);
+            expectEquals (engine.getNumDeviceOutputs(), 8);
+            expectEquals (engine.getOpenCount(), opens);
+
+            auto fallback = manager.getAudioDeviceSetup();
+            fallback.inputDeviceName = "Interface";
+            expect (manager.setAudioDeviceSetup (fallback, true).isEmpty());
+            expect (! engine.isDeviceRunning() && ! engine.getOpenDevice().hasEndpoint());
+            tick();
+            core->coreInputs.removeString (saved.input);
+            engine.*member (RecoverDue {}) = 1.0;
+            tick();
+            expect (! engine.isDeviceRunning());
+            core->coreInputs.add (saved.input);
+            engine.*member (RecoverDue {}) = 1.0;
+            tick();
+            expect (engine.isRunningWhole());
+            const auto restored = engine.getOpenDevice();
+            expectEquals (restored.input, saved.input);
+            expectEquals (restored.output, saved.output);
+            expectEquals (restored.bufferSize, saved.bufferSize);
+            expectEquals (restored.sampleRate, saved.sampleRate);
+        }
+    }
+
+    void runDevicePreferences()
+    {
         beginTest ("startup fallback, type ordering and buffer rollback use only the fake device manager");
         {
             MixEngine engine;
@@ -1864,6 +2026,7 @@ public:
         }
     }
 
+   #if JUCE_WINDOWS
     void runBitDepthChoiceTests()
     {
         const ScopedWasapiPreference preference;
@@ -2130,6 +2293,8 @@ public:
         }
     }
 
+   #endif
+
     void runPanTests()
     {
         beginTest ("mono constant-power pan keeps centre at unity on both sides; stereo balance leaves the favoured side untouched");
@@ -2313,12 +2478,16 @@ public:
 
     static void dispatchMessages()
     {
+       #if JUCE_MAC
+        collabtest::dispatchMessages (100);
+       #else
         MSG message;
         while (PeekMessageW (&message, nullptr, 0, 0, PM_REMOVE))
         {
             TranslateMessage (&message);
             DispatchMessageW (&message);
         }
+       #endif
     }
 
     static juce::Button* button (juce::Component& component, const juce::String& text)
@@ -2495,12 +2664,10 @@ public:
             engine.getObsSender().setEnabled (true);
             struct Ring
             {
-                HANDLE handle = nullptr;
-                lm_obs_ring_header* header = nullptr;
-                ~Ring() { if (header != nullptr) UnmapViewOfFile (header); if (handle != nullptr) CloseHandle (handle); }
-            } ring;
-            ring.handle = OpenFileMappingW (FILE_MAP_READ, FALSE, mapping.toWideCharPointer());
-            if (ring.handle != nullptr) ring.header = static_cast<lm_obs_ring_header*> (MapViewOfFile (ring.handle, FILE_MAP_READ, 0, 0, 0));
+                explicit Ring (const juce::String& name) : view (name) {}
+                ObsTestMapping view;
+                const lm_obs_ring_header* header = static_cast<const lm_obs_ring_header*> (view.data);
+            } ring (mapping);
             expect (ring.header != nullptr);
             if (ring.header == nullptr) return;
             std::array<float, 1024> samples;
@@ -2654,6 +2821,7 @@ public:
 };
 static LiveMixRound9Tests liveMixRound9Tests;
 
+#if JUCE_WINDOWS
 class LiveMixDeviceUiTests : public juce::UnitTest
 {
 public:
@@ -2682,6 +2850,7 @@ public:
         expect (directory.createDirectory().wasOk());
         runSelectionRefreshTests (directory.getChildFile ("selection-refresh"));
         runAsioRateTests (directory.getChildFile ("asio-rate"));
+        runCoreAudioTests (directory.getChildFile ("core-audio"));
         runAsioFirstDriverAbsentTests (directory.getChildFile ("asio-first-absent"));
         runSettingsWindowTests (directory.getChildFile ("settings-window"));
         {
@@ -3023,6 +3192,142 @@ public:
     {
         SettingsDialog::show (engine, settings, nullptr, std::move (deviceChanged), {}, {}, {}, {}, {}, std::move (openFailed));
         return shownSettingsContent();
+    }
+
+    void runCoreAudioTests (const juce::File& directory)
+    {
+        beginTest ("CoreAudio settings: choose a mic, change the rate and buffer, disable monitoring, restore output");
+        MixEngine engine;
+        removeRealMixDeviceTypes (engine);
+        auto type = std::make_unique<MixFakeType> ("CoreAudio");
+        auto* core = type.get();
+        engine.getDeviceManager().addAudioDeviceType (std::move (type));
+        expect (engine.initialise (nullptr).isEmpty());
+        LiveMixSettings settings (directory);
+        auto* content = openSettingsContent (engine, settings, [&] { settings.setLastDevice (engine.getOpenDevice()); });
+        const auto box = [content] (const char* id)
+        {
+            return content != nullptr ? dynamic_cast<juce::ComboBox*> (content->findChildWithID (id)) : nullptr;
+        };
+        auto* input = box ("device-input");
+        auto* output = box ("device-output");
+        auto* rate = box ("device-rate");
+        auto* buffer = box ("device-buffer");
+        auto* depth = box ("device-bitdepth");
+        expect (input && output && rate && buffer && depth);
+        if (input && output && rate && buffer && depth)
+        {
+            expect (output->isVisible() && buffer->isVisible() && ! depth->isVisible());
+            expectEquals (input->getText(), juce::String ("Interface"));
+            expectEquals (output->getText(), juce::String ("Headphones"));
+            input->setSelectedId (1, juce::sendNotificationSync);
+            rate->setSelectedId (44100, juce::sendNotificationSync);
+            buffer->setSelectedId (512, juce::sendNotificationSync);
+            output->setSelectedId (1, juce::sendNotificationSync);
+            expect (! engine.isMonitorRunning() && engine.isDeviceRunning());
+            expect (engine.getOpenDevice().output.isEmpty());
+            output->setSelectedId (2, juce::sendNotificationSync);
+            const auto saved = settings.getLastDevice();
+            expect (saved.has_value() && engine.isRunningWhole());
+            if (saved)
+            {
+                expectEquals (saved->input, juce::String ("USB mic"));
+                expectEquals (saved->output, juce::String ("HDMI"));
+                expectEquals (saved->sampleRate, 44100.0);
+                expectEquals (saved->bufferSize, 512);
+            }
+            input->setSelectedId (input->getNumItems(), juce::sendNotificationSync);
+            const auto playback = settings.getLastDevice();
+            expect (playback && playback->input.isEmpty() && playback->output == "HDMI");
+            expect (engine.isMonitorRunning() && ! engine.isSplitMonitor());
+        }
+        SettingsDialog::closeIfOpen();
+
+        beginTest ("a missing CoreAudio monitor stays selected across buffer and rate changes, then recovers");
+        core->coreOutputBuffer = 512;
+        expect (engine.openDevice ({ "CoreAudio", "USB mic", "HDMI", 256, 48000.0 }).isEmpty());
+        const auto tick = [&] { (engine.*member (PollMonitorMaintenance {}))(); };
+        const auto unplug = [&]
+        {
+            const auto playing = core->playingOutput();
+            expect (playing && playing->callback);
+            core->failOutputs = true;
+            core->coreOutputs.removeString ("HDMI");
+            if (playing && playing->callback) playing->callback->audioDeviceError ("monitor disconnected");
+            tick();
+            expect (engine.isDeviceRunning() && ! engine.isMonitorRunning());
+        };
+        const auto show = [&]
+        {
+            auto* panel = openSettingsContent (engine, settings, [&] { settings.setLastDevice (engine.getOpenDevice()); });
+            const auto find = [panel] (const char* id)
+            {
+                return panel ? dynamic_cast<juce::ComboBox*> (panel->findChildWithID (id)) : nullptr;
+            };
+            output = find ("device-output");
+            buffer = find ("device-buffer");
+            rate = find ("device-rate");
+            expect (output && buffer && rate);
+            expect (output && output->getSelectedId() != 1 && output->getText() == "HDMI");
+        };
+        unplug();
+        show();
+        if (buffer && rate)
+        {
+            buffer->setSelectedId (128, juce::sendNotificationSync);
+            rate->setSelectedId (44100, juce::sendNotificationSync);
+            const auto saved = settings.getLastDevice();
+            expect (saved && saved->output == "HDMI" && saved->bufferSize == 128 && saved->sampleRate == 44100.0);
+            expect (engine.isDeviceRunning() && ! engine.isMonitorRunning());
+        }
+        SettingsDialog::closeIfOpen();
+        auto* capture = engine.getDeviceManager().getCurrentAudioDevice();
+        core->coreOutputs.add ("HDMI");
+        core->failOutputs = false;
+        engine.*member (MonitorRetry {}) = 1.0;
+        tick();
+        expect (engine.isRunningWhole() && capture == engine.getDeviceManager().getCurrentAudioDevice());
+        expect (core->playingOutput() && core->playingOutput()->buffer == 128);
+
+        beginTest ("a driver restart reselects the period and a different monitor keeps the new input size");
+        core->resetByDriver (256);
+        tick();
+        expect (core->playingOutput() && core->playingOutput()->buffer == 256);
+        expect (engine.takeDriverBufferChange() && ! engine.takeDriverBufferChange());
+        unplug();
+        show();
+        core->failOutputs = false;
+        if (output) output->setSelectedId (2, juce::sendNotificationSync);
+        expect (engine.getOpenDevice().output == "Headphones" && engine.isRunningWhole());
+        expect (core->playingOutput() && core->playingOutput()->buffer == 256);
+        SettingsDialog::closeIfOpen();
+
+        beginTest ("explicit none cancels recovery and keeps a live take running on the same input");
+        core->coreOutputs.add ("HDMI");
+        expect (engine.openDevice ({ "CoreAudio", "USB mic", "HDMI", 256, 48000.0 }).isEmpty());
+        studio::Session take;
+        auto& track = take.tracks.emplace_back();
+        track.recArm = true;
+        track.deviceInputFirst = 0;
+        track.hasChannel = false;
+        track.channelId = juce::Uuid::null();
+        auto& studioEngine = engine.getStudio();
+        studioEngine.setSession (take);
+        expect (studioEngine.record (0, directory.getChildFile ("takes")).isEmpty());
+        capture = engine.getDeviceManager().getCurrentAudioDevice();
+        unplug();
+        show();
+        if (output) output->setSelectedId (1, juce::sendNotificationSync);
+        const auto disabled = settings.getLastDevice();
+        expect (disabled && disabled->output.isEmpty() && ! engine.isSplitMonitor());
+        expect (engine.*member (MonitorRetry {}) == 0.0);
+        core->coreOutputs.add ("HDMI");
+        core->failOutputs = false;
+        tick();
+        expect (engine.isDeviceRunning() && ! core->playingOutput() && capture == engine.getDeviceManager().getCurrentAudioDevice());
+        expect (studioEngine.isRecording());
+        studioEngine.stop();
+        SettingsDialog::closeIfOpen();
     }
 
     // 10/4 gom: the settings opened glued to the top of the screen, as tall as the screen with the title bar off it -
@@ -4360,6 +4665,7 @@ public:
     }
 };
 static LiveMixDeviceUiTests liveMixDeviceUiTests;
+#endif
 
 class StudioInputPickerTests final : public juce::UnitTest
 {

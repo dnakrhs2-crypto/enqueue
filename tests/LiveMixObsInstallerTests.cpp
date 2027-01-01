@@ -1,4 +1,145 @@
 #include "ObsPluginInstaller.h"
+#if JUCE_MAC
+#include <copyfile.h>
+#include <string_view>
+#include <sys/xattr.h>
+
+namespace gocue::tests
+{
+class LiveMixObsInstallerTests : public juce::UnitTest
+{
+    static constexpr auto quarantine = "com.apple.quarantine";
+    static constexpr auto download = "0183;69550000;Safari;021F76AA-47C5-4C02-B37D-BECE8FBCED96";
+    static constexpr auto otherAttribute = "com.gomtwigim.livemix.test";
+
+    void setAttribute (const juce::File& file, const char* name, const char* value)
+    {
+        expect (::setxattr (file.getFullPathName().toRawUTF8(), name, value, std::strlen (value), 0, XATTR_NOFOLLOW) == 0,
+                file.getFullPathName());
+    }
+
+    void checkAttribute (const juce::File& file, const char* name, const char* value)
+    {
+        const auto path = file.getFullPathName();
+        char bytes[128];
+        const auto size = ::getxattr (path.toRawUTF8(), name, bytes, sizeof (bytes), 0, XATTR_NOFOLLOW);
+        const bool matches = value == nullptr ? size == -1 && errno == ENOATTR
+                                              : size >= 0 && std::string_view (bytes, (size_t) size) == value;
+        expect (matches, path + " " + name);
+    }
+
+public:
+    LiveMixObsInstallerTests() : juce::UnitTest ("LiveMix OBS installer", "LiveMix") {}
+    void runTest() override
+    {
+        using Installer = livemix::ObsPluginInstaller;
+        using Result = Installer::Result;
+        beginTest ("macOS user bundle, headless report and repeat installation");
+        Installer::Roots roots;
+       #ifdef LM_OBS_TEST_PLUGIN
+        const juce::File bundled (LM_OBS_TEST_PLUGIN);
+       #else
+        const auto bundled = Installer::systemRoots().bundledPlugin;
+       #endif
+        const auto temp = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                              .getChildFile ("LiveMixObsInstall-" + juce::Uuid().toString());
+        roots.programData = temp.getChildFile ("Library/Application Support");
+        roots.isObsRunning = [] { return false; };
+        const juce::ScopeGuard cleanup { [&] { temp.deleteRecursively(); } };
+        const auto source = temp.getChildFile ("LiveMix.app/Contents/PlugIns/OBS/livemix-obs.plugin");
+        roots.bundledPlugin = source;
+        if (bundled.isSymbolicLink() || source.getParentDirectory().createDirectory().failed()
+            || ::copyfile (bundled.getFullPathName().toRawUTF8(), source.getFullPathName().toRawUTF8(), nullptr,
+                           COPYFILE_ALL | COPYFILE_RECURSIVE | COPYFILE_EXCL | COPYFILE_NOFOLLOW) != 0)
+        {
+            expect (false, bundled.getFullPathName());
+            return;
+        }
+        auto entries = source.findChildFiles (juce::File::findFilesAndDirectories, true, "*", juce::File::FollowSymlinks::no);
+        entries.add (source);
+        for (const auto& entry : entries)
+        {
+            setAttribute (entry, quarantine, download);
+            setAttribute (entry, otherAttribute, "keep");
+        }
+        const auto target = roots.programData.getChildFile ("obs-studio/plugins/livemix-obs.plugin");
+        const auto checkInstalledCopy = [&]
+        {
+            for (const auto& entry : entries)
+            {
+                const auto installed = entry == source ? target : target.getChildFile (entry.getRelativePathFrom (source));
+                checkAttribute (entry, quarantine, download);
+                checkAttribute (installed, quarantine, nullptr);
+                checkAttribute (installed, otherAttribute, "keep");
+            }
+        };
+        const auto report = temp.getChildFile ("result file.txt");
+        const auto cmd = "--install-obs-plugin --result " + report.getFullPathName().quoted();
+        juce::String message;
+        bool reported = false;
+        expect (Installer::isInstallCommandLine (cmd));
+        expect (! Installer::isInstalledAndCurrent (roots));
+        const auto result = Installer::runInstallCommandLine (cmd, roots, message, reported);
+        expect (result == Result::installed, message);
+        if (result != Result::installed) return;
+        expect (reported && Installer::readResult (report, message) == Result::installed);
+        expect (target.getChildFile ("Contents/MacOS/livemix-obs").existsAsFile());
+        expect (Installer::isInstalledAndCurrent (roots));
+        checkInstalledCopy();
+        setAttribute (target, quarantine, download);
+        expect (Installer::install (roots, message) == Result::alreadyCurrent);
+        checkAttribute (target, quarantine, download);
+
+        beginTest ("a failed copy preserves an older plugin, other plugins and OBS settings");
+        const auto peer = target.getSiblingFile ("other.plugin");
+        const auto settings = roots.programData.getChildFile ("obs-studio/global.ini");
+        expect (peer.replaceWithText ("other") && settings.replaceWithText ("settings"));
+        setAttribute (peer, quarantine, download);
+        setAttribute (settings, quarantine, download);
+        const auto plist = target.getChildFile ("Contents/Info.plist");
+        const auto original = plist.loadFileAsString();
+        const auto start = original.upToFirstOccurrenceOf ("<key>CFBundleShortVersionString</key>", true, false);
+        const auto end = original.substring (start.length()).fromFirstOccurrenceOf ("</string>", false, false);
+        const auto old = start + "<string>0.1.0</string>" + end;
+        expect (plist.replaceWithText (old, false, false, "\n"));
+        expect (! Installer::isInstalledAndCurrent (roots));
+        roots.copyFile = [] (const auto&, const auto&) { return juce::uint32 (ENOSPC); };
+        expect (Installer::install (roots, message) == Result::failed);
+        expect (plist.loadFileAsString() == old);
+        checkAttribute (target, quarantine, download);
+        roots.copyFile = {};
+        roots.isObsRunning = [] { return true; };
+        expect (Installer::install (roots, message) == Result::installedRestartObs);
+        expect (Installer::isInstalledAndCurrent (roots));
+        checkInstalledCopy();
+        checkAttribute (peer, quarantine, download);
+        checkAttribute (settings, quarantine, download);
+        expect (peer.loadFileAsString() == "other" && settings.loadFileAsString() == "settings");
+        expectEquals (target.getParentDirectory().getNumberOfChildFiles (juce::File::findFilesAndDirectories), 2);
+
+        beginTest ("an unrelated bundle with the same file name is left alone");
+        const auto unrelated = original.replace ("com.gomtwigim.livemix-obs", "com.example.other");
+        expect (plist.replaceWithText (unrelated, false, false, "\n"));
+        expect (Installer::install (roots, message) == Result::failed);
+        expect (plist.loadFileAsString() == unrelated);
+
+        beginTest ("a damaged or unrelated bundled plugin cannot replace an installed copy");
+        expect (plist.replaceWithText (original, false, false, "\n"));
+        const auto locale = source.getChildFile ("Contents/Resources/locale/en-US.ini");
+        const auto contents = locale.loadFileAsString();
+        expect (locale.appendText ("changed"));
+        expect (Installer::install (roots, message) == Result::failed);
+        expect (locale.replaceWithText (contents, false, false, "\n"));
+        expect (source.getChildFile ("Contents/Info.plist").replaceWithText (unrelated, false, false, "\n"));
+        expect (Installer::install (roots, message) == Result::failed);
+        expect (plist.loadFileAsString() == original);
+        roots.bundledPlugin = temp.getChildFile ("missing.plugin");
+        expect (Installer::install (roots, message) == Result::noBundledFiles);
+    }
+};
+static LiveMixObsInstallerTests liveMixObsInstallerTests;
+}
+#else
 #include "../livemix/src/ui/MainComponent.h"
 #include "lm_obs_protocol.h"
 
@@ -655,3 +796,4 @@ public:
 };
 static LiveMixObsInstallerUiTests liveMixObsInstallerUiTests;
 }
+#endif

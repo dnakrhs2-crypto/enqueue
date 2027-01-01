@@ -18,15 +18,15 @@ struct ChannelCard::SendRow : public juce::Component
 {
     SendRow (ChannelCard& o, const juce::Uuid& fx) : owner (o), fxId (fx)
     {
-        badge.setFont (juce::Font (juce::FontOptions (pt (11.0f), juce::Font::bold)));
+        badge.setFont (juce::Font (uiFontOptions (pt (11.0f), juce::Font::bold)));
         badge.setColour (juce::Label::textColourId, juce::Colours::white);
         badge.setColour (juce::Label::backgroundColourId, Palette::accent);
         badge.setJustificationType (juce::Justification::centred);
         badge.setTooltip (tr ("더블클릭: 이 FX 채널의 이름 바꾸기"));
         badge.onDoubleClick = [this] { fxName.showEditor(); };
         addAndMakeVisible (badge);
-        fxName.setNameFont (juce::Font (juce::FontOptions (pt (13.0f), juce::Font::bold)));
-        fxName.setTwoLineFont (juce::Font (juce::FontOptions (pt (12.0f), juce::Font::bold)));   // '보컬 / 리버브' at 1440
+        fxName.setNameFont (juce::Font (uiFontOptions (pt (13.0f), juce::Font::bold)));
+        fxName.setTwoLineFont (juce::Font (uiFontOptions (pt (12.0f), juce::Font::bold)));   // '보컬 / 리버브' at 1440
         fxName.setMinimumHorizontalScale (1.0f);
         fxName.onRenamed = [this] (const juce::String& text) { owner.document.renameFx (fxId, text); };   // every card, tab and the session follow
         fxName.onEditorShown = [this] { editingName = true; resized(); };    // the name gets room to type in
@@ -47,7 +47,7 @@ struct ChannelCard::SendRow : public juce::Component
         };
         addAndMakeVisible (fader);
 
-        value.setFont (juce::Font (juce::FontOptions (pt (20.0f), juce::Font::bold)));
+        value.setFont (juce::Font (uiFontOptions (pt (20.0f), juce::Font::bold)));
         value.setJustificationType (juce::Justification::centredRight);
         value.setMinimumHorizontalScale (1.0f);
         addAndMakeVisible (value);
@@ -121,14 +121,14 @@ ChannelCard::ChannelCard (MixDocument& doc, const juce::Uuid& id) : document (do
 {
     masterChip.setButtonText (tr ("마스터"));
     directChip.setButtonText (tr ("직접 출력"));
-    number.setFont (juce::Font (juce::FontOptions (pt (14.0f), juce::Font::bold)));
+    number.setFont (juce::Font (uiFontOptions (pt (14.0f), juce::Font::bold)));
     number.setJustificationType (juce::Justification::centred);
     number.setColour (juce::Label::backgroundColourId, Palette::card2);
     number.setColour (juce::Label::outlineColourId, Palette::line);
     addAndMakeVisible (number);
 
     name.onRenamed = [this] (const juce::String& text) { document.renameChannel (channelId, text); };
-    name.setTwoLineFont (juce::Font (juce::FontOptions (pt (13.0f), juce::Font::bold)));   // '진행자 마이크 (SM7B)': smaller, then two lines
+    name.setTwoLineFont (juce::Font (uiFontOptions (pt (13.0f), juce::Font::bold)));   // '진행자 마이크 (SM7B)': smaller, then two lines
     addAndMakeVisible (name);
 
     menuButton.setWantsKeyboardFocus (false);
@@ -218,7 +218,7 @@ ChannelCard::ChannelCard (MixDocument& doc, const juce::Uuid& id) : document (do
             document.setChannelPan (channelId, panSlider.getValue());
     };
     addAndMakeVisible (panSlider);
-    panValue.setFont (juce::Font (juce::FontOptions (pt (20.0f), juce::Font::bold)));
+    panValue.setFont (juce::Font (uiFontOptions (pt (20.0f), juce::Font::bold)));
     panValue.setJustificationType (juce::Justification::centredRight);
     panValue.setMinimumHorizontalScale (1.0f);
     addAndMakeVisible (panValue);
@@ -272,8 +272,8 @@ void ChannelCard::refresh()
     masterChip.setToggleState (c->output.master, juce::dontSendNotification);
     directChip.setToggleState (c->output.direct, juce::dontSendNotification);
     const auto runningDevice = document.getEngine().getOpenDevice();
-    const auto device = runningDevice.input.isNotEmpty() ? runningDevice : session.device;
-    fillDirectOutputCombo (directCombo, directChip, outputNames, device.isAsio(), device.output.isNotEmpty(),
+    const auto device = runningDevice.hasEndpoint() ? runningDevice : session.device;
+    fillDirectOutputCombo (directCombo, directChip, outputNames, device.hasOutputRouting(), device.output.isNotEmpty(),
                            c->output.directFirst, c->output.direct);
     muteGroupChip.setToggleState (c->muteGroup, juce::dontSendNotification);
     showMuted();
@@ -501,7 +501,7 @@ void ChannelCard::commitOutput (bool pairSelected)
     // picks on a running ASIO device is stored - even the device's only pair (a 2-output interface whose session asked
     // for 3-4 shows 없음 until 1-2 is chosen).
     auto& engine = document.getEngine();
-    if (pairSelected && sel > 0 && directCombo.isEnabled() && engine.isDeviceRunning() && engine.getOpenDevice().isAsio()
+    if (pairSelected && sel > 0 && directCombo.isEnabled() && engine.isDeviceRunning() && engine.getOpenDevice().hasOutputRouting()
         && sel + 1 <= engine.getNumDeviceOutputs())   // the pair must exist (an output-less ASIO device lists placeholders)
         output.directFirst = sel - 1;
     document.setChannelOutput (channelId, output);

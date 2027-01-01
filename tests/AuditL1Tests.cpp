@@ -228,14 +228,18 @@ public:
         const juce::File directory (root);
         for (const bool set : { false, true })
         {
-            for (const bool folder : { false, true })
-            {
-                testRecall (directory, set, folder, { "G-LA2A" });
-                testRecall (directory, set, folder, { "G-Denoise" });
-            }
-            testRecall (directory, set, false, { "G-Denoise", "G-Limiter" });
+           #if JUCE_MAC
+            constexpr bool moduleIsBundle = true;
+           #else
+            constexpr bool moduleIsBundle = false;
+            testRecall (directory, set, false, { "G-LA2A" });
+            testRecall (directory, set, false, { "G-Denoise" });
+           #endif
+            testRecall (directory, set, true, { "G-LA2A" });
+            testRecall (directory, set, true, { "G-Denoise" });
+            testRecall (directory, set, moduleIsBundle, { "G-Denoise", "G-Limiter" });
             testRecall (directory, set, true, { "G-Denoise", "G-ProQ4", "G-ProC3", "G-ProDS", "G-Limiter" });
-            testRecall (directory, set, false, { "G-ProC3" });
+            testRecall (directory, set, moduleIsBundle, { "G-ProC3" });
             testRecall (directory, set, true, { "G-ProQ4" });
             testRecall (directory, set, true, { "G-ProQ4", "G-ProC3", "G-ProDS", "G-Limiter" });
         }

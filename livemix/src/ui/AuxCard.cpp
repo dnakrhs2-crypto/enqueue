@@ -22,7 +22,7 @@ AuxCard::AuxCard (MixDocument& doc, const juce::Uuid& id) : document (doc), auxI
     masterChip.setButtonText (tr ("마스터"));
     directChip.setButtonText (tr ("직접 출력"));
 
-    badge.setFont (juce::Font (juce::FontOptions (pt (12.5f), juce::Font::bold)));
+    badge.setFont (juce::Font (uiFontOptions (pt (12.5f), juce::Font::bold)));
     badge.setJustificationType (juce::Justification::centred);
     badge.setColour (juce::Label::textColourId, Palette::accent);
     badge.setColour (juce::Label::backgroundColourId, Palette::card2);
@@ -31,7 +31,7 @@ AuxCard::AuxCard (MixDocument& doc, const juce::Uuid& id) : document (doc), auxI
     addAndMakeVisible (badge);
 
     name.onRenamed = [this] (const juce::String& text) { document.renameAux (auxId, text); };
-    name.setTwoLineFont (juce::Font (juce::FontOptions (pt (13.0f), juce::Font::bold)));
+    name.setTwoLineFont (juce::Font (uiFontOptions (pt (13.0f), juce::Font::bold)));
     addAndMakeVisible (name);
 
     menuButton.setWantsKeyboardFocus (false);
@@ -95,7 +95,7 @@ AuxCard::AuxCard (MixDocument& doc, const juce::Uuid& id) : document (doc), auxI
             document.setAuxPan (auxId, panSlider.getValue());
     };
     addAndMakeVisible (panSlider);
-    panValue.setFont (juce::Font (juce::FontOptions (pt (20.0f), juce::Font::bold)));
+    panValue.setFont (juce::Font (uiFontOptions (pt (20.0f), juce::Font::bold)));
     panValue.setJustificationType (juce::Justification::centredRight);
     panValue.setMinimumHorizontalScale (1.0f);
     addAndMakeVisible (panValue);
@@ -145,8 +145,8 @@ void AuxCard::refresh()
                                    : tr ("장치 출력 쌍으로 직접 (OBS 등에서 따로 받을 때)"));
     meter_.setStereo (! a->mono);
     const auto runningDevice = document.getEngine().getOpenDevice();
-    const auto device = runningDevice.input.isNotEmpty() ? runningDevice : session.device;
-    fillDirectOutputCombo (directCombo, directChip, outputNames, device.isAsio(), device.output.isNotEmpty(),
+    const auto device = runningDevice.hasEndpoint() ? runningDevice : session.device;
+    fillDirectOutputCombo (directCombo, directChip, outputNames, device.hasOutputRouting(), device.output.isNotEmpty(),
                            a->output.directFirst, a->output.direct, ! a->mono);
     panSlider.setValue (a->pan, juce::dontSendNotification);
     panValue.setText (panSlider.getTextFromValue (a->pan), juce::dontSendNotification);
@@ -237,7 +237,7 @@ void AuxCard::commitOutput (bool pairSelected)
     // as a mic card: toggle clicks keep the saved ASIO output; one picked on a running ASIO device is stored
     const int width = a->mono ? 1 : 2;   // a mono aux uses one device output, a stereo one a pair
     auto& engine = document.getEngine();
-    if (pairSelected && sel > 0 && directCombo.isEnabled() && engine.isDeviceRunning() && engine.getOpenDevice().isAsio()
+    if (pairSelected && sel > 0 && directCombo.isEnabled() && engine.isDeviceRunning() && engine.getOpenDevice().hasOutputRouting()
         && sel - 1 + width <= engine.getNumDeviceOutputs())
         output.directFirst = sel - 1;
     document.setAuxOutput (auxId, output);
@@ -379,7 +379,7 @@ void AuxCard::resized()
         auto captionRow = r.removeFromTop (26);
         const auto chipWidth = [] (const Chip& chip)
         {
-            const juce::Font font (juce::FontOptions (pt (13.0f), juce::Font::bold));   // Chip::paintButton's
+            const juce::Font font (uiFontOptions (pt (13.0f), juce::Font::bold));   // Chip::paintButton's
             return juce::jmax (58, juce::GlyphArrangement::getStringWidthInt (font, chip.getButtonText()) + 24);
         };
         stereoChip.setBounds (captionRow.removeFromRight (chipWidth (stereoChip)).reduced (0, 1));

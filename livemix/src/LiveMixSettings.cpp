@@ -9,6 +9,9 @@
  #include <windows.h>
  #include <wincred.h>
  #pragma comment(lib, "advapi32.lib")
+#elif JUCE_MAC
+ #include "BackupServer.h"
+ #include "ui/studio/StudioKeys.h"
 #endif
 
 namespace gocue::livemix
@@ -87,6 +90,7 @@ LiveMixSettings::LiveMixSettings (const juce::File& directory)
         if (auto xml = settings->getXmlValue (Keys::audioDeviceState); xml != nullptr && xml->hasTagName ("DEVICESETUP"))
         {
             MixDevice device;
+            device.type = "ASIO"; // legacy single-device Windows settings
             device.input = xml->getStringAttribute ("audioDeviceName");
             if (device.input.isEmpty()) device.input = xml->getStringAttribute ("audioInputDeviceName");
             if (device.input.isEmpty()) device.input = xml->getStringAttribute ("audioOutputDeviceName");
@@ -109,7 +113,7 @@ std::optional<MixDevice> LiveMixSettings::getLastDevice() const
     device.sampleRate = (double) value.getProperty ("sampleRate", 48000.0);
     device.sampleFormat = MixDevice::readSampleFormat (value.getProperty ("sampleFormat", {}));
     if (device.isAsio()) device.output = device.input;
-    return device.input.isEmpty() ? std::nullopt : std::optional<MixDevice> (device);
+    return device.hasEndpoint() ? std::optional<MixDevice> (device) : std::nullopt;
 }
 
 void LiveMixSettings::setLastDevice (const MixDevice& device)
@@ -175,6 +179,10 @@ bool LiveMixSettings::getCloseAsk() const { return settings->getBoolValue (Keys:
 void LiveMixSettings::setCloseAsk (bool on) { settings->setValue (Keys::closeAsk, on); }
 bool LiveMixSettings::getStartWithWindows() const { return settings->getBoolValue (Keys::startWithWindows, false); }
 void LiveMixSettings::setStartWithWindows (bool on) { settings->setValue (Keys::startWithWindows, on); }
+#if JUCE_MAC
+juce::String LiveMixSettings::getLoginItemPath() const { return settings->getValue ("loginItemPath"); }
+void LiveMixSettings::setLoginItemPath (const juce::String& path) { settings->setValue ("loginItemPath", path); }
+#endif
 bool LiveMixSettings::getSkipPluginsWhenOff() const { return settings->getBoolValue (Keys::skipPluginsWhenOff, true); }
 void LiveMixSettings::setSkipPluginsWhenOff (bool on) { settings->setValue (Keys::skipPluginsWhenOff, on); }
 bool LiveMixSettings::getSendTransport() const { return settings->getBoolValue (Keys::sendTransportToPlugins, true); }
@@ -322,7 +330,11 @@ juce::String LiveMixSettings::getStudioRecordHotkey() const
 {
     // Enter is the 레코딩 window's own key since 0.32.0 (to the start, gom 2026-12-14): one stored before records with R
     const auto stored = settings->getValue (Keys::studioRecordHotkey, "R");
+   #if JUCE_MAC
+    return studio::windowUsesKey (juce::KeyPress::createFromDescription (stored)) ? juce::String ("R") : stored;
+   #else
     return stored.trim().equalsIgnoreCase ("return") ? juce::String ("R") : stored;
+   #endif
 }
 void LiveMixSettings::setStudioRecordHotkey (const juce::String& description) { settings->setValue (Keys::studioRecordHotkey, description.trim()); }
 
@@ -407,9 +419,14 @@ juce::StringArray LiveMixSettings::getDisabledPlugins() const
 
 void LiveMixSettings::setDisabledPlugins (const juce::StringArray& keys) { settings->setValue (Keys::disabledPlugins, keys.joinIntoString ("\n")); }
 
+#if JUCE_MAC
+juce::String LiveMixSettings::getBackupUrl() const { return settings->getValue (Keys::backupUrl, BackupServer::baseUrl()); }
+juce::String LiveMixSettings::getBackupFolder() const { return settings->getValue (Keys::backupFolder, BackupServer::share()); }
+#else
 juce::String LiveMixSettings::getBackupUrl() const { return settings->getValue (Keys::backupUrl, "https://parkdoomin.synology.me:5006"); }   // the credential key's server part (the server itself is built in)
-void LiveMixSettings::setBackupUrl (const juce::String& url) { settings->setValue (Keys::backupUrl, url.trim()); }
 juce::String LiveMixSettings::getBackupFolder() const { return settings->getValue (Keys::backupFolder, juce::String::fromUTF8 ("/LiveMix 백업")); }
+#endif
+void LiveMixSettings::setBackupUrl (const juce::String& url) { settings->setValue (Keys::backupUrl, url.trim()); }
 void LiveMixSettings::setBackupFolder (const juce::String& folder) { settings->setValue (Keys::backupFolder, folder.trim()); }
 juce::String LiveMixSettings::getBackupUser() const { return settings->getValue (Keys::backupUser); }
 void LiveMixSettings::setBackupUser (const juce::String& user) { settings->setValue (Keys::backupUser, user.trim()); }
@@ -418,6 +435,7 @@ void LiveMixSettings::setBackupCreator (const juce::String& name) { settings->se
 bool LiveMixSettings::getBackupRememberPassword() const { return settings->getBoolValue (Keys::backupRemember, false); }
 void LiveMixSettings::setBackupRememberPassword (bool on) { settings->setValue (Keys::backupRemember, on); }
 
+#if ! JUCE_MAC  // macOS implementations are in BackupPasswordMac.mm.
 juce::String LiveMixSettings::getBackupPassword() const
 {
    #if JUCE_WINDOWS
@@ -460,6 +478,7 @@ void LiveMixSettings::setBackupPassword (const juce::String& password)
     juce::ignoreUnused (password);
    #endif
 }
+#endif
 
 juce::String LiveMixSettings::getLanguage() const { return settings->getValue ("language"); }
 void LiveMixSettings::setLanguage (Language selected)

@@ -59,10 +59,14 @@ LanguageChoice chooseLanguage (const juce::String& saved, bool hasLastRunVersion
     return { primary == 0x12 ? Language::ko : primary == 0x11 ? Language::ja : Language::en, true };
 }
 
-unsigned windowsDisplayLanguage()
+unsigned systemDisplayLanguage()
 {
    #if JUCE_WINDOWS
     return GetUserDefaultUILanguage();
+   #elif JUCE_MAC
+    // JUCE reads the first CFLocaleCopyPreferredLanguages tag, including its region.
+    const auto primary = juce::SystemStats::getDisplayLanguage().upToFirstOccurrenceOf ("-", false, false);
+    return primary == "ko" ? 0x12u : primary == "ja" ? 0x11u : 0u;
    #else
     return 0;
    #endif
@@ -80,7 +84,12 @@ Language currentLanguage() noexcept { return language.load (std::memory_order_ac
 // Latin letters have the same height and nearly the same width (a Korean device or plugin name still comes from Malgun Gothic).
 const char* uiTypefaceFor (Language selected) noexcept
 {
+   #if JUCE_MAC
+    juce::ignoreUnused (selected);
+    return "Helvetica Neue";
+   #else
     return selected == Language::ja ? "Yu Gothic UI" : selected == Language::en ? "Segoe UI" : "Malgun Gothic";
+   #endif
 }
 const juce::var& translationTable() { return translations().rows; }
 

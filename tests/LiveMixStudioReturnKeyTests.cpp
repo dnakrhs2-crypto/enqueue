@@ -3,6 +3,9 @@
 #include "../livemix/src/ui/studio/StudioTimeline.h"
 #include "../livemix/src/ui/studio/StudioWindow.h"
 #include "studio/StudioController.h"
+#if JUCE_MAC
+ #include "GlobalHotkeys.h"
+#endif
 #include "livemix017/r5/RecorderChecks.h"
 
 namespace gocue::tests
@@ -21,12 +24,19 @@ public:
 
     void runTest() override
     {
+       #if JUCE_MAC
+        beginTest ("Open the recording window with an isolated session");
+       #endif
         recording::checks::Temp temp;
         LiveMixSettings settings (temp.path);
         settings.setRecordingOptions ({ recording::Format::wav, 320, temp.path.getFullPathName().toStdString() });
         MixEngine engine ("Local\\LiveMix.Studio.Return." + juce::Uuid().toString());
         MixDocument doc (engine);
+       #if JUCE_MAC
+        engine.prepare (returnRate, 64, juce::BigInteger (3));   // two offline inputs for the armed track
+       #else
         engine.prepare (returnRate, 64);
+       #endif
         doc.applyToEngine();
         const auto mic = doc.addChannel();
         livemix::MainComponent main (doc, settings);
@@ -84,6 +94,31 @@ public:
         expect (! c.isRecording());
         expectEquals (c.getPlayhead(), (Frames) 0);
         settings.setStudioRecordHotkey ("R");
+
+       #if JUCE_MAC
+        beginTest ("Mac window and editing commands stay available after restoring a recording or global key");
+        for (auto description : { "command + W", "command + H", "command + Q", "command + E", "shift + command + Z" })
+        {
+            const auto key = juce::KeyPress::createFromDescription (description);
+            expect (windowUsesKey (key), description);
+            expect (GlobalHotkeys::reasonToRefuse (key).isNotEmpty(), description);
+            settings.setStudioRecordHotkey (description);
+            expectEquals (settings.getStudioRecordHotkey(), juce::String ("R"), description);
+        }
+        settings.setStudioRecordHotkey ("command + W");
+        expect (! content.keyPressed (juce::KeyPress::createFromDescription ("command + W")) && ! c.isRecording());
+        const auto fallback = juce::KeyPress::createFromDescription ("R");
+        expect (! main.keyPressed (fallback, nullptr));
+        expect (content.keyPressed (fallback) && c.isRecording());
+        c.stop();
+
+        settings.setStudioRecordHotkey ("ctrl + W");
+        const auto allowed = juce::KeyPress::createFromDescription (settings.getStudioRecordHotkey());
+        expect (! windowUsesKey (allowed) && GlobalHotkeys::reasonToRefuse (allowed).isEmpty());
+        expect (! main.keyPressed (allowed, nullptr));
+        expect (content.keyPressed (allowed) && c.isRecording());
+        c.stop();
+       #endif
     }
 };
 

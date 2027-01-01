@@ -215,6 +215,25 @@ public:
             }
         }
 
+        beginTest ("a 44.1 kHz mic and a 48 kHz 16-channel monitor preserve independent output pairs");
+        {
+            MonitorOutput monitor;
+            monitor.prepareForTest (44100, 441, 48000, 480, 16);
+            juce::AudioBuffer<float> input (16, 441);
+            input.clear();
+            juce::FloatVectorOperations::fill (input.getWritePointer (2), 0.25f, 441);
+            juce::FloatVectorOperations::fill (input.getWritePointer (15), -0.5f, 441);
+            std::vector<float> output (480 * 16);
+            for (int block = 0; block < 100; ++block)
+            {
+                monitor.pushChannels (input.getArrayOfReadPointers(), 16, 441);
+                monitor.pullForTest (output.data(), 480);
+            }
+            expect (monitor.getUnderruns() == 0 && monitor.getOverruns() == 0);
+            for (int ch = 0; ch < 16; ++ch)
+                expectWithinAbsoluteError (output[479 * 16 + ch], ch == 2 ? 0.25f : ch == 15 ? -0.5f : 0.0f, 0.001f);
+        }
+
         beginTest ("different nominal sample rates use the same ASRC consumer");
         for (const double outputRate : { 44100.0, 96000.0 })
         {

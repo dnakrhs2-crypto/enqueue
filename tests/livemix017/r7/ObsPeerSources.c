@@ -2,6 +2,7 @@
  * audio hardware. Run with run.py after building the plugin windows-x64 preset. */
 #include "lm_obs_protocol.h"
 #include "lm_obs_metadata.h"
+#include "test-platform.h"
 #include <obs.h>
 #include <util/platform.h>
 
@@ -17,20 +18,20 @@
 #define RING_BYTES (sizeof(lm_obs_ring_header) + LM_OBS_CAPACITY_FRAMES * 2u * sizeof(float))
 
 typedef struct peer {
-	HANDLE ring_handle, metadata_handle;
+	void *ring_handle, *metadata_handle;
 	lm_obs_ring_header *ring;
 	lm_obs_metadata *metadata;
 	float *pcm;
 	obs_source_t *source;
 	double tone;
-	volatile LONG capture_enabled, captured;
+	lm_flag capture_enabled, captured;
 	float samples[CAPTURE_FRAMES];
 	double channel_error;
 } peer;
 
 typedef struct test_state {
 	peer peers[2];
-	volatile LONG stop;
+	lm_flag stop;
 } test_state;
 
 static unsigned checks, failures;
@@ -44,7 +45,7 @@ static void publish_name(peer *p, unsigned slot, const char *name)
 	next.version = LM_OBS_METADATA_VERSION;
 	next.mapping_bytes = LM_OBS_METADATA_BYTES;
 	next.slot = slot;
-	next.writer_pid = GetCurrentProcessId();
+	next.writer_pid = lm_obs_pid();
 	if (name && *name) {
 		next.session = 77;
 		next.participant_id = slot + 1;
@@ -55,7 +56,7 @@ static void publish_name(peer *p, unsigned slot, const char *name)
 		memcpy(next.nickname_utf8, name, next.nickname_bytes);
 	}
 	int64_t odd = lm_obs_load_acquire(&p->metadata->sequence) + 1;
-	lm_obs_store_release(&p->metadata->sequence, odd);
+	lm_obs_begin_copy(&p->metadata->sequence, odd);
 	memcpy(p->metadata, &next, offsetof(lm_obs_metadata, sequence));
 	memcpy((char *)p->metadata + offsetof(lm_obs_metadata, session), (const char *)&next + offsetof(lm_obs_metadata, session),
 	       sizeof(next) - offsetof(lm_obs_metadata, session));
@@ -66,10 +67,7 @@ static bool open_peer(peer *p, const wchar_t *base, unsigned slot)
 {
 	wchar_t name[144];
 	swprintf(name, 144, slot == 1 ? L"%ls.Peer" : L"%ls.Peer2", base);
-	p->ring_handle = CreateFileMappingW(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, (DWORD)RING_BYTES, name);
-	if (!p->ring_handle)
-		return false;
-	p->ring = MapViewOfFile(p->ring_handle, FILE_MAP_ALL_ACCESS, 0, 0, RING_BYTES);
+	p->ring = test_map(&p->ring_handle, name, RING_BYTES, TEST_CREATE);
 	if (!p->ring)
 		return false;
 	memset(p->ring, 0, RING_BYTES);
@@ -80,19 +78,14 @@ static bool open_peer(peer *p, const wchar_t *base, unsigned slot)
 	p->ring->data_offset = sizeof(*p->ring);
 	p->ring->channels = 2;
 	p->ring->capacity_frames = LM_OBS_CAPACITY_FRAMES;
-	LARGE_INTEGER frequency;
-	QueryPerformanceFrequency(&frequency);
-	lm_obs_store_release(&p->ring->qpc_frequency, frequency.QuadPart);
+	lm_obs_store_release(&p->ring->qpc_frequency, lm_obs_frequency());
 	lm_obs_store_release(&p->ring->sample_rate, RATE);
-	lm_obs_store_release(&p->ring->writer_pid, GetCurrentProcessId());
+	lm_obs_store_release(&p->ring->writer_pid, lm_obs_pid());
 	lm_obs_store_release(&p->ring->epoch, 1);
 	lm_obs_store_release(&p->ring->send_enabled, 1);
 	p->pcm = (float *)((char *)p->ring + sizeof(*p->ring));
 	wcscat(name, LM_OBS_METADATA_SUFFIX);
-	p->metadata_handle = CreateFileMappingW(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, LM_OBS_METADATA_BYTES, name);
-	if (!p->metadata_handle)
-		return false;
-	p->metadata = MapViewOfFile(p->metadata_handle, FILE_MAP_ALL_ACCESS, 0, 0, LM_OBS_METADATA_BYTES);
+	p->metadata = test_map(&p->metadata_handle, name, LM_OBS_METADATA_BYTES, TEST_CREATE);
 	if (!p->metadata)
 		return false;
 	memset(p->metadata, 0, LM_OBS_METADATA_BYTES);
@@ -101,20 +94,18 @@ static bool open_peer(peer *p, const wchar_t *base, unsigned slot)
 	return true;
 }
 
-static DWORD WINAPI write_tones(void *opaque)
+static LM_THREAD_RESULT write_tones(void *opaque)
 {
 	test_state *state = opaque;
 	uint64_t frame = 0, deadline = os_gettime_ns();
-	while (!InterlockedCompareExchange(&state->stop, 0, 0)) {
+	while (!lm_flag_get(&state->stop)) {
 		for (unsigned slot = 0; slot < 2; ++slot) {
 			peer *p = &state->peers[slot];
 			float tone[FRAMES];
 			for (unsigned i = 0; i < FRAMES; ++i)
 				tone[i] = (float)(0.25 * sin(TAU * p->tone * (double)(frame + i) / RATE));
 			lm_obs_write(p->ring, p->pcm, tone, tone, FRAMES);
-			LARGE_INTEGER now;
-			QueryPerformanceCounter(&now);
-			lm_obs_store_release(&p->ring->heartbeat_qpc, now.QuadPart);
+			lm_obs_store_release(&p->ring->heartbeat_qpc, lm_obs_ticks());
 		}
 		frame += FRAMES;
 		deadline += UINT64_C(10000000);
@@ -128,9 +119,9 @@ static void capture_audio(void *opaque, obs_source_t *source, const struct audio
 	(void)source;
 	(void)muted;
 	peer *p = opaque;
-	if (!InterlockedCompareExchange(&p->capture_enabled, 0, 0))
+	if (!lm_flag_get(&p->capture_enabled))
 		return;
-	LONG start = InterlockedCompareExchange(&p->captured, 0, 0);
+	int32_t start = lm_flag_get(&p->captured);
 	uint32_t count = audio->frames;
 	if (count > (uint32_t)(CAPTURE_FRAMES - start))
 		count = (uint32_t)(CAPTURE_FRAMES - start);
@@ -139,7 +130,7 @@ static void capture_audio(void *opaque, obs_source_t *source, const struct audio
 		p->samples[start + i] = left[i];
 		p->channel_error += fabs((double)left[i] - right[i]);
 	}
-	InterlockedExchange(&p->captured, start + (LONG)count);
+	lm_flag_exchange(&p->captured, start + (int32_t)count);
 }
 
 static double amplitude(const peer *p, double hz)
@@ -181,14 +172,14 @@ int main(int argc, char **argv)
 	if (!state)
 		return 2;
 	bool started = false;
-	HANDLE writer = NULL;
+	lm_thread writer = NULL;
 	obs_data_t *saved = NULL;
 	obs_module_t *module = NULL;
 	wchar_t base[105];
-	swprintf(base, 105, L"Local\\LiveMix.R7Sources.%lu", GetCurrentProcessId());
-	SetEnvironmentVariableW(L"LIVEMIX_OBS_RING", base);
-	SetEnvironmentVariableW(L"LIVEMIX_OBS_PEER_RING", NULL);
-	SetEnvironmentVariableW(L"LIVEMIX_OBS_PEER2_RING", NULL);
+	swprintf(base, 105, L"Local\\LiveMix.R7Sources.%lu", (unsigned long)lm_obs_pid());
+	test_setenv(L"LIVEMIX_OBS_RING", base);
+	test_setenv(L"LIVEMIX_OBS_PEER_RING", NULL);
+	test_setenv(L"LIVEMIX_OBS_PEER2_RING", NULL);
 	if (!open_peer(&state->peers[0], base, 1) || !open_peer(&state->peers[1], base, 2)) {
 		EXPECT(false);
 		goto done;
@@ -216,7 +207,7 @@ int main(int argc, char **argv)
 	EXPECT(state->peers[0].source && state->peers[1].source);
 	if (!state->peers[0].source || !state->peers[1].source)
 		goto done;
-	writer = CreateThread(NULL, 0, write_tones, state, 0, NULL);
+	writer = lm_start_thread(write_tones, state);
 	EXPECT(writer != NULL);
 	if (!writer)
 		goto done;
@@ -224,10 +215,10 @@ int main(int argc, char **argv)
 		obs_source_add_audio_capture_callback(state->peers[i].source, capture_audio, &state->peers[i]);
 	os_sleep_ms(2000); // normal mapping retry/prefill, not a timing-boundary test
 	for (unsigned i = 0; i < 2; ++i)
-		InterlockedExchange(&state->peers[i].capture_enabled, 1);
+		lm_flag_exchange(&state->peers[i].capture_enabled, 1);
 	for (unsigned wait = 0; wait < 500; ++wait) {
-		if (InterlockedCompareExchange(&state->peers[0].captured, 0, 0) == CAPTURE_FRAMES &&
-		    InterlockedCompareExchange(&state->peers[1].captured, 0, 0) == CAPTURE_FRAMES)
+		if (lm_flag_get(&state->peers[0].captured) == CAPTURE_FRAMES &&
+		    lm_flag_get(&state->peers[1].captured) == CAPTURE_FRAMES)
 			break;
 		os_sleep_ms(10);
 	}
@@ -261,9 +252,8 @@ int main(int argc, char **argv)
 	obs_data_release(resaved);
 done:
 	if (writer) {
-		InterlockedExchange(&state->stop, 1);
-		WaitForSingleObject(writer, INFINITE);
-		CloseHandle(writer);
+		lm_flag_exchange(&state->stop, 1);
+		lm_join_thread(writer);
 	}
 	for (unsigned i = 0; i < 2; ++i)
 		if (state->peers[i].source)
@@ -274,10 +264,8 @@ done:
 		obs_shutdown();
 	for (unsigned i = 0; i < 2; ++i) {
 		peer *p = &state->peers[i];
-		if (p->metadata) UnmapViewOfFile(p->metadata);
-		if (p->metadata_handle) CloseHandle(p->metadata_handle);
-		if (p->ring) UnmapViewOfFile(p->ring);
-		if (p->ring_handle) CloseHandle(p->ring_handle);
+		test_close(p->metadata_handle, p->metadata);
+		test_close(p->ring_handle, p->ring);
 	}
 	free(state);
 	printf("LiveMix OBS peer source checks: %u passed, %u failed\n", checks - failures, failures);

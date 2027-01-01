@@ -10,6 +10,9 @@
 #else
  #include <cerrno>
  #include <fcntl.h>
+ #if JUCE_MAC
+  #include <sys/socket.h>
+ #endif
 #endif
 
 namespace gocue::livemix
@@ -20,7 +23,7 @@ namespace
     double now() { return juce::Time::getMillisecondCounterHiRes(); }
 
     // JUCE read(false) itself sets FIONBIO. Set it before the first write/accept too, so readiness races
-    // cannot turn either operation into an unbounded block. All byte transfers still use StreamingSocket.
+    // cannot turn either operation into an unbounded block.
     bool nonblocking (juce::StreamingSocket& socket)
     {
        #if JUCE_WINDOWS
@@ -28,6 +31,11 @@ namespace
         return ioctlsocket ((SOCKET) socket.getRawSocketHandle(), FIONBIO, &value) == 0;
        #else
         const auto handle = socket.getRawSocketHandle();
+       #if JUCE_MAC
+        // JUCE sends with flags=0. Limit SIGPIPE suppression to our own sockets.
+        const int on = 1;
+        if (::setsockopt (handle, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof (on)) != 0) return false;
+       #endif
         const auto flags = fcntl (handle, F_GETFL, 0);
         return flags >= 0 && fcntl (handle, F_SETFL, flags | O_NONBLOCK) == 0;
        #endif
@@ -37,6 +45,8 @@ namespace
     {
        #if JUCE_WINDOWS
         return WSAGetLastError() == WSAEWOULDBLOCK;
+       #elif JUCE_MAC
+        return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR;
        #else
         return errno == EAGAIN || errno == EWOULDBLOCK;
        #endif
@@ -288,7 +298,18 @@ void ControlSocket::Connection::run()
                 if (ready < 0) { failure ("READ_FAILED"); break; }
                 if (ready > 0)
                 {
+                   #if JUCE_MAC
+                    // StreamingSocket::read(false) collapses a transient recv error and peer EOF into zero.
+                    const auto count = ::recv (socket->getRawSocketHandle(), input.data(), input.size(), 0);
+                    if (count < 0)
+                    {
+                        if (wouldBlock()) continue;
+                        failure ("READ_FAILED");
+                        break;
+                    }
+                   #else
                     const auto count = socket->read (input.data(), (int) input.size(), false);
+                   #endif
                     if (count <= 0)
                     {
                         if (log) log->info ("reconnect reason=PEER_EOF");

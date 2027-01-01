@@ -1,5 +1,6 @@
 #include "ControlServer.h"
 #include "ControlDiscovery.h"
+#include "ControlFiles.h"
 #include "ControlDispatcher.h"
 #include "ControlPluginParams.h"
 #include "ControlLog.h"
@@ -62,6 +63,12 @@ namespace
         const auto text = juce::JSON::toString (canonical (value), true, 17);
         return juce::SHA256 (text.toRawUTF8(), text.getNumBytesAsUTF8()).toHexString();
     }
+}
+
+void ControlServer::Options::useDefaultDirectories()
+{
+    discoveryDirectory = controlFiles::discoveryDirectory();
+    logDirectory = controlFiles::logDirectory();
 }
 
 struct ControlServer::Impl : private juce::Timer

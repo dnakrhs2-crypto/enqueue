@@ -1,5 +1,5 @@
 #pragma once
-#include <winsock2.h>
+#include "CollabSocket.h"
 #include "CollabProtocol.h"
 
 namespace gocue::livemix::collab

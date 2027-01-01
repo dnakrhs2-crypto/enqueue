@@ -1,9 +1,11 @@
 #include "StudioAudio.h"
 #include "../recording/WavSink.h"
-#ifndef NOMINMAX
- #define NOMINMAX
+#if JUCE_WINDOWS
+ #ifndef NOMINMAX
+  #define NOMINMAX
+ #endif
+ #include <windows.h>
 #endif
-#include <windows.h>
 
 namespace gocue::livemix::studio::audio
 {
@@ -20,7 +22,7 @@ juce::String fileStem (const juce::String& name)
     juce::String stem;
     const juce::String forbidden ("<>:\"/\\|?*");
     for (auto c : name)
-        stem += c < 32 || forbidden.containsChar (c) ? '_' : c;
+        stem += c < 32 || forbidden.containsChar (c) ? juce::juce_wchar ('_') : c;
     stem = stem.trim().trimCharactersAtEnd (". ").substring (0, 200);
     if (stem.isEmpty()) return "Track";
     const auto base = stem.upToFirstOccurrenceOf (".", false, false).toUpperCase();
@@ -37,9 +39,15 @@ void collectFiles (const Session& session, std::set<juce::File>& files)
         for (const auto& clip : track.clips) files.insert (clip.file);
 }
 
-juce::File availableCopy (const juce::File& folder, const juce::String& stem, const juce::String& extension,
+juce::File availableCopy (const juce::File& folder, const juce::String& name, const juce::String& extension,
                           const std::set<juce::File>& reserved)
 {
+   #if JUCE_MAC
+    // Import and Save As share these paths. Session files interpret a backslash as a directory separator.
+    const auto stem = fileStem (name);
+   #else
+    const auto& stem = name;
+   #endif
     auto path = folder.getNonexistentChildFile (stem, extension, true);
     if (reserved.count (path) == 0) return path;
     for (int number = 2; ; ++number)
@@ -53,6 +61,9 @@ namespace
 {
 // Keep the exclusive handle from name reservation through the final header. JUCE can still
 // seek back and write the length of the completed PCM blocks after a disk-full data write.
+#if JUCE_MAC
+using WaveOutput = recording::RecordingRecovery::Stream;
+#else
 class WaveOutput final : public juce::OutputStream
 {
 public:
@@ -93,6 +104,7 @@ private:
     bool& ok;
     juce::int64 position = 0;
 };
+#endif
 
 float gain (const Clip& c, Frames pos) noexcept
 {

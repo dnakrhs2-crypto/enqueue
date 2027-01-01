@@ -1,6 +1,8 @@
 #include "Localisation.h"
 #include "LiveMixSettings.h"
 #include "AppRestart.h"
+#include "AudioBackends.h"
+#include "Startup.h"
 #include <utility>
 #include "BundledPlugins.h"
 #include "CollabSession.h"
@@ -19,18 +21,29 @@
 #if JUCE_WINDOWS
  #include <windows.h>
  #include <shellapi.h>
+#elif JUCE_MAC
+ #include "desktop/LoginItem.h"
+ #include "desktop/MacWindow.h"
+ #include <LiveMixMenuIcon.h>
 #endif
 
 namespace gocue::livemix
 {
 
-/** The tray icon: the red ON tile. Left click / double click brings the window back, right click opens the menu. */
+/** The ON tile in the notification area or macOS menu bar. */
 class TrayIcon : public juce::SystemTrayIconComponent,
                  private juce::Timer
 {
 public:
-    explicit TrayIcon (std::function<void (int)> onMenu) : menuHandler (std::move (onMenu))
+    TrayIcon ([[maybe_unused]] MainComponent& main, std::function<void (int)> onMenu) : menuHandler (std::move (onMenu))
     {
+       #if JUCE_MAC
+        mixer = &main;
+        commands = installMacCommands (main, menuHandler);
+        const auto icon = juce::ImageFileFormat::loadFrom (LiveMixMenuIcon::menubar_on_template_png,
+                                                           LiveMixMenuIcon::menubar_on_template_pngSize);
+        setIconImage ({}, icon);
+       #else
         // drawn at the size the notification area shows (16 px at 100 %, 24 at 150 %, ...): a larger icon is
         // scaled down by the shell and comes out as a black tile (its transparency is lost on the way)
         double scale = 1.0;
@@ -50,6 +63,7 @@ public:
         setIconTooltip ("LiveMix");
         useExecutableIcon();
         startTimer (15000);   // an Explorer restart makes JUCE re-add its own (black) picture: ours goes back within a few seconds
+       #endif
     }
 
     ~TrayIcon() override
@@ -108,7 +122,12 @@ public:
 
     void mouseDown (const juce::MouseEvent& e) override
     {
+       #if JUCE_MAC
+        // One click restores a hidden mixer. With the mixer visible, either button opens the menu.
+        if (e.mods.isPopupMenu() || macWindowIsShowing (*mixer))
+       #else
         if (e.mods.isPopupMenu())
+       #endif
         {
             juce::PopupMenu menu;
             menu.addItem (1, tr ("LiveMix 열기"));
@@ -121,7 +140,11 @@ public:
             menu.addItem (6, tr ("FX 뮤트그룹 뮤트/해제"));
             menu.addSeparator();
             menu.addItem (4, tr ("종료"));
+           #if JUCE_MAC
+            showDropdownMenu (menu);
+           #else
             menu.showMenuAsync (juce::PopupMenu::Options(), [this] (int result) { if (result != 0 && menuHandler) menuHandler (result); });
+           #endif
         }
         else if (menuHandler)
         {
@@ -139,6 +162,9 @@ private:
     std::function<void (int)> menuHandler;
    #if JUCE_WINDOWS
     HICON shellIcon = nullptr;
+   #elif JUCE_MAC
+    MainComponent* mixer = nullptr;
+    std::unique_ptr<juce::MenuBarModel> commands;
    #endif
 };
 
@@ -203,8 +229,12 @@ public:
             return;
         }
 
+       #if JUCE_MAC
+        safeMode = wantsSafeMode (commandLine, shiftHeldAtLaunch());
+        PluginHost::setSafeMode (safeMode);
+       #endif
         settings = std::make_unique<LiveMixSettings>();
-        initialiseLanguage (settings->resolveLanguage (windowsDisplayLanguage(),
+        initialiseLanguage (settings->resolveLanguage (systemDisplayLanguage(),
                             juce::SystemStats::getEnvironmentVariable ("LIVEMIX_LANGUAGE", {})));
         lookAndFeel = std::make_unique<LiveMixLookAndFeel>();
         juce::LookAndFeel::setDefaultLookAndFeel (lookAndFeel.get());
@@ -228,21 +258,37 @@ public:
         // safe mode (Shift held at launch, or --safe-mode): the saved device is not opened (a hung driver would keep the
         // window from ever appearing) and plugins are not instantiated (a plugin that crashes on load would otherwise
         // take every launch down with it); the session's plugin settings survive untouched
-        safeMode = juce::ArgumentList ("LiveMix", commandLine).containsOption ("--safe-mode")
-                   || juce::ModifierKeys::getCurrentModifiersRealtime().isShiftDown();
+       #if ! JUCE_MAC
+        safeMode = wantsSafeMode (commandLine, juce::ModifierKeys::getCurrentModifiersRealtime().isShiftDown());
         PluginHost::setSafeMode (safeMode);
+       #endif
         host.setBundledPluginsDirectory (bundledPluginsDirectory());
         if (! safeMode) syncBundledPlugins (host, *settings);
 
+        startupFiles.add (commandLine);
+       #if JUCE_MAC
+        // Ask from the normal application only, before either the last device or
+        // the session can start I/O. The OS calls its completion on a private queue.
+        if (! safeMode && ! AudioBackends::coreAudioEndpoints (true).isEmpty()
+            && AudioBackends::requestMicrophoneIfNeeded ([this]
+            {
+                if (getInstance() == this && engine != nullptr) startMixer();
+            }))
+            return;
+       #endif
+        startMixer();
+    }
+
+    void startMixer()
+    {
         const auto savedDevice = settings->getLastDevice();
         const auto deviceError = safeMode ? juce::String() : engine->initialise (savedDevice ? &*savedDevice : nullptr);
         engine->getDeviceManager().addChangeListener (this);
 
         document = std::make_unique<MixDocument> (*engine);
         mainWindow = std::make_unique<MainWindow> (*this, *document, *settings);
-        tray = std::make_unique<TrayIcon> ([this] (int item) { trayMenu (item); });
-
         auto& main = mainWindow->getMainComponent();
+        tray = std::make_unique<TrayIcon> (main, [this] (int item) { trayMenu (item); });
         main.setCollabSession (collabSession.get());
         main.onToggleWindow = [this] { toggleWindow(); };
         main.onRestartApp = [this]
@@ -254,7 +300,8 @@ public:
 
         // a session named on the command line that could not be opened keeps its notice: loading the last session
         // instead would look as if the double-clicked file had opened
-        const bool sessionNamed = main.openFromCommandLine (commandLine);
+        const auto files = std::exchange (startupFiles, {});
+        const bool sessionNamed = main.openSessionFiles (files);
 
         if (! sessionNamed && ! document->hasFile())
         {
@@ -262,7 +309,11 @@ public:
 
             if (last.existsAsFile())
                 main.openSession (last);
+           #if JUCE_MAC
+            else if (files.recording == juce::File()) // a Finder recording can use the in-memory mix
+           #else
             else
+           #endif
                 createDefaultSession (main);
         }
 
@@ -288,8 +339,7 @@ public:
         ControlServer::Options controlOptions;
         controlOptions.enabled = settings->getExternalControlEnabled();
         controlOptions.appVersion = getApplicationVersion();
-        controlOptions.discoveryDirectory = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
-                                                .getChildFile ("LiveMix/control");
+        controlOptions.useDefaultDirectories();
         controlServer->start (std::move (controlOptions));
 
         // in the window, not a modal alert: a modal would freeze the frame (no resizing) and the mic buttons until
@@ -299,7 +349,31 @@ public:
         else if (deviceError.isNotEmpty())
             main.setStartupNote (trf ("오디오 장치를 열지 못했습니다: {0} 설정에서 장치를 고르거나 오디오 인터페이스 연결을 확인하세요.", deviceError), true, false);
 
+       #if JUCE_MAC
+        if (const auto message = LoginItem::system().refreshAfterMove (*settings); message.isNotEmpty())
+            juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon,
+                                                    tr ("로그인할 때 LiveMix 실행"), message, tr ("확인"));
+
+        // The copy that quit started this one itself, not LaunchServices, so macOS has put another app in front.
+        if (restartAfterPid (getCommandLineParameters()))
+            juce::MessageManager::callAsync ([this] { if (getInstance() == this) showWindow(); });
+       #endif
+
         Updater::Callbacks callbacks;
+       #if JUCE_MAC
+        callbacks.prepareForInstall = [this] (auto reply)
+        {
+            if (mainWindow == nullptr)
+                reply (false);
+            else
+                mainWindow->getMainComponent().askSaveBeforeUpdate (std::move (reply));
+        };
+        callbacks.showMoveNotice = [this]
+        {
+            if (mainWindow != nullptr)
+                mainWindow->getMainComponent().setStartupNote (tr ("LiveMix를 응용 프로그램 폴더로 옮긴 뒤 다시 열어 주세요."), true, false);
+        };
+       #else
         callbacks.canShutdown = [this]
         {
             return Updater::askOnMessageThread ([this] (auto reply)
@@ -320,10 +394,16 @@ public:
                     app->systemRequestedQuit();
             });
         };
+       #endif
         Updater::initialise ("Gomtwigim", getApplicationName(), getApplicationVersion(), std::move (callbacks), "Software\\Gomtwigim\\LiveMix\\WinSparkle",
                              languageCode (currentLanguage()));
-        launchedAt = juce::Time::getCurrentTime();
-        startTimer (30 * 1000);
+       #if JUCE_MAC
+        if (Updater::isAvailable())
+       #endif
+        {
+            launchedAt = juce::Time::getCurrentTime();
+            startTimer (30 * 1000);
+        }
 
         if (settings->getLastRunVersion() != getApplicationVersion())
             settings->setLastRunVersion (getApplicationVersion());
@@ -410,6 +490,21 @@ public:
             return;
         }
 
+       #if JUCE_MAC
+        // Take the request first: an install quit stopped below must not turn the next ordinary quit into one.
+        const bool installing = Updater::takeInstallRequest() && ! restarting;
+        if (auto* modal = juce::Component::getCurrentlyModalComponent())
+        {
+            activateMacWindow (*modal);
+            return;
+        }
+        // AppKit cancels this quit when we return without calling quit(). Do
+        // not open a second save path over the install question or file panel.
+        if (mainWindow->getMainComponent().isUpdateSavePending())
+            return;
+       #else
+        constexpr bool installing = false;
+       #endif
         if (document->isDirty())
             showWindow();   // the question below must be seen, also from the tray
 
@@ -419,8 +514,11 @@ public:
             // control live. No remote edit can slip between confirmed quit and shutdown's final save.
             if (auto* app = dynamic_cast<LiveMixApplication*> (juce::JUCEApplication::getInstance()))
             {
-                if (restarting && ! launchRestart())
+                if (restarting && ! launchRestart (app->safeMode))
                 {
+                   #if JUCE_MAC
+                    app->document->restoreDiscardedChangesAfterQuitAborted();
+                   #endif
                     app->mainWindow->getMainComponent().setStartupNote (tr ("LiveMix를 다시 시작하지 못했습니다."), true, false);
                     return;
                 }
@@ -428,12 +526,24 @@ public:
                     app->controlServer->beginShutdown();
                 app->quit();
             }
-        });
+        }, installing);
+       #if JUCE_MAC
+        // A recording or an unpolled plugin edit can also have opened a save question.
+        if (auto* modal = juce::Component::getCurrentlyModalComponent())
+            activateMacWindow (*modal);
+       #endif
     }
 
     void anotherInstanceStarted (const juce::String& commandLine) override
     {
-        if (PluginScanWorker::isWorkerCommandLine (commandLine)) return;
+        if (scanWorker != nullptr || PluginScanWorker::isWorkerCommandLine (commandLine)) return;
+       #if JUCE_MAC
+        if (mainWindow == nullptr)
+        {
+            startupFiles.add (commandLine);
+            return;
+        }
+       #endif
         if (mainWindow != nullptr)
         {
             showWindow();
@@ -451,7 +561,13 @@ public:
 
         mainWindow->setVisible (true);
         mainWindow->setMinimised (false);
+       #if JUCE_MAC
+        activateMacWindow (*mainWindow);
+        if (auto* modal = juce::Component::getCurrentlyModalComponent())
+            modal->toFront (true);
+       #else
         mainWindow->toFront (true);
+       #endif
     }
 
     void hideToTray()
@@ -462,7 +578,11 @@ public:
 
     void toggleWindow()
     {
+       #if JUCE_MAC
+        if (mainWindow != nullptr && macWindowIsShowing (*mainWindow))
+       #else
         if (mainWindow != nullptr && mainWindow->isVisible() && ! mainWindow->isMinimised())
+       #endif
             hideToTray();
         else
             showWindow();
@@ -551,9 +671,15 @@ public:
             juce::AlertWindow::showAsync (juce::MessageBoxOptions()
                                               .withIconType (juce::MessageBoxIconType::QuestionIcon)
                                               .withTitle (tr ("LiveMix 닫기"))
+               #if JUCE_MAC
+                                              .withMessage (tr ("종료할까요, 메뉴 막대로 보낼까요?\n\n메뉴 막대에 있어도 소리와 뮤트그룹 핫키는 계속 동작합니다. (설정에서 '닫을 때 물어보기'를 끄면 이 창 없이 바로 처리합니다)"))
+                                              .withButton (tr ("종료"))
+                                              .withButton (tr ("메뉴 막대로"))
+               #else
                                               .withMessage (tr ("종료할까요, 트레이로 보낼까요?\n\n트레이에 있어도 소리와 뮤트그룹 핫키는 계속 동작합니다. (설정에서 '닫을 때 물어보기'를 끄면 이 창 없이 바로 처리합니다)"))
                                               .withButton (tr ("종료"))
                                               .withButton (tr ("트레이로"))
+               #endif
                                               .withButton (tr ("취소")),
                                           [safe] (int result)
             {
@@ -667,6 +793,7 @@ private:
     std::unique_ptr<ControlServer> controlServer;
     std::unique_ptr<TrayIcon> tray;
     juce::Time launchedAt, lastQuietCheck;
+    SessionFiles startupFiles;
     bool safeMode = false;
     bool restartRequested = false, restartParentWaited = false;
 };

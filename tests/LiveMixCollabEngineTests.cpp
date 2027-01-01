@@ -1,12 +1,12 @@
+#include "LiveMixCollabPlatform.h"
 #include "MixEngine.h"
 #include "MonitorOutput.h"
 #include "CollabTransport.h"
 #include "LiveMixCollabTestHelpers.h"
 #include "TestGainPlugin.h"
-#include "lm_obs_protocol.h"
 #include <deque>
 #include <thread>
-#include <windows.h>
+#include "LiveMixObsTestMapping.h"
 
 namespace gocue::livemix
 {
@@ -30,20 +30,15 @@ namespace
 {
 struct RingView
 {
-    explicit RingView (const juce::String& name)
-    {
-        handle = OpenFileMappingW (FILE_MAP_READ, FALSE, name.toWideCharPointer());
-        if (handle != nullptr) header = static_cast<lm_obs_ring_header*> (MapViewOfFile (handle, FILE_MAP_READ, 0, 0, 0));
-    }
-    ~RingView() { if (header != nullptr) UnmapViewOfFile (header); if (handle != nullptr) CloseHandle (handle); }
+    explicit RingView (const juce::String& name) : mapping (name) {}
     float last (int ch) const
     {
         const auto frames = lm_obs_load_acquire (&header->write_frames);
         const auto* pcm = reinterpret_cast<const float*> (header + 1);
         return pcm[((frames - 1) % LM_OBS_CAPACITY_FRAMES) * 2 + ch];
     }
-    HANDLE handle = nullptr;
-    lm_obs_ring_header* header = nullptr;
+    ObsTestMapping mapping;
+    const lm_obs_ring_header* header = static_cast<const lm_obs_ring_header*> (mapping.data);
 };
 }
 class LiveMixCollabEngineTests : public juce::UnitTest
@@ -209,8 +204,8 @@ public:
                 const char* name;
                 juce::String old;
                 explicit Environment (const char* key) : name (key), old (juce::SystemStats::getEnvironmentVariable (key, {})) {}
-                ~Environment() { SetEnvironmentVariableA (name, old.isEmpty() ? nullptr : old.toRawUTF8()); }
-                void set (const juce::String& value) { SetEnvironmentVariableA (name, value.isEmpty() ? nullptr : value.toRawUTF8()); }
+                ~Environment() { set (old); }
+                void set (const juce::String& value) { setEnvironment (name, value); }
             } base ("LIVEMIX_OBS_RING"), peer1 ("LIVEMIX_OBS_PEER_RING"), peer2 ("LIVEMIX_OBS_PEER2_RING");
             base.set (mappingBase + ".Env"); peer1.set (mappingBase + ".ExplicitOne"); peer2.set (mappingBase + ".ExplicitTwo");
             {

@@ -13,8 +13,8 @@
 namespace gocue::livemix
 {
 
-inline juce::Font captionFont() { return juce::Font (juce::FontOptions (pt (12.5f), juce::Font::bold)); }
-inline juce::Font bodyFont (float size = 14.5f) { return juce::Font (juce::FontOptions (pt (size))); }
+inline juce::Font captionFont() { return juce::Font (uiFontOptions (pt (12.5f), juce::Font::bold)); }
+inline juce::Font bodyFont (float size = 14.5f) { return juce::Font (uiFontOptions (pt (size))); }
 
 inline juce::String ellipsisedText (const juce::Font& font, const juce::String& text, int width)
 {
@@ -54,7 +54,7 @@ inline int tickBoxWidth (const juce::ToggleButton& button, int korean, int heigh
 {
     if (currentLanguage() == Language::ko) return korean;
     const float size = juce::jmin (pt (15.0f), (float) height * 0.75f);
-    return juce::jmax (korean, juce::GlyphArrangement::getStringWidthInt (juce::Font (juce::FontOptions (size)), button.getButtonText())
+    return juce::jmax (korean, juce::GlyphArrangement::getStringWidthInt (juce::Font (uiFontOptions (size)), button.getButtonText())
                                    + juce::roundToInt (size * 1.1f) + 12);
 }
 
@@ -71,7 +71,7 @@ inline void focusAlertTextEditor (juce::AlertWindow& alert, const juce::String& 
         }
     });
 }
-inline juce::Font titleFont (float size = 17.0f) { return juce::Font (juce::FontOptions (pt (size), juce::Font::bold)); }
+inline juce::Font titleFont (float size = 17.0f) { return juce::Font (uiFontOptions (pt (size), juce::Font::bold)); }
 
 inline void styleCaption (juce::Label& label, const juce::String& text)
 {
@@ -173,7 +173,7 @@ public:
             return;
 
         g.setColour (Palette::dimText);
-        g.setFont (juce::Font (juce::FontOptions (pt (10.5f))));
+        g.setFont (juce::Font (uiFontOptions (pt (10.5f))));
         const char* marks[] = { "-40", "-20", "-10", "-6", "0" };
         const float dbs[] = { -40.0f, -20.0f, -10.0f, -6.0f, 0.0f };
 
@@ -290,12 +290,12 @@ public:
             if (! on)
             {
                 g.setColour (Palette::dimText);
-                g.setFont (juce::Font (juce::FontOptions (pt (11.0f), juce::Font::bold)));
+                g.setFont (juce::Font (uiFontOptions (pt (11.0f), juce::Font::bold)));
                 g.drawText ("OFF", textArea.removeFromRight (40).withTrimmedRight (10), juce::Justification::centredRight, false);
             }
 
             g.setColour (Palette::danger);
-            g.setFont (juce::Font (juce::FontOptions (pt (15.0f), juce::Font::bold)));
+            g.setFont (juce::Font (uiFontOptions (pt (15.0f), juce::Font::bold)));
             g.drawFittedText (textMuted, textArea, juce::Justification::centredLeft, 1, 0.85f);   // beside OFF in a narrow card
             return;
         }
@@ -313,7 +313,7 @@ public:
         g.fillEllipse (juce::Rectangle<float> (lampR * 2.0f, lampR * 2.0f).withCentre (centre));
 
         g.setColour (on ? Palette::text : Palette::dimText);
-        g.setFont (juce::Font (juce::FontOptions (pt (15.0f), juce::Font::bold)));
+        g.setFont (juce::Font (uiFontOptions (pt (15.0f), juce::Font::bold)));
         g.drawText (on ? textOn : textOff, getLocalBounds().withTrimmedLeft (36), juce::Justification::centredLeft, false);
     }
 
@@ -401,7 +401,7 @@ public:
         g.setColour (getToggleState() ? Palette::accent : Palette::line);
         g.drawRoundedRectangle (bounds, Palette::controlRadius, getToggleState() ? 2.0f : 1.0f);
         g.setColour (getToggleState() ? Palette::text : Palette::dimText);
-        g.setFont (juce::Font (juce::FontOptions (pt (13.0f), juce::Font::bold)));
+        g.setFont (juce::Font (uiFontOptions (pt (13.0f), juce::Font::bold)));
         g.drawText (getButtonText(), getLocalBounds(), juce::Justification::centred, false);
     }
 };
@@ -625,11 +625,11 @@ struct ChainChip : public juce::TextButton
         g.setColour (off ? Palette::lampOff : Palette::accent);
         g.fillRoundedRectangle (idx, 6.0f);
         g.setColour (juce::Colours::white);
-        g.setFont (juce::Font (juce::FontOptions (pt (12.0f), juce::Font::bold)));
+        g.setFont (juce::Font (uiFontOptions (pt (12.0f), juce::Font::bold)));
         g.drawText (juce::String (index + 1), idx.toNearestInt(), juce::Justification::centred, false);
 
         g.setColour (off ? Palette::dimText : Palette::text);
-        g.setFont (juce::Font (juce::FontOptions (pt (13.5f), juce::Font::bold)));
+        g.setFont (juce::Font (uiFontOptions (pt (13.5f), juce::Font::bold)));
         g.drawText (getButtonText(), getLocalBounds().withTrimmedLeft (32).withTrimmedRight (8), juce::Justification::centredLeft, true);
     }
 
@@ -644,7 +644,7 @@ namespace ChipFlow
 {
     constexpr int height = 32, gap = 6, rowStep = height + gap, minWidth = 110;
 
-    inline juce::Font font() { return juce::Font (juce::FontOptions (pt (13.5f), juce::Font::bold)); }
+    inline juce::Font font() { return juce::Font (uiFontOptions (pt (13.5f), juce::Font::bold)); }
 
     /** One chip's width: its text plus 'padding', at least minWidth, at most 'available' (when that is wider). */
     inline int width (const juce::String& text, int padding, int available)
@@ -710,7 +710,13 @@ public:
             onRejectionChanged ({});
 
         if (! capturing)
+        {
+           #if JUCE_MAC
+            setButtonText (hotkey.isEmpty() ? tr ("없음 (눌러서 지정)") : GlobalHotkeys::displayName (hotkey));
+           #else
             setButtonText (hotkey.isEmpty() ? tr ("없음 (눌러서 지정)") : hotkey);
+           #endif
+        }
     }
 
     const juce::String& getHotkey() const noexcept { return hotkey; }
@@ -864,13 +870,12 @@ inline void selectSavedChannel (juce::ComboBox& combo, const juce::StringArray& 
     combo.setColour (juce::ComboBox::textColourId, available ? Palette::text : Palette::meterYellow);
 }
 
-/** Display the effective pair (one output for a mono bus: pairs = false) without changing the session's requested
-    ASIO routing. Off ASIO a mono bus still goes to 1-2. */
+/** Display the effective pair without changing the saved route. WASAPI always uses 1-2. */
 inline void fillDirectOutputCombo (juce::ComboBox& combo, juce::Button& toggle, const juce::StringArray& names,
-                                   bool asio, bool hasOutput, int requested, bool enabled, bool pairs = true)
+                                   bool routable, bool hasOutput, int requested, bool enabled, bool pairs = true)
 {
     combo.setTooltip ({});
-    if (asio)
+    if (routable)
     {
         fillChannelCombo (combo, names, pairs, MixSession::maxDeviceChannels);
         combo.setSelectedId (requested + 1, juce::dontSendNotification);
@@ -881,12 +886,14 @@ inline void fillDirectOutputCombo (juce::ComboBox& combo, juce::Button& toggle, 
         combo.clear (juce::dontSendNotification);
         combo.addItem (hasOutput ? juce::String ("1-2") : tr ("없음"), 1);
         combo.setSelectedId (1, juce::dontSendNotification);
+       #if ! JUCE_MAC
         if (requested != 0)
             combo.setTooltip (pairs ? trf ("ASIO에서는 {0}-{1}로 나갑니다", juce::String (requested + 1), juce::String (requested + 2))
                                     : trf ("ASIO에서는 {0}번으로 나갑니다", juce::String (requested + 1)));
+       #endif
     }
-    toggle.setEnabled (asio || hasOutput);
-    combo.setEnabled ((asio || hasOutput) && enabled);
+    toggle.setEnabled (routable || hasOutput);
+    combo.setEnabled ((routable || hasOutput) && enabled);
 }
 
 } // namespace gocue::livemix

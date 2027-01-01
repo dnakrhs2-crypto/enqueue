@@ -37,6 +37,8 @@ struct Peers
         : host(transport), context(fixture::connection(generation)), mappedOnly(onlyMapped)
     {
         rtc::Configuration configuration;
+        options.bindLocalhost = true;
+        configuration.bindAddress = "127.0.0.1";
         configuration.disableAutoNegotiation = true;
         configuration.maxMessageSize = 1200;
         browser = std::make_shared<rtc::PeerConnection>(configuration);
@@ -213,14 +215,10 @@ public:
         beginTest("a mapped UDP port produces one srflx candidate after the offer and accepts an unannounced peer");
         {
             juce::DatagramSocket reservation;
-            expect(reservation.bindToPort(0));
+            expect(reservation.bindToPort(0, "127.0.0.1"));
             const auto port = (uint16_t) reservation.getBoundPort();
             reservation.shutdown();
-            juce::String lanIp;
-            for (const auto& ip : juce::IPAddress::getAllAddresses(false))
-                if (!ip.isNull() && ip.address[0] != 127 && !(ip.address[0] == 169 && ip.address[1] == 254))
-                { lanIp = ip.toString(); break; }
-            expect(lanIp.isNotEmpty());
+            const juce::String lanIp = "127.0.0.1";
             WebGuestTransport host;
             Peers pair(host, 7, { true, port, "1.1.1.1", lanIp }, true);
             const bool connected = pair.connect();
@@ -257,7 +255,7 @@ public:
         beginTest("a busy mapped port retries with a default port and publishes only the successful offer");
         {
             juce::DatagramSocket occupied;
-            expect(occupied.setEnablePortReuse(false)); expect(occupied.bindToPort(0));
+            expect(occupied.setEnablePortReuse(false)); expect(occupied.bindToPort(0, "127.0.0.1"));
             const auto port = (uint16_t) occupied.getBoundPort();
             WebGuestTransport host;
             Peers pair(host, 7, { true, port, "1.1.1.1", {} });
@@ -276,7 +274,7 @@ public:
         for (const auto* ip : { "10.1.2.3", "172.16.1.1", "192.168.1.1", "100.64.0.1", "169.254.1.1" })
         {
             juce::DatagramSocket reservation;
-            expect(reservation.bindToPort(0));
+            expect(reservation.bindToPort(0, "127.0.0.1"));
             const auto port = (uint16_t) reservation.getBoundPort(); reservation.shutdown();
             WebGuestTransport host;
             Peers pair(host, 7, { true, port, ip, {} });

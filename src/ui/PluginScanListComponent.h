@@ -32,12 +32,19 @@ public:
 
     bool isScanning() const noexcept { return scanning; }
     std::optional<int> getEffectCount() const { return completedCount; }
+   #if JUCE_MAC
+    /** Called only once the folder chooser and any broad-path warning are accepted. */
+    std::function<void()> onScanStart;
+   #endif
 
-    void scanFor (juce::AudioPluginFormat& format, const juce::StringArray& files = {})
+    void scanFor (juce::AudioPluginFormat& format, const juce::StringArray& files = {},
+                  const juce::File& additionalFolder = {})
     {
         if (scanning) return;
         scanning = true;
+       #if ! JUCE_MAC
         completedCount.reset();
+       #endif
         current = &format;
         targets = files;
         auto path = format.getDefaultLocationsToSearch();
@@ -48,6 +55,7 @@ public:
         }
 
         if (prefs != nullptr) path = juce::PluginListComponent::getLastSearchPath (*prefs, format);
+        if (additionalFolder.isDirectory()) path.addIfNotAlreadyThere (additionalFolder);
         paths.setSize (500, 300);
         paths.setPath (path);
         chooser = std::make_unique<juce::AlertWindow> (TRANS ("Select folders to scan..."), juce::String(),
@@ -104,6 +112,10 @@ private:
 
     void startScan (juce::FileSearchPath path)
     {
+       #if JUCE_MAC
+        completedCount.reset();
+        if (onScanStart) onScanStart();
+       #endif
         if (targets.isEmpty())
         {
             if (prefs != nullptr)

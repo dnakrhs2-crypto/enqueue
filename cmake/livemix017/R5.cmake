@@ -4,14 +4,19 @@ target_sources(LiveMixRecording INTERFACE
     "${PROJECT_SOURCE_DIR}/livemix/src/recording/Recorder.cpp"
     "${PROJECT_SOURCE_DIR}/livemix/src/recording/RecordingQueue.cpp"
     "${PROJECT_SOURCE_DIR}/livemix/src/recording/RecordingRecovery.cpp"
-    "${PROJECT_SOURCE_DIR}/livemix/src/recording/WavSink.cpp"
-    "${PROJECT_SOURCE_DIR}/livemix/src/recording/MfMp3Sink.cpp")
+    "${PROJECT_SOURCE_DIR}/livemix/src/recording/WavSink.cpp")
 target_include_directories(LiveMixRecording INTERFACE "${PROJECT_SOURCE_DIR}/livemix/src")
 target_compile_features(LiveMixRecording INTERFACE c_std_17 cxx_std_17)
 target_compile_options(LiveMixRecording INTERFACE $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)
-target_link_libraries(LiveMixRecording INTERFACE juce::juce_core juce::juce_audio_formats
-    mfplat mfuuid wmcodecdspuuid ole32 delayimp)
-target_link_options(LiveMixRecording INTERFACE $<$<CXX_COMPILER_ID:MSVC>:/DELAYLOAD:mfplat.dll>)
+target_link_libraries(LiveMixRecording INTERFACE juce::juce_core juce::juce_audio_formats)
+if(APPLE)
+    target_sources(LiveMixRecording INTERFACE "${PROJECT_SOURCE_DIR}/livemix/src/recording/MacMp3Sink.cpp")
+    target_link_libraries(LiveMixRecording INTERFACE LiveMixLame)
+else()
+    target_sources(LiveMixRecording INTERFACE "${PROJECT_SOURCE_DIR}/livemix/src/recording/MfMp3Sink.cpp")
+    target_link_libraries(LiveMixRecording INTERFACE mfplat mfuuid wmcodecdspuuid ole32 delayimp)
+    target_link_options(LiveMixRecording INTERFACE $<$<CXX_COMPILER_ID:MSVC>:/DELAYLOAD:mfplat.dll>)
+endif()
 target_link_libraries(LiveMixCore INTERFACE LiveMixRecording)
 
 juce_add_console_app(LiveMixRecorderProbe PRODUCT_NAME "LiveMixRecorderProbe" VERSION ${LIVEMIX_VERSION})

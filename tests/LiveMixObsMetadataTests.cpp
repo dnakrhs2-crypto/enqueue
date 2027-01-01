@@ -1,6 +1,6 @@
 #include "ObsMetadata.h"
 #include "lm_obs_metadata.h"
-#include "lm_obs_protocol.h"
+#include "LiveMixObsTestMapping.h"
 
 #include <algorithm>
 #include <array>
@@ -18,15 +18,9 @@ namespace
     struct MetadataView
     {
         explicit MetadataView (const juce::String& ring)
-        {
-            const auto name = ring + juce::String (LM_OBS_METADATA_SUFFIX);
-            handle = OpenFileMappingW (FILE_MAP_READ, FALSE, name.toWideCharPointer());
-            if (handle != nullptr)
-                view = static_cast<const lm_obs_metadata*> (MapViewOfFile (handle, FILE_MAP_READ, 0, 0, LM_OBS_METADATA_BYTES));
-        }
-        ~MetadataView() { if (view != nullptr) UnmapViewOfFile (view); if (handle != nullptr) CloseHandle (handle); }
-        HANDLE handle = nullptr;
-        const lm_obs_metadata* view = nullptr;
+            : mapping (ring + juce::String (LM_OBS_METADATA_SUFFIX), LM_OBS_METADATA_BYTES) {}
+        ObsTestMapping mapping;
+        const lm_obs_metadata* view = static_cast<const lm_obs_metadata*> (mapping.data);
     };
 
     template <typename T, size_t N> bool allZero (const T (&values)[N])
@@ -64,40 +58,40 @@ public:
         if (one.view == nullptr || two.view == nullptr) return;
         for (const auto* view : { one.view, two.view })
         {
-            expectEquals (view->magic, uint32_t (LM_OBS_METADATA_MAGIC));
-            expectEquals (view->version, uint32_t (1));
-            expectEquals (view->mapping_bytes, uint32_t (256));
+            expectEquals<juce::uint64> (view->magic, uint32_t (LM_OBS_METADATA_MAGIC));
+            expectEquals<juce::uint64> (view->version, uint32_t (1));
+            expectEquals<juce::uint64> (view->mapping_bytes, uint32_t (256));
             expectEquals (lm_obs_load_acquire (&view->sequence), int64_t (2));
-            expectEquals (view->writer_pid, uint32_t (GetCurrentProcessId()));
+            expectEquals<juce::uint64> (view->writer_pid, lm_obs_pid());
             expectEmpty (*view);
         }
-        expectEquals (one.view->slot, uint32_t (1));
-        expectEquals (two.view->slot, uint32_t (2));
+        expectEquals<juce::uint64> (one.view->slot, uint32_t (1));
+        expectEquals<juce::uint64> (two.view->slot, uint32_t (2));
         const auto korean = juce::String::fromUTF8 ("\xea\xb0\x80\xeb\x82\x98");
         first.publish (0x123456789abcdef0ULL, 2, 3, ParticipantKind::native, ConnectionState::connecting, korean);
         second.publish (77, 8, 9, ParticipantKind::web, ConnectionState::connected, "Web");
         expectEquals (lm_obs_load_acquire (&one.view->sequence), int64_t (4));
         expectEquals (one.view->session, uint64_t (0x123456789abcdef0ULL));
-        expectEquals (one.view->participant_id, uint32_t (2));
-        expectEquals (one.view->stream_epoch, uint32_t (3));
-        expectEquals (one.view->kind, uint32_t (LM_OBS_PARTICIPANT_NATIVE));
-        expectEquals (one.view->state, uint32_t (LM_OBS_PARTICIPANT_CONNECTING));
+        expectEquals<juce::uint64> (one.view->participant_id, uint32_t (2));
+        expectEquals<juce::uint64> (one.view->stream_epoch, uint32_t (3));
+        expectEquals<juce::uint64> (one.view->kind, uint32_t (LM_OBS_PARTICIPANT_NATIVE));
+        expectEquals<juce::uint64> (one.view->state, uint32_t (LM_OBS_PARTICIPANT_CONNECTING));
         expectName (*one.view, korean);
-        expectEquals (two.view->participant_id, uint32_t (8));
-        expectEquals (two.view->kind, uint32_t (LM_OBS_PARTICIPANT_WEB));
-        expectEquals (two.view->state, uint32_t (LM_OBS_PARTICIPANT_CONNECTED));
+        expectEquals<juce::uint64> (two.view->participant_id, uint32_t (8));
+        expectEquals<juce::uint64> (two.view->kind, uint32_t (LM_OBS_PARTICIPANT_WEB));
+        expectEquals<juce::uint64> (two.view->state, uint32_t (LM_OBS_PARTICIPANT_CONNECTED));
         expectName (*two.view, "Web");
 
         beginTest ("updates and clear advance even sequences, erase the old name and leave the other slot intact");
         first.publish (77, 2, 4, ParticipantKind::native, ConnectionState::connected, "A");
         expectEquals (lm_obs_load_acquire (&one.view->sequence), int64_t (6));
-        expectEquals (one.view->state, uint32_t (LM_OBS_PARTICIPANT_CONNECTED));
+        expectEquals<juce::uint64> (one.view->state, uint32_t (LM_OBS_PARTICIPANT_CONNECTED));
         expectName (*one.view, "A");
         first.clear();
         expectEquals (lm_obs_load_acquire (&one.view->sequence), int64_t (8));
         expectEmpty (*one.view);
-        expectEquals (one.view->slot, uint32_t (1));
-        expectEquals (one.view->writer_pid, uint32_t (GetCurrentProcessId()));
+        expectEquals<juce::uint64> (one.view->slot, uint32_t (1));
+        expectEquals<juce::uint64> (one.view->writer_pid, lm_obs_pid());
         expectName (*two.view, "Web");
         expectEquals (lm_obs_load_acquire (&two.view->sequence), int64_t (4));
 
@@ -157,7 +151,7 @@ private:
 
     void expectName (const lm_obs_metadata& view, const juce::String& expected)
     {
-        expectEquals (view.nickname_bytes, uint32_t (expected.getNumBytesAsUTF8()));
+        expectEquals<juce::uint64> (view.nickname_bytes, uint32_t (expected.getNumBytesAsUTF8()));
         expectEquals (juce::String::fromUTF8 (view.nickname_utf8), expected);
         expect (std::all_of (view.nickname_utf8 + view.nickname_bytes, std::end (view.nickname_utf8),
                             [] (char byte) { return byte == 0; }));

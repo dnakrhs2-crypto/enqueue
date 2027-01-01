@@ -805,7 +805,7 @@ int WebDavBackup::request (const juce::String& method, const juce::String& path,
                 return 0;
             }
 
-            const auto got = (juce::int64) stream->readIntoMemoryBlock (*response, (juce::ssize_t) maxResponseBytes + 1);   // one past the cap tells a body that is too long
+            const auto got = (juce::int64) stream->readIntoMemoryBlock (*response, maxResponseBytes + 1);   // one past the cap tells a body that is too long
 
             if (got > maxResponseBytes)
             {
@@ -823,7 +823,7 @@ int WebDavBackup::request (const juce::String& method, const juce::String& path,
         else
         {
             juce::MemoryBlock drain;
-            stream->readIntoMemoryBlock (drain, (juce::ssize_t) maxResponseBytes);   // drain, bounded: the body of a PUT / MOVE / MKCOL answer is not used
+            stream->readIntoMemoryBlock (drain, maxResponseBytes);   // drain, bounded: the body of a PUT / MOVE / MKCOL answer is not used
         }
     }
 
