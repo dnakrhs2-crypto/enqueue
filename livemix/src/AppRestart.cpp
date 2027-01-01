@@ -6,6 +6,7 @@
 #elif JUCE_MAC
  #include <cerrno>
  #include <crt_externs.h>
+ #include <fcntl.h>
  #include <spawn.h>
  #include <sys/event.h>
  #include <unistd.h>
@@ -80,12 +81,21 @@ bool launchRestart (bool safeMode)
     auto parent = std::to_string (getpid());
     char wait[] = "--restart-after", safe[] = "--safe-mode";
     char* args[] { path.data(), wait, parent.data(), safeMode ? safe : nullptr, nullptr };
+    // Keep fd 0 available as stdin. JUCE treats a lock file opened on fd 0 as a failed lock.
+    posix_spawn_file_actions_t actions;
+    if (posix_spawn_file_actions_init (&actions) != 0)
+        return false;
+    const juce::ScopeGuard destroyActions { [&] { posix_spawn_file_actions_destroy (&actions); } };
+    if (posix_spawn_file_actions_addopen (&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0) != 0
+        || posix_spawn_file_actions_addopen (&actions, STDOUT_FILENO, "/dev/null", O_WRONLY, 0) != 0
+        || posix_spawn_file_actions_addopen (&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0) != 0)
+        return false;
     posix_spawnattr_t attributes;
     if (posix_spawnattr_init (&attributes) != 0)
         return false;
     pid_t child = 0;
     const bool launched = posix_spawnattr_setflags (&attributes, POSIX_SPAWN_CLOEXEC_DEFAULT) == 0
-                       && posix_spawn (&child, path.c_str(), nullptr, &attributes, args, *_NSGetEnviron()) == 0;
+                       && posix_spawn (&child, path.c_str(), &actions, &attributes, args, *_NSGetEnviron()) == 0;
     posix_spawnattr_destroy (&attributes);
     return launched;
    #else

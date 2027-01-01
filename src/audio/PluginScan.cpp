@@ -154,8 +154,12 @@ public:
         posix_spawnattr_t attributes;
         if (posix_spawnattr_init (&attributes) != 0) return false;
         const juce::ScopeGuard destroyAttributes { [&] { posix_spawnattr_destroy (&attributes); } };
+        // Move the socket first: pair[1] may itself be a standard descriptor.
         if (posix_spawnattr_setflags (&attributes, POSIX_SPAWN_CLOEXEC_DEFAULT) != 0
-            || posix_spawn_file_actions_adddup2 (&actions, pair[1], workerSocket) != 0) return false;
+            || posix_spawn_file_actions_adddup2 (&actions, pair[1], workerSocket) != 0
+            || posix_spawn_file_actions_addopen (&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0) != 0
+            || posix_spawn_file_actions_addopen (&actions, STDOUT_FILENO, "/dev/null", O_WRONLY, 0) != 0
+            || posix_spawn_file_actions_addopen (&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0) != 0) return false;
 
         auto path = executable.getFullPathName().toStdString();
         auto argument = (workerPrefix + juce::String (::getpid())).toStdString();
