@@ -1,4 +1,5 @@
 #include "LiveMixCollabSessionFixtures.h"
+#include "LiveMixCollabMapping.h"
 #include "LiveMixCollabTestHelpers.h"
 #include "LiveMixCollabUdpPeer.h"
 #include "app/AppVersion.h"
@@ -331,7 +332,7 @@ public:
             expectWithinAbsoluteError (transport.estimatedOneWayMs(), expectedDelay, 0.01);
             // A normal device restart must keep the room rate selected by welcome.
             guest.audio.prepare (96000, 960);
-            expectEquals (guest.audio.getWireRate(), (uint32_t) roomRate);
+            expectEquals<juce::uint64> (guest.audio.getWireRate(), (uint32_t) roomRate);
             expectEquals (guest.audio.getDeviceRate(), 96000.0);
             expect (until ([&] { return CollabSessionTestAccess::transport (*host.session).getStats().peer.deviceRate == 96000; }));
             expectEquals ((int) CollabSessionTestAccess::transport (*host.session).getStats().peer.wireRate, roomRate);
@@ -430,9 +431,9 @@ public:
         beginTest ("loopback environment enables the same transport option used by local endpoint tests");
         {
             const auto previous = juce::SystemStats::getEnvironmentVariable ("LIVEMIX_COLLAB_LOOPBACK", {});
-            SetEnvironmentVariableW (L"LIVEMIX_COLLAB_LOOPBACK", L"1");
+            collabtest::setEnvironment ("LIVEMIX_COLLAB_LOOPBACK", "1");
             auto service = std::make_shared<FakeService>(); Fixture host (service, {}, 60000, false);
-            SetEnvironmentVariableW (L"LIVEMIX_COLLAB_LOOPBACK", previous.isEmpty() ? nullptr : previous.toWideCharPointer());
+            collabtest::setEnvironment ("LIVEMIX_COLLAB_LOOPBACK", previous);
             expect (CollabSessionTestAccess::loopbackOnly (*host.session));
             host.session->createRoom ("host"); expect (host.reaches (State::hostWaiting));
         }
@@ -860,12 +861,9 @@ public:
 struct SessionMetadataView
 {
     explicit SessionMetadataView (const juce::String& ring)
-    {
-        handle = OpenFileMappingW (FILE_MAP_READ, FALSE, (ring + ".Metadata").toWideCharPointer());
-        if (handle) data = (const lm_obs_metadata*) MapViewOfFile (handle, FILE_MAP_READ, 0, 0, 256);
-    }
-    ~SessionMetadataView() { if (data) UnmapViewOfFile (data); if (handle) CloseHandle (handle); }
-    HANDLE handle = nullptr; const lm_obs_metadata* data = nullptr;
+        : data (static_cast<const lm_obs_metadata*> (mapping.open (ring + ".Metadata", sizeof (lm_obs_metadata)))) {}
+    collabtest::ReadOnlyMapping mapping;
+    const lm_obs_metadata* data;
 };
 }
 
@@ -1054,7 +1052,7 @@ public:
         expect (until ([&] { return service.heldHeartbeats() == 1; }));
         expect (until ([&] { return CollabSessionTestAccess::webConnection (*host.session).generation != 0; }));
         const auto connection = CollabSessionTestAccess::webConnection (*host.session);
-        expectEquals (host.session->getSnapshot().roomRevision, oldRevision + 1,
+        expectEquals<juce::uint64> (host.session->getSnapshot().roomRevision, oldRevision + 1,
                       "accept must install the server revision before starting the web endpoint");
         expectEquals ((int) host.session->getSnapshot().personCount, 2);
 

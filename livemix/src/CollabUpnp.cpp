@@ -1,4 +1,4 @@
-#include <winsock2.h>
+#include "CollabSocket.h"
 #include "CollabUpnp.h"
 #include <miniupnpc.h>
 #include <upnpcommands.h>
@@ -14,18 +14,17 @@ namespace
 class MiniUpnp final : public CollabUpnp
 {
 public:
-    MiniUpnp() { WSADATA startup {}; winsock = WSAStartup (MAKEWORD (2, 2), &startup) == 0; }
     ~MiniUpnp() override
     {
         FreeUPNPUrls (&urls);
-        if (winsock) WSACleanup();
     }
 
     Result discover (int boundPort) override
     {
         removeMapping();
         FreeUPNPUrls (&urls); urls = {}; data = {}; result = {}; permanentOnly = false;
-        if (! winsock || juce::SystemStats::getEnvironmentVariable ("LIVEMIX_COLLAB_NO_UPNP", {}) == "1") return result;
+        if (! runtime.ready || juce::SystemStats::getEnvironmentVariable ("LIVEMIX_COLLAB_NO_UPNP", {}) == "1"
+            || juce::SystemStats::getEnvironmentVariable ("LIVEMIX_COLLAB_LOOPBACK", {}) == "1") return result;
 
         // Search all types together. miniupnpc can wait once more after the last reply,
         // so a one-second discovery window keeps SSDP discovery within two seconds.
@@ -76,7 +75,8 @@ public:
     }
 
 private:
-    bool winsock = false, mappingOwned = false, permanentOnly = false;
+    net::Runtime runtime;
+    bool mappingOwned = false, permanentOnly = false;
     UPNPUrls urls {};
     IGDdatas data {};
     Result result;

@@ -2,6 +2,7 @@
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
+#include "../../tests/LiveMixCollabMapping.h"
 #include "MixEngine.h"
 #include "CollabSession.h"
 #include "CollabPartnerDirectory.h"
@@ -10,11 +11,15 @@
 #include "../../tests/TestGainPlugin.h"
 #include "LiveMixSettings.h"
 #include <juce_audio_formats/juce_audio_formats.h>
-#include "../../livemix/shared/lm_obs_protocol.h"
-#include <windows.h>
-#include <mmsystem.h>
-#include <shellapi.h>
-#include <avrt.h>
+#if JUCE_WINDOWS
+ #include <windows.h>
+ #include <mmsystem.h>
+ #include <shellapi.h>
+ #include <avrt.h>
+#else
+ #include "../../livemix/tools/CollabProbeMac.h"
+ #include <sys/resource.h>
+#endif
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -91,10 +96,14 @@ namespace st = gocue::livemix::studio;
 double now() { return juce::Time::getMillisecondCounterHiRes() / 1000.0; }
 void pump()
 {
+   #if JUCE_WINDOWS
     MSG msg;
     for (int i = 0; i < 128 && PeekMessageW (&msg, nullptr, 0, 0, PM_REMOVE); ++i)
     { TranslateMessage (&msg); DispatchMessageW (&msg); }
     Sleep (5);
+   #else
+    CFRunLoopRunInMode (kCFRunLoopDefaultMode, 0.005, false);
+   #endif
 }
 juce::String json (const juce::var& v) { return juce::JSON::toString (v); }
 void save (const juce::File& path, const juce::var& v)
@@ -106,11 +115,18 @@ void save (const juce::File& path, const juce::var& v)
 }
 double cpuSeconds()
 {
+   #if JUCE_WINDOWS
     FILETIME created {}, ended {}, kernel {}, user {};
     if (! GetProcessTimes (GetCurrentProcess(), &created, &ended, &kernel, &user))
         throw std::runtime_error ("GetProcessTimes failed");
     const auto ticks = [] (FILETIME f) { return (uint64_t (f.dwHighDateTime) << 32) | f.dwLowDateTime; };
     return double (ticks (kernel) + ticks (user)) / 1.0e7;
+   #else
+    rusage usage {};
+    if (getrusage (RUSAGE_SELF, &usage) != 0) throw std::runtime_error ("getrusage failed");
+    const auto seconds = [] (timeval t) { return (double) t.tv_sec + (double) t.tv_usec / 1.0e6; };
+    return seconds (usage.ru_utime) + seconds (usage.ru_stime);
+   #endif
 }
 juce::var recorderJson (const r::Snapshot& s)
 {
@@ -134,11 +150,9 @@ juce::var recorderJson (const r::Snapshot& s)
 class Ring
 {
 public:
-    ~Ring() { if (header) UnmapViewOfFile (header); if (handle) CloseHandle (handle); }
     void open (const juce::String& name)
     {
-        handle = OpenFileMappingW (FILE_MAP_READ, FALSE, name.toWideCharPointer());
-        if (handle) header = (const lm_obs_ring_header*) MapViewOfFile (handle, FILE_MAP_READ, 0, 0, 0);
+        header = mapping.openRing (name);
         if (! header || header->magic != LM_OBS_MAGIC || header->capacity_frames != LM_OBS_CAPACITY_FRAMES)
             throw std::runtime_error ("isolated OBS ring not available");
     }
@@ -150,7 +164,7 @@ public:
         return lm_obs_read (header, pcm, epoch, &position, out, (uint32_t) count) == count;
     }
 private:
-    HANDLE handle = nullptr;
+    gocue::tests::collabtest::ReadOnlyMapping mapping;
     const lm_obs_ring_header* header = nullptr;
 };
 
@@ -189,6 +203,9 @@ public:
 private:
     void run() override
     {
+       #if JUCE_MAC
+        runProbeClock (*this, block, rate, [this] { render(); }, [this] { ++lateBlocks; });
+       #else
         DWORD taskIndex = 0;
         const auto task = AvSetMmThreadCharacteristicsW (L"Pro Audio", &taskIndex);
         HANDLE timer = CreateWaitableTimerExW (nullptr, nullptr, 2, TIMER_ALL_ACCESS);
@@ -208,6 +225,7 @@ private:
         }
         if (timer) CloseHandle (timer); else timeEndPeriod (1);
         if (task) AvRevertMmThreadCharacteristics (task);
+       #endif
     }
     void render()
     {
@@ -697,6 +715,7 @@ int runCollabProbeV2 (int argc, char** argv)
 {
     try
     {
+       #if JUCE_WINDOWS
         juce::ignoreUnused (argc, argv);
         // D_전체 and nicknames are Unicode even when the Windows ANSI code page is not UTF-8.
         int count = 0; auto** wide = CommandLineToArgvW (GetCommandLineW(), &count);
@@ -704,6 +723,11 @@ int runCollabProbeV2 (int argc, char** argv)
         juce::StringArray args;
         for (int i = 0; i < count; ++i) args.add (juce::String (wide[i]));
         LocalFree (wide);
+       #else
+        const int count = argc;
+        juce::StringArray args;
+        for (int i = 0; i < count; ++i) args.add (juce::String::fromUTF8 (argv[i]));
+       #endif
         if (count == 3 && args[1] == "--v2") return drive (juce::File (args[2]));
         if (count == 4 && args[1] == "--decode") return decode (juce::File (args[2]), juce::File (args[3]));
         throw std::runtime_error ("usage: --v2 CONFIG.json | --decode INPUT OUTPUT.f32");

@@ -8,6 +8,9 @@
 #include <mutex>
 #include <thread>
 #include <vector>
+#if JUCE_MAC
+ #include <pthread/qos.h>
+#endif
 
 namespace gocue::livemix::collab
 {
@@ -130,6 +133,9 @@ struct WebGuestTransport::Impl
         }
         void runSender()
         {
+           #if JUCE_MAC
+            pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+           #endif
             // This is the only production call site of DataChannel::send.
             while (live())
             {
@@ -296,6 +302,8 @@ void WebGuestTransport::startAcceptedGuest(const c::WebConnection& context, Opti
             // bind IPv4 explicitly so that collision takes the unrestricted-port retry below.
             configuration.bindAddress = "0.0.0.0";
         }
+        if (options.loopbackOnly && options.bindLocalhost)
+            configuration.bindAddress = "127.0.0.1";
         if (!options.loopbackOnly)
             for (const auto* server : c::iceServers) configuration.iceServers.emplace_back(server);
         auto peer = std::make_shared<rtc::PeerConnection>(configuration);
